@@ -94,6 +94,25 @@ kbd{font:10.5px var(--mono);border:1px solid var(--line2);border-bottom-width:2p
 .head{display:flex;align-items:flex-end;gap:14px;margin-bottom:16px;flex-wrap:wrap}
 .head p{margin:4px 0 0;color:var(--muted);max-width:820px}
 .head .grow{flex:1}
+.ttl{display:flex;align-items:center;gap:6px}
+
+/* The about button: a small ⓘ next to a page's or a panel's title. Its explanation opens in #about,
+   fixed to the window like the parts of a Divine, so it never pushes a table; a long one scrolls. */
+.abt{display:inline-flex;align-items:center;justify-content:center;flex:none;width:22px;height:22px;padding:0;background:none;border:1px solid transparent;border-radius:50%;color:var(--dim);cursor:pointer;vertical-align:middle}
+.abt svg{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round}
+.abt:hover,.abt[aria-expanded=true]{color:var(--accent-hi);border-color:var(--line2);background:#0d0b08}
+.abt:focus-visible{outline:1px solid var(--accent-hi);outline-offset:1px}
+#about{position:fixed;z-index:46;width:min(460px,calc(100vw - 16px));overflow:auto;overscroll-behavior:contain;background:var(--grain),var(--side);border:1px solid var(--bronze);border-radius:2px;box-shadow:0 0 0 1px #000,0 18px 50px #000b}
+#about[hidden]{display:none}
+#about header{position:sticky;top:0;z-index:1;display:flex;align-items:center;gap:8px;padding:5px 6px 5px 14px;background:linear-gradient(180deg,#241d14,#18140f);border-bottom:1px solid #3a2e1f}
+#about header h2{font:700 12.5px var(--display);letter-spacing:.05em;color:var(--title)}
+#about .grow{flex:1}
+#about .body{padding:10px 14px 12px;font-size:12.5px;line-height:1.55}
+#about p{margin:0 0 8px}#about p:last-child,#about ul:last-child{margin-bottom:0}
+#about ul{margin:0 0 8px;padding-left:18px}#about li{margin:2px 0}
+/* in practice the explanation wears practice's violet, like everything else that is not the live market */
+body.practice #about{border-color:var(--violet);box-shadow:0 0 0 1px #000,0 0 18px #b9a3ee33,0 18px 50px #000b}
+body.practice .abt[aria-expanded=true]{color:var(--violet);border-color:var(--violet)}
 
 /* controls */
 select,input[type=text],input[type=number],input[type=search]{background:#0d0b08;border:1px solid var(--line2);border-radius:2px;padding:5px 9px;outline:none;min-width:0;box-shadow:inset 0 1px 3px #000c}
@@ -163,14 +182,28 @@ th:first-child,td:first-child{text-align:left}
 th.l,td.l{text-align:left}
 /* sticky headers stay opaque, so rows never show through them */
 thead th{position:sticky;top:0;background:#1a1611;font-size:10.5px;font-weight:550;color:#9a8460;text-transform:uppercase;letter-spacing:.07em;z-index:1;border-bottom-color:#3a2e1f}
+/* A long heading wraps under itself, never the figures, so a wide table fits the window. */
+thead th{white-space:normal;vertical-align:bottom}
 th.sort{cursor:pointer;user-select:none}th.sort:hover{color:var(--text)}
 th.sorted{color:var(--accent)}
 tbody tr:last-child td{border-bottom:0}
 tbody tr.click{cursor:pointer}tbody tr.click:hover{background:#241d15}
 td .sub{display:block;font-size:11px;color:var(--dim);font-family:var(--sans)}
+/* An item's name and its tags wrap when a wide table needs the room; figures never do. */
+td .item>div{white-space:normal}
+/* The widest tables (the flip plans) sit a little closer together, so they fit a 1600 px window. */
+.tw.dense th,.tw.dense td{padding-left:7px;padding-right:7px}
+/* A cell of words beside the figures, such as the other market's offer, wraps rather than widen its table. */
+.wrapcell{white-space:normal;min-width:13em}
 /* round trips: the path wraps between items, and a row's whole trip unfolds under it */
 .tpath{white-space:normal;max-width:380px;line-height:1.75}
 tr.tripx td{white-space:normal;background:var(--panel2);padding:8px 14px 10px 34px}
+/* An order's advice: the word is a button that opens its reason under the row (or in place, in the hideout). */
+.adv{background:none;border:0;padding:0;font:inherit;color:inherit;cursor:pointer;white-space:nowrap}
+.adv:hover{text-decoration:underline dotted;text-underline-offset:3px}
+.adv:focus-visible{outline:1px solid var(--accent-hi);outline-offset:2px}
+.why{margin-top:3px}
+.sptot{padding-top:8px;padding-bottom:0;color:var(--muted)}
 ol.trip{margin:0 0 6px;padding-left:18px;line-height:1.75}
 .item{display:flex;align-items:center;gap:9px;min-width:0}
 .item img,.item .ph{width:24px;height:24px;flex:none;object-fit:contain;filter:drop-shadow(0 1px 2px #000)}
@@ -305,7 +338,8 @@ body.hideout .hoo:last-of-type{border-bottom:0}
 .tallybar{height:6px;margin-top:6px;max-width:520px;background:#0d0b08;border:1px solid var(--line2);border-radius:2px;overflow:hidden}
 .tallybar i{display:block;height:100%;background:var(--accent)}
 .ask{margin:0 14px 12px;padding:10px 12px;border:1px solid var(--line2);border-left:2px solid var(--gold);background:var(--panel2)}
-.stacts{display:inline-flex;gap:4px;white-space:nowrap}
+/* A row's buttons wrap onto a second line before they would run off a narrow window. */
+.stacts,.acts{display:inline-flex;flex-wrap:wrap;justify-content:flex-end;gap:2px 4px;white-space:nowrap}
 h3.sub3{margin:14px 0 6px;font-size:12px;color:var(--muted);font-weight:600;letter-spacing:.02em}
 .wchg{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,560px),1fr));gap:14px}
 ::-webkit-scrollbar{width:10px;height:10px}::-webkit-scrollbar-track{background:#0b0a08}::-webkit-scrollbar-thumb{background:linear-gradient(90deg,#4a3b27,#3a2e1f);border-radius:2px;border:2px solid var(--bg)}
@@ -329,7 +363,7 @@ body.hideout #practice{position:sticky}
 .violet{color:var(--violet)}
 .pend{position:fixed;left:50%;top:90px;transform:translateX(-50%);width:min(720px,94vw);z-index:45;box-shadow:0 18px 60px #000a}
 /* "Posted…" under a plan's order: quiet until hovered, so the table stays a table of numbers. */
-.post{display:flex;gap:6px;align-items:center;justify-content:flex-end;margin-top:2px;white-space:nowrap}
+.post{display:flex;flex-wrap:wrap;gap:2px 6px;align-items:center;justify-content:flex-end;margin-top:2px;white-space:nowrap}
 .post .btn{padding:1px 6px}
 .plan-orders>div{display:flex;gap:8px;align-items:center;justify-content:flex-end;flex-wrap:wrap}
 .plan-orders .post{margin-top:0}
