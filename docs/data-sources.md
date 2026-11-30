@@ -15,6 +15,8 @@ Core sources:
 
 ## 1. Screenshot trade check (hotkey → screenshot → text recognition → go/no-go overlay)
 
+Note, 30 November 2026: the screen check no longer shows a go / no-go judgement. One key press now reads the order on screen and records it in the desk's Ledger. The rules below apply unchanged: one screen read per manual key press, nothing sent to the game.
+
 **Verdict: allowed with conditions.** The developer docs permit executable apps that run separately from the game and read the screen, with conditions. They never mention text recognition (OCR) by name, so it falls under "reading from the screen".
 
 Evidence (https://www.pathofexile.com/developer/docs, "Executable apps that run independently from the game"):

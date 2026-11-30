@@ -224,7 +224,7 @@ function buildMenu() {
       { role: 'quit' },
     ] },
     { label: 'Screen check', submenu: [
-      { label: 'Ctrl+Alt+F9 reads the offer on screen; Ctrl+Alt+F10 also records it', enabled: false },
+      { label: 'Ctrl+Alt+F10 reads the order on screen and records it in your Ledger', enabled: false },
       { type: 'separator' },
       // Off until the player ticks it, as the README promises for the stack check.
       { label: 'Stack check: Ctrl+C in game reads the clipboard once', type: 'checkbox', checked: settings.stacks,
