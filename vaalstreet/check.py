@@ -258,7 +258,7 @@ def stash_value(desk: Desk, holdings: dict[str, float]) -> dict:
 
 
 def _sell_in(desk: Desk, i: int, market: str, units: float, reach: float, level: float,
-             share: float, source: str) -> dict:
+             share: float) -> dict:
     """One line's sell order in one market at one level, or why there is none."""
     leg = desk.legs[MARKETS[market]]
     word = market.title()
@@ -293,12 +293,12 @@ def _sell_in(desk: Desk, i: int, market: str, units: float, reach: float, level:
         "off_level": _num(exact / level - 1, 4),
         "units_per_hour": _num(per_hour, 4), "hours": _num(hours, 3),
         "hours_per_lot": _num(order["item_units"] / per_hour, 3) if per_hour > 0 else None,
-        "thin": bool(hours > LOT_WINDOW), "share": _num(share, 4), "share_source": source,
+        "thin": bool(hours > LOT_WINDOW), "share": _num(share, 4),
     }
 
 
 def stash_plan(desk: Desk, holdings: dict[str, float], reach: float = DEFAULT_REACH, min_value: float = 0.0,
-               share: float = 0.1, share_by_item: dict[str, dict[str, list]] | None = None) -> dict:
+               share: float = 0.1) -> dict:
     """A sell order for every line of a stash: the market, the whole-number order, and about how long.
 
     The level is a flip plan's sell level at the same patience (`Desk._level`): the price at or above
@@ -310,10 +310,9 @@ def stash_plan(desk: Desk, holdings: dict[str, float], reach: float = DEFAULT_RE
     The order is cut to the line: units posted are whole lots of its ratio, and the rest is left over.
     With only a few items the ratio cannot always state the level; then it asks a little less, never
     more (see `MAX_UNDER`), and `off_level` says by how much.
-    Time is the units posted over the units per hour your share of the flow gets at the level, with
-    the share your own orders measured for that item and market where there is one (`share_by_item`,
-    as `calibrate.shares` builds it). Lines worth less than `min_value` Chaos at fair value are left
-    out, and counted in `skipped` so the page can say so.
+    Time is the units posted over the units per hour your share of the flow gets at the level. Lines
+    worth less than `min_value` Chaos at fair value are left out, and counted in `skipped` so the page
+    can say so.
     """
     if reach not in PATIENCE:
         raise ValueError(f"reach must be one of {', '.join(f'{r:g}' for r in PATIENCE)}.")
@@ -321,7 +320,6 @@ def stash_plan(desk: Desk, holdings: dict[str, float], reach: float = DEFAULT_RE
         raise ValueError("The minimum must be zero or more.")
     ref, bridge_id = ANCHORS[desk.realm]
     levels = {m: desk._level(desk.legs[k], "sell", reach)[1] for m, k in MARKETS.items()}
-    shares = {m: desk._shares(share, share_by_item, (m,)) for m in MARKETS}
     rows, skipped = [], {"lines": 0, "value": 0.0}
     total = {"plan": 0.0, "worth": 0.0, "planned_worth": 0.0}
     for item_id, units in holdings.items():
@@ -351,9 +349,7 @@ def stash_plan(desk: Desk, holdings: dict[str, float], reach: float = DEFAULT_RE
             if not (math.isfinite(float(leg.fair[-1, i])) and leg.active[i] >= MIN_ACTIVE and leg.age[i] < MAX_AGE):
                 markets[market] = {"market": market, "why": f"The {market.title()} market does not trade steadily."}
                 continue
-            vec, sources = shares[market]
-            markets[market] = _sell_in(desk, i, market, units, reach, float(levels[market][i]),
-                                       float(vec[i]), sources.get(i, f"default {share:.0%}"))
+            markets[market] = _sell_in(desk, i, market, units, reach, float(levels[market][i]), float(share))
         row["chaos"], row["divine"] = markets.get("chaos"), markets.get("divine")
         able = [m for m in markets.values() if "order" in m]
         if not able:

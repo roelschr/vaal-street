@@ -389,7 +389,7 @@ const flipCols = (mine = []) => [
   { h: 'Sell order', f: r => order(r.sell_order, false) + postedLine(r, 'sell', mine), s: r => r.sell, title: 'Items you give, for how much currency' },
   { h: 'Margin', f: r => pct(r.margin), s: r => r.margin },
   { h: 'Volume beyond', f: r => plainPct(r.reach), s: r => r.reach, title: 'Share of the last two days’ volume that traded in hours averaging at or beyond each order level' },
-  { h: 'Units / hour', f: r => `<span title="${esc(shareTitle(r))}">${fmt(r.units_per_hour)}${r.share_source?.startsWith('your fills') ? ' <span class="dim" title="Measured from your orders">✓</span>' : ''}</span>`, s: r => r.units_per_hour },
+  { h: 'Units / hour', f: r => `<span title="${esc(shareTitle(r))}">${fmt(r.units_per_hour)}</span>`, s: r => r.units_per_hour },
   { h: 'One lot every', f: r => `<span class="${r.slow ? 'gold' : ''}" title="${esc(lotTitle(r))}">${dur(r.hours_per_lot)}</span>`, s: r => r.hours_per_lot, title: 'An order fills in multiples of its ratio: "7 for 3" fills three items at a time. How long your share of the trade takes to fill one lot of the bigger order' },
   { h: 'Est. / hour', f: r => money(r.profit_per_hour), s: r => r.profit_per_hour },
   { h: 'Last 7 days', f: r => replayCell(r.replay), s: r => r.replay?.vs_divine ?? r.replay?.return, title: replayTitle },
@@ -402,7 +402,7 @@ const flipCols = (mine = []) => [
   { h: 'Per hour of your time', f: r => money(r.profit_per_own_hour), s: r => r.profit_per_own_hour, title: 'Est. / hour × 60 ÷ minutes: if you post one buy and one sell order for each hour the market runs' },
 ];
 // Where a plan's share of the flow comes from: your recorded orders, or the share you set.
-const shareTitle = r => r.share == null ? '' : `Assumes you get ${plainPct(r.share, 1)} of the flow: ${/^default \d+%$/.test(r.share_source || '') ? 'the share you set on this page' : r.share_source}`;
+const shareTitle = r => r.share == null ? '' : `Assumes you get ${plainPct(r.share, 1)} of the flow: the share you set on this page`;
 // A flip's last week, against holding Divines first: at a league start the Divine rises fast, so a
 // gain in Chaos can be a loss next to it.
 function replayCell(rp, sales = true) {
@@ -1041,7 +1041,7 @@ function sellPlan(source) {
     inner.innerHTML = `<div class="bar" style="margin:8px 0">
         <div class="f ctl">How patient<span style="display:flex;align-items:center;gap:8px"><span class="muted small">Sell faster</span><span class="seg" id="spr">${steps.map(r => `<button type="button" data-r="${r}" class="${r === d.reach ? 'on' : ''}" title="Ask a price that ${Math.round(r * 100)}% of the last two days' volume traded at or above">${Math.round(r * 100)}%</button>`).join('')}</span><span class="muted small">Hold out for more</span></span></div>
         <label class="f" title="Lines worth less than this at fair value are left out of the plan; the plan says how many and what they are worth">Skip lines worth less than (c)<input type="number" id="spm" min="0" step="any" value="${esc(min)}" style="width:110px"></label></div>
-      <p class="note">Each order asks a price that ${Math.round(d.reach * 100)}% of the last two days' volume in that market traded at or above, the same levels the flip plans sell at, as a whole-number ratio that the units you hold can fill. The time assumes you get your share of the trade at that price (${esc(plainPct(state.share))}, or what your own orders measured). Asking less sells faster.</p>
+      <p class="note">Each order asks a price that ${Math.round(d.reach * 100)}% of the last two days' volume in that market traded at or above, the same levels the flip plans sell at, as a whole-number ratio that the units you hold can fill. The time assumes you get your share of the trade at that price (${esc(plainPct(state.share))}, the share set on the Flips page). Asking less sells faster.</p>
       <div class="kpis" style="margin-bottom:10px">
         <div class="kpi" title="Each planned line sold whole lots at its order, in the market that brings in more"><span>The plan brings in</span><b>${money(t.plan)}</b></div>
         <div class="kpi" title="The planned lines at fair value"><span>Those lines at fair value</span><b>${money(t.planned_worth)}</b></div>
@@ -1406,8 +1406,7 @@ async function viewLedger(main) {
   // price since it was posted, in whole lots. Only a proposal: "Filled…" starts from it, and you confirm.
   const proposedLine = r => {
     if (!(r.proposed_fill > 0)) return '';
-    const source = r.fill_share_orders > 0 ? `a share learned from ${r.fill_share_orders === 1 ? 'one order' : `${r.fill_share_orders} orders`} you have filled, cancelled or collected in this market` : 'a share assumed, since your orders have not measured one in this market yet';
-    const why = `About ${itemCount(r.traded_through)} traded at or beyond your price since you posted this order. At ${plainPct(r.fill_share, 1)} of that (${source}), in whole lots of ${r.item_units}, about ${itemCount(r.likely_filled)} would have filled; you recorded ${itemCount(r.filled)}. The desk's prices are one to two hours behind the game, and it cannot see your fills: check the order in game before you record anything.`;
+    const why = `About ${itemCount(r.traded_through)} traded at or beyond your price since you posted this order. At ${plainPct(r.fill_share, 1)} of that (the share set on the Flips page), in whole lots of ${r.item_units}, about ${itemCount(r.likely_filled)} would have filled; you recorded ${itemCount(r.filled)}. The desk's prices are one to two hours behind the game, and it cannot see your fills: check the order in game before you record anything.`;
     return `<div class="muted small" title="${esc(why)}">about ${itemCount(r.proposed_fill)} more may have filled: check in game</div>`;
   };
   // Re-pricing is cancel and post again in game. This records both at once: the old order is marked
@@ -1719,8 +1718,7 @@ const TOUR = [
   { page: 'arbitrage', title: 'Arbitrage', body: `<p>Things that turn into something dearer: card sets, shards and splinters, three-for-one essence and oil upgrades, and round trips through item-for-item markets.</p>
     <p>Mark ✓ or ✗ once you tried one in game, and add your own recipes and vendor prices at the bottom.</p>` },
   { page: 'ledger', title: 'Ledger', body: `<p>Record the trades you make and the orders you post, with the Gold they cost. This is what makes the desk yours:</p>
-    <ul><li>It learns each item’s Gold fee from your records.</li><li>It learns how much of the market your orders really get, and flips get more realistic.</li>
-    <li>It tells you when an order should be re-priced, cancelled or collected.</li></ul><p>Sold essences you merged? Just record the sale: the ledger works out the merges from what it holds. Fix a mistake with ✎, and start a session to see what you made per hour.</p>` },
+    <ul><li>It learns each item’s Gold fee from your records.</li><li>It tells you when an order should be re-priced, cancelled or collected.</li></ul><p>Sold essences you merged? Just record the sale: the ledger works out the merges from what it holds. Fix a mistake with ✎, and start a session to see what you made per hour.</p>` },
   { page: 'league', title: 'Planning and practice', body: `<ul><li><b>League start</b> (this page): what past leagues did from today’s league day, and when Divines were cheapest. You can also <b>rehearse a past league</b> here, hour by hour, without touching your real ledger.</li></ul>` },
   { title: 'While you play', body: `<ul><li><kbd>H</kbd> opens the hideout window: what the screen check read, your orders, top flips and your watchlist in a small window that stays on top in Chrome, Edge and the Windows app. Run the game in windowed or borderless mode to see it over the game.</li>
     <li>With the screen check running, <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>F10</kbd> in game reads the order you are posting and records it in the Ledger. The desk passes no judgement on an order: check it against the live order book in game.</li>
