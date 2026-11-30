@@ -66,6 +66,7 @@ jobs:
         working-directory: desktop
         run: >
           pyinstaller --noconfirm --name vaal-desk --console
+          --icon ${{ github.workspace }}/desktop/icon.ico
           --collect-data vaalstreet
           --collect-all rapidocr_onnxruntime
           --hidden-import pynput.keyboard._win32
