@@ -5,7 +5,7 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const state = {
   status: null, league: null, bridge: null, unit: localStorage.unit || 'chaos', share: +(localStorage.share || 0.1),
   generation: -1, filters: { q: '', category: '', minValue: 1000, watched: false, kind: 'all', minMargin: 0.03, capital: localStorage.bankroll || '', goldBudget: localStorage.goldBudget || '', rankBy: 'profit' },
-  league_view: { horizon: 7, unit: 'divine' }, lab: null, hideout: new URLSearchParams(location.search).has('hideout'),
+  league_view: { horizon: 7, unit: 'divine' }, hideout: new URLSearchParams(location.search).has('hideout'),
 };
 // Series colours for charts that compare many lines; the tokens live in style.css.
 const palette = () => ['--s1', '--s2', '--s3', '--s4', '--s5', '--s6', '--s7', '--s8'].map(css);
@@ -151,10 +151,10 @@ const panel = (title, cls, right = '') => {
 const ICONS = {
   desk: '<path d="M3 12l9-8 9 8M5 10v10h14V10"/>', markets: '<path d="M4 19V5M4 19h16M8 15l3-4 3 2 5-7"/>',
   flips: '<path d="M4 8h13l-3-3M20 16H7l3 3"/>', arbitrage: '<path d="M12 3l8 5v8l-8 5-8-5V8zM12 3v18M4 8l16 8M20 8L4 16"/>',
-  league: '<path d="M5 21V4M5 4h12l-2 4 2 4H5"/>', lab: '<path d="M9 3v6l-5 10a1 1 0 001 2h14a1 1 0 001-2L15 9V3M8 3h8M7 15h10"/>',
+  league: '<path d="M5 21V4M5 4h12l-2 4 2 4H5"/>',
   ledger: '<path d="M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6"/>',
 };
-const PAGES = [['desk', 'Desk'], ['markets', 'Markets'], ['flips', 'Flips'], ['arbitrage', 'Arbitrage'], ['league', 'League start'], ['lab', 'Backtest lab'], ['ledger', 'Ledger']];
+const PAGES = [['desk', 'Desk'], ['markets', 'Markets'], ['flips', 'Flips'], ['arbitrage', 'Arbitrage'], ['league', 'League start'], ['ledger', 'Ledger']];
 // poe.ninja, quietly: on or off, and when its prices were last fetched.
 function ninjaLine() {
   const n = state.status?.ninja;
@@ -841,228 +841,6 @@ async function viewLeague(main) {
   $('#lu', main).onclick = e => { const u = e.target.dataset.u; if (u) { v.unit = u; route(); } };
   g.prepend(rehearsePanel());
   await leagueExtras(g, d);
-}
-
-const STRATS = {
-  swing: { label: 'Swing maker', text: 'Rest buys where the Chaos market dips, offer the inventory where the sell market rises. This is the Flips board, replayed.', params: { reach: [0.25, 'Share of hours each order level is reached'], top: [40, 'Most-traded items to quote'], sell_leg: ['b', 'Sell into', { b: 'the Divine market', r: 'the Chaos market' }], min_margin: [0.03, 'Skip plans below this margin'], per_item: [0.05, 'Max share of bankroll per item'], stop_days: [2, 'Dump inventory unsold after this many days'] } },
-  hold: { label: 'Buy and hold', text: 'Buy an equal-weight basket of the most traded items after the first day and hold. The benchmark.', params: { top: [20, 'Items in the basket'] } },
-  reversion: { label: 'Dip buyer (taker)', text: 'Pay the spread to buy prints far below the model, sell when they normalise.', params: { entry_z: [-2, 'Buy below this surprise score'], exit_z: [0, 'Sell above this score'], top: [40, 'Most-traded items'], per_item: [0.05, 'Max share of bankroll per item'] } },
-  momentum: { label: 'Momentum (taker)', text: 'Once a day, hold the liquid items that rose most.', params: { lookback: [72, 'Hours of history ranked'], hold: [10, 'Items held'], top: [60, 'Most-traded items considered'] } },
-};
-const FILL_MODELS = {
-  queue: ['Wait in line', 'Your order waits behind the stock already on offer on your side, then takes at most the share of each hour’s volume set below.'],
-  share: ['Share of volume', 'A resting order takes the share of each hour’s volume set below from the start, as if no one were ahead of you.'],
-};
-const paramsOf = m => {
-  const out = {};
-  for (const [k, [def]] of Object.entries(STRATS[m.strategy].params)) { const raw = m.params[k] ?? def; out[k] = typeof def === 'number' ? +raw : String(raw); }
-  return out;
-};
-function download(name, data) {
-  const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 1) + '\n'], { type: 'application/json' }));
-  const a = document.createElement('a'); a.href = url; a.download = name; document.body.append(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-const LAB_MODES = `<div class="seg" id="labMode"><button data-mode="run">Run a backtest</button><button data-mode="search">Search settings</button></div>`;
-const SCORE_WORDS = { divine: 'Return over holding Divines', return: 'Return in Chaos', drawdown: 'Return over the worst drop' };
-// "0.2, 0.3" -> [0.2, 0.3]; words stay words.
-const gridValues = text => text.split(',').map(x => x.trim()).filter(Boolean).map(x => (x !== '' && isFinite(+x) ? +x : x));
-const settingText = (s, strategy) => Object.entries(s || {}).map(([k, v]) => { const p = STRATS[strategy]?.params[k]; return `${esc(p ? p[1].toLowerCase() : STRATS_PARAM_WORDS[k] || k)}: ${esc(p?.[2]?.[v] ?? v)}`; }).join(', ') || 'the defaults';
-const STRATS_PARAM_WORDS = { attention: 'hours between visits' };
-
-// Strategy search: try a small grid, judged on leagues the settings were not chosen on.
-async function viewSearch(main, lab) {
-  const s = lab.search ||= { strategy: 'swing', grid: {}, attention: '', leagues: [], score: 'divine', capital: 10000, result: null };
-  const leagues = state.status.leagues.filter(l => l.family === 'challenge' && l.hours >= 72);
-  const sdef = STRATS[s.strategy];
-  main.innerHTML = `<div class="head"><div><h1>Backtest lab</h1><p>Search a few settings of a built-in strategy, judged the way you would have used them: each league is scored with the setting that did best on leagues that had ended before it began.</p></div><span class="grow"></span>${LAB_MODES}</div>
-    <p class="note">The desk tries at most 12 settings and 48 backtests per search, because it waits for the answer; use <code>search</code> on the command line for bigger grids. The more settings you try, the better the best one looks by luck, which is why only results on later leagues count.</p>
-    <div class="grid"><section class="panel c4"><header><h2>Search</h2></header><form class="body" id="sform" style="display:grid;gap:10px" autocomplete="off">
-      <label class="f">Strategy<select name="strategy">${Object.entries(STRATS).map(([k, x]) => `<option value="${k}" ${k === s.strategy ? 'selected' : ''}>${x.label}</option>`).join('')}</select></label>
-      <div class="muted small">${sdef.text} Give each setting one value or several, separated by commas; leave it empty to keep its default.</div>
-      ${Object.entries(sdef.params).map(([k, [def, text, options]]) => options
-        ? `<div class="f ctl">${text} <span class="dim">(none ticked: ${esc(options[def])})</span><div>${Object.entries(options).map(([v, l]) => `<label style="display:inline-flex;gap:5px;margin:2px 10px 2px 0;color:var(--text)"><input type="checkbox" data-go="${k}" value="${esc(v)}" ${(s.grid[k] || []).includes(v) ? 'checked' : ''}>${esc(l)}</label>`).join('')}</div></div>`
-        : `<label class="f">${text} <span class="dim">(default ${esc(def)})</span><input type="text" data-g="${k}" value="${esc((s.grid[k] || []).join(', '))}" placeholder="e.g. ${esc(def)}"></label>`).join('')}
-      <label class="f">Hours between visits <span class="dim">(a run option, default 1)</span><input type="text" data-g="attention" value="${esc((s.grid.attention || []).join(', '))}" placeholder="e.g. 1, 4"></label>
-      <div class="f ctl">Leagues <span class="dim">(none ticked: every challenge league)</span><div>${leagues.map(l => `<label style="display:inline-flex;gap:5px;margin:2px 10px 2px 0;color:var(--text)"><input type="checkbox" data-l="${esc(l.league)}" ${s.leagues.includes(l.league) ? 'checked' : ''}>${esc(l.league)}</label>`).join('')}</div></div>
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
-        <label class="f">Score<select name="score">${Object.entries(SCORE_WORDS).map(([k, l]) => `<option value="${k}" ${k === s.score ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
-        <label class="f">Bankroll (c)<input type="number" name="capital" value="${s.capital}" style="width:auto"></label>
-      </div>
-      <div id="serr" class="down small" role="alert"></div>
-      <button class="btn primary">Search</button></form></section>
-    <section class="panel c8"><header><h2>Results on later leagues</h2><span class="grow"></span><button class="btn" id="sexp" ${s.result ? '' : 'hidden'} title="Save the setting it would pick next, with this table, as a strategy file. Nothing is uploaded.">Export</button></header><div class="body" id="sout"><div class="empty">Enter a few values and search.</div></div></section></div>`;
-  $('#labMode', main).querySelector(`[data-mode=search]`).classList.add('on');
-  $('#labMode', main).onclick = e => { const m = e.target.dataset.mode; if (m) { lab.mode = m; route(); } };
-  const form = $('#sform', main);
-  const read = () => {
-    s.strategy = form.elements.strategy.value; s.score = form.elements.score.value; s.capital = form.elements.capital.value;
-    s.grid = {}; form.querySelectorAll('[data-g]').forEach(i => { const v = gridValues(i.value); if (v.length) s.grid[i.dataset.g] = v; });
-    form.querySelectorAll('[data-go]:checked').forEach(c => (s.grid[c.dataset.go] ||= []).push(c.value));
-    s.leagues = [...form.querySelectorAll('[data-l]:checked')].map(c => c.dataset.l);
-  };
-  form.elements.strategy.onchange = () => { s.strategy = form.elements.strategy.value; s.grid = {}; route(); };
-  const show = () => {
-    const r = s.result, out = $('#sout', main);
-    if (!r) return;
-    const p = r.pooled;
-    out.innerHTML = `<div class="kpi" style="margin-bottom:12px"><span>Settings tried</span><b>${r.settings_tried}</b><i class="muted">${r.backtests} backtests in ${+(+r.seconds).toFixed(1)} s · score: ${esc(SCORE_WORDS[r.score] || r.score)}</i></div>
-      <div id="stbl"></div>
-      <p class="muted" style="margin:10px 0 0">Average over ${p.folds} later league${p.folds === 1 ? '' : 's'}: <b class="num">${pct(p.score)}</b> with the chosen settings, against <b class="num">${pct(p.default_score)}</b> with the defaults; better than the defaults in ${p.beat_default} of ${p.folds}. ${r.stability.of ? `The choice changed ${r.stability.changes} time${r.stability.changes === 1 ? '' : 's'} in ${r.stability.of} steps.` : ''}</p>
-      <p class="muted" style="margin:6px 0 0">For the next league it would pick ${settingText(r.next.setting, r.strategy)}, chosen on ${r.next.tuned_on.map(esc).join(', ')}.</p>`;
-    $('#stbl', out).append(table([
-      { h: 'League', l: 1, f: f => esc(f.league) },
-      { h: 'Chosen on', l: 1, f: f => `<span class="muted">${f.tuned_on.map(esc).join(', ')}</span>` },
-      { h: 'Setting', l: 1, f: f => settingText(f.setting, r.strategy) },
-      { h: 'Score there', f: f => pct(f.score), title: 'The chosen setting on a league it was not chosen on' },
-      { h: 'Defaults', f: f => pct(f.default_score), title: 'The strategy’s default settings on the same league' },
-      { h: 'Holding Divines', f: f => pct(f.divine_return), title: 'What the same Chaos made held as Divine Orbs' },
-      { h: 'Return', f: f => pct(f.return), title: 'The chosen setting’s return in Chaos' },
-      { h: 'Fit on earlier leagues', f: f => `<span class="dim">${pct(f.fit_on_earlier).replace(/class="(up|down|muted)"/, 'class="dim"')}</span>`, title: 'The best score on the leagues it was chosen on: the best of many tries, so it flatters' },
-    ], r.folds));
-  };
-  form.onsubmit = async e => {
-    e.preventDefault(); read();
-    const err = $('#serr', form), btn = form.querySelector('button.primary');
-    err.textContent = ''; btn.disabled = true; btn.textContent = 'Searching…';
-    try {
-      s.result = await api('/api/search', { strategy: s.strategy, grid: s.grid, leagues: s.leagues.length ? s.leagues : null, score: s.score, capital: +s.capital });
-      $('#sexp', main).hidden = false; show();
-    } catch (x) { err.textContent = x.message; }
-    btn.disabled = false; btn.textContent = 'Search';
-  };
-  $('#sexp', main).onclick = async () => {
-    try {
-      const doc = await api('/api/strategy_export', { strategy: s.result.strategy, walk_forward: s.result });
-      download(`${s.result.strategy}-search.json`, doc);
-      toast('Saved the setting it would pick next, with its results, to your downloads. Nothing was uploaded.');
-    } catch (x) { toast(x.message, true); }
-  };
-  show();
-}
-
-async function viewLab(main) {
-  if (!state.summary) await loadDesk();
-  renderTop();
-  const leagues = state.status.leagues.filter(l => l.kind === 'challenge' && l.hours >= 72);
-  const lab = state.lab ||= { members: [{ strategy: 'swing', params: {} }], leagues: [state.league], capital: 10000, participation: 0.1, slippage: 0.03, attention: 4, start_day: 0, days: '', whole_lots: false, gold_per_unit: '', gold_budget: '', schedule: '', fill_model: 'queue', results: [], ran: null };
-  if (lab.mode === 'search') return viewSearch(main, lab);
-  const several = lab.members.length > 1;
-  const member = (m, n) => {
-    const sdef = STRATS[m.strategy];
-    return `<div class="member" data-m="${n}">
-      <div style="display:flex;gap:8px;align-items:flex-end"><label class="f" style="flex:1">${several ? `Strategy ${n + 1}` : 'Strategy'}<select data-ms="${n}">${Object.entries(STRATS).map(([k, s]) => `<option value="${k}" ${k === m.strategy ? 'selected' : ''}>${s.label}</option>`).join('')}</select></label>
-      ${several ? `<button type="button" class="btn ghost" data-mrm="${n}" title="Take this strategy out of the portfolio">✕</button>` : ''}</div>
-      <div class="muted small">${sdef.text}</div>
-      ${Object.entries(sdef.params).map(([k, [def, text, options]]) => options
-        ? `<label class="f">${text}<select data-p="${k}">${Object.entries(options).map(([v, l]) => `<option value="${v}" ${(m.params[k] ?? def) === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>`
-        : `<label class="f">${text}<input type="text" data-p="${k}" value="${esc(m.params[k] ?? def)}"></label>`).join('')}</div>`;
-  };
-  main.innerHTML = `<div class="head"><div><h1>Backtest lab</h1><p>Replay a strategy hour by hour over past leagues. Orders posted at hour t meet hour t+1's market; nothing sees the future.</p></div><span class="grow"></span>${LAB_MODES}</div>
-    <p class="note">A resting order fills at its limit only in hours whose average price traded through it; an aggressive order pays the average plus slippage. Results are in Chaos, on a fixed bankroll. Gold is charged only at the fee per unit you enter, because the real fee for each item is not known, so treat maker results as a ceiling.</p>
-    <div class="grid"><section class="panel c4"><header><h2>Setup</h2></header><div class="body" id="form" style="display:grid;gap:10px">
-      ${lab.members.map(member).join('')}
-      <button type="button" class="btn ghost" id="madd" style="justify-self:start" title="Run several strategies together on one bankroll">+ Add a strategy to run alongside</button>
-      ${several ? '<div class="muted small">Together they share one bankroll, one Gold budget and each hour’s volume. Strategy 1 fills first every hour, the next ones from what is left.</div>' : ''}
-      <div class="f ctl">Leagues<div>${leagues.map(l => `<label style="display:inline-flex;gap:5px;margin:2px 10px 2px 0;color:var(--text)"><input type="checkbox" data-l="${esc(l.league)}" ${lab.leagues.includes(l.league) ? 'checked' : ''}>${esc(l.league)}</label>`).join('')}</div></div>
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
-        <label class="f">Bankroll (c)<input type="number" data-o="capital" value="${lab.capital}" style="width:auto"></label>
-        <label class="f">Hours between visits<input type="number" data-o="attention" value="${lab.attention}" min="1" style="width:auto"></label>
-        <label class="f">Max share of hourly volume<input type="number" data-o="participation" value="${lab.participation}" step="0.01" style="width:auto"></label>
-        <label class="f">Slippage when taking<input type="number" data-o="slippage" value="${lab.slippage}" step="0.01" style="width:auto"></label>
-        <label class="f">Start on league day<input type="number" data-o="start_day" value="${lab.start_day}" min="0" style="width:auto"></label>
-        <label class="f">Run for days<input type="number" data-o="days" value="${lab.days}" placeholder="to the end" style="width:auto"></label>
-        <label class="f" title="One flat fee for every unit you post, on buys and sells alike, including re-posts. Not used when the fee table is ticked below">Gold per unit<input type="number" data-o="gold_per_unit" value="${lab.gold_per_unit}" min="0" step="any" placeholder="none" style="width:auto"></label>
-        <label class="f" title="Once spent, no new orders go up; standing orders can still fill">Gold budget<input type="number" data-o="gold_budget" value="${lab.gold_budget}" min="0" step="1000" placeholder="no limit" style="width:auto"></label>
-      </div>
-      <label class="f">When you play (UTC, end hour not included)<input type="text" data-o="schedule" value="${esc(lab.schedule)}" placeholder="e.g. mon-fri 19-22, sat-sun 10-18"></label>
-      <div class="f ctl">How resting orders fill<div class="seg" id="fm">${Object.entries(FILL_MODELS).map(([k, [l]]) => `<button type="button" data-fm="${k}" class="${lab.fill_model === k ? 'on' : ''}">${l}</button>`).join('')}</div><span class="muted small" style="color:var(--muted)">${FILL_MODELS[lab.fill_model][1]}</span></div>
-      <label class="f" style="flex-direction:row;align-items:center;gap:6px;color:var(--text)" title="Each order pays the fee of what it asks for: the item when buying, the Chaos or Divines when selling. These are today’s fees, also for a past league"><input type="checkbox" data-o="fee_table" ${lab.fee_table ? 'checked' : ''}> Gold from the fee table: charge each order as the game does</label>
-      <label class="f" style="flex-direction:row;align-items:center;gap:6px;color:var(--text)"><input type="checkbox" data-o="whole_lots" ${lab.whole_lots ? 'checked' : ''}> Whole lots: trade whole-number ratios your cash can pay for, like a real purse</label>
-      <div id="err" class="down small" role="alert"></div>
-      <button class="btn primary" id="run">Run backtest</button></div></section>
-    <section class="panel c8" id="res"><header><h2>Results</h2><span class="grow"></span><button class="btn" id="exp" hidden title="Save this strategy, its settings and its results as a file you can share. Nothing is uploaded.">Export</button></header><div class="body" id="out"><div class="empty">Pick a strategy and run it.</div></div></section></div>`;
-  $('#labMode', main).querySelector('[data-mode=run]').classList.add('on');
-  $('#labMode', main).onclick = e => { const m = e.target.dataset.mode; if (m) { lab.mode = m; route(); } };
-  const form = $('#form', main);
-  form.querySelectorAll('[data-m]').forEach(box => {
-    const m = lab.members[+box.dataset.m];
-    box.querySelectorAll('[data-p]').forEach(i => i.onchange = () => { m.params[i.dataset.p] = i.value; });
-  });
-  form.querySelectorAll('[data-ms]').forEach(s => s.onchange = () => { lab.members[+s.dataset.ms] = { strategy: s.value, params: {} }; route(); });
-  form.querySelectorAll('[data-mrm]').forEach(b => b.onclick = () => { lab.members.splice(+b.dataset.mrm, 1); route(); });
-  $('#madd', form).onclick = () => { lab.members.push({ strategy: 'hold', params: {} }); route(); };
-  $('#fm', form).onclick = e => { const k = e.target.dataset.fm; if (k) { lab.fill_model = k; route(); } };
-  form.querySelectorAll('[data-o]').forEach(i => i.onchange = () => { lab[i.dataset.o] = i.type === 'checkbox' ? i.checked : i.value; });
-  form.querySelectorAll('[data-l]').forEach(i => i.onchange = () => { lab.leagues = [...form.querySelectorAll('[data-l]:checked')].map(c => c.dataset.l); });
-  const options = () => ({ capital: +lab.capital, participation: +lab.participation, slippage: +lab.slippage, attention: +lab.attention, start_day: +lab.start_day, days: lab.days || null,
-    whole_lots: !!lab.whole_lots, fee_table: !!lab.fee_table, gold_per_unit: lab.fee_table ? 0 : +lab.gold_per_unit || 0, gold_budget: lab.gold_budget === '' ? null : +lab.gold_budget, schedule: lab.schedule.trim() || null, fill_model: lab.fill_model });
-  const show = () => {
-    const out = $('#out', main);
-    $('#exp', main).hidden = !(lab.results.length && lab.ran && lab.ran.members.length === 1);
-    if (!lab.results.length) return;
-    out.innerHTML = `<div id="rt"></div><div class="legend" style="margin-top:14px" id="rl"></div><div id="rc"></div><div id="tops" class="small muted" style="margin-top:8px"></div><div id="mix" style="margin-top:12px"></div>`;
-    const pick = r => {
-      const s = r.summary;
-      $('#rl', out).innerHTML = `<span><i style="background:var(--fair)"></i>${esc(s.strategy.split(' + ').map(k => STRATS[k]?.label || k).join(' + '))} on ${esc(s.league)}</span><span><i style="background:var(--divine)"></i>Same Chaos held as Divine Orbs</span>`;
-      drawChart($('#rc', out), { series: [{ label: 'Strategy', color: css('--fair'), x: r.t, y: r.equity, width: 2 }, { label: 'Hold Divine', color: css('--divine'), x: r.t, y: r.divine, width: 1.3 }], yFormat: x => compact(x) + ' c', tickFormat: tick('c'), log: true, height: 280 });
-      $('#tops', out).innerHTML = s.top_items.length ? 'Biggest contributors: ' + s.top_items.map(t => `${esc(t.name)} <span class="num ${t.profit >= 0 ? 'up' : 'down'}">${t.profit >= 0 ? '+' : ''}${compact(t.profit)}</span>`).join(' · ') : '';
-      const mix = $('#mix', out); mix.replaceChildren();
-      if (s.strategies?.length) {
-        mix.insertAdjacentHTML('beforeend', `<h2 style="margin-bottom:6px">Each strategy on ${esc(s.league)}</h2>`);
-        mix.append(table([
-          { h: 'Strategy', l: 1, f: m => esc(STRATS[m.strategy]?.label || m.strategy) },
-          { h: 'Profit', f: m => `<span class="${m.profit >= 0 ? 'up' : 'down'}">${fmt(m.profit)}${CUR.c}</span>` },
-          { h: 'Share of profit', f: m => plainPct(m.profit_share, 0) },
-          { h: 'Gold spent', f: m => fmt(Math.round(m.gold_spent)) },
-          { h: 'Most tied up', f: m => fmt(m.peak_capital) + ' c', title: 'The most Chaos this strategy had in items at once' },
-          { h: 'Average tied up', f: m => fmt(m.average_capital) + ' c' },
-          { h: 'Worst drop', f: m => fmt(m.peak_risk) + ' c', title: 'What its holdings could lose on a bad day (1 in 20), at the worst hour' },
-          { h: 'Fills', f: m => m.fills.toLocaleString('en-US') },
-        ], s.strategies));
-      }
-    };
-    $('#rt', out).replaceChildren(table([
-      { h: 'League', l: 1, f: r => esc(r.summary.league), s: r => r.summary.league },
-      { h: 'Days', f: r => r.summary.days }, { h: 'Return', f: r => pct(r.summary.return, 0), s: r => r.summary.return },
-      { h: 'Against Divines', f: r => pct(r.summary.vs_divine, 0), s: r => r.summary.vs_divine, title: 'The return measured in Divines: what the strategy made beyond simply holding Divine Orbs. The one to judge it by' },
-      { h: 'Hold Divine', f: r => pct(r.summary.divine_return, 0), title: 'The same Chaos converted to Divine Orbs after day one' },
-      { h: 'Per hour', f: r => fmt(r.summary.per_hour) + ' c', s: r => r.summary.per_hour, title: 'Chaos made per hour of the run, on the bankroll you set. Always in that league’s Chaos' },
-      { h: 'Per hour vs Divines', f: r => r.summary.vs_divine_per_hour == null ? '–' : fmt(r.summary.vs_divine_per_hour) + ' c', s: r => r.summary.vs_divine_per_hour, title: 'Chaos made per hour beyond simply holding Divines' },
-      { h: 'Per day', f: r => fmt(r.summary.per_day) + ' c', s: r => r.summary.per_day },
-      { h: 'Worst drawdown', f: r => plainPct(r.summary.max_drawdown, 1) },
-      { h: 'Fills', f: r => r.summary.fills.toLocaleString('en-US') }, { h: 'Turnover', f: r => r.summary.turnover + '×', title: 'Traded value over bankroll' },
-      { h: 'Gold spent', f: r => fmt(Math.round(r.summary.gold_spent)) + (r.summary.gold_unpriced ? ` <span class="neg" title="Too low: the fee table does not list ${esc(r.summary.gold_unpriced.join(', '))}, so buying ${r.summary.gold_unpriced.length === 1 ? 'it' : 'them'} cost no Gold in this run">+ ?</span>` : ''), s: r => r.summary.gold_spent },
-      { h: 'Per 1,000 Gold', f: r => r.summary.chaos_per_1000_gold == null ? '–' : fmt(r.summary.chaos_per_1000_gold) + ' c', s: r => r.summary.chaos_per_1000_gold, title: 'Chaos earned for every 1,000 Gold spent' },
-      { h: 'Most held', f: r => fmt(r.summary.peak_holdings) + ' c', s: r => r.summary.peak_holdings, title: 'The most Chaos you had in items at any hour, at fair value' },
-      { h: 'Worst drop', f: r => fmt(r.summary.peak_risk) + ' c', s: r => r.summary.peak_risk, title: 'What your holdings could lose on a bad day for these items (about 1 day in 20), at the riskiest hour' },
-      { h: 'Avg drop', f: r => fmt(r.summary.average_risk) + ' c', s: r => r.summary.average_risk, title: 'The same bad-day loss, averaged over the run' },
-    ], lab.results, { onRow: pick }));
-    pick(lab.results[0]);
-  };
-  $('#exp', main).onclick = async () => {
-    const ran = lab.ran, m = ran.members[0];
-    try {
-      const doc = await api('/api/strategy_export', { strategy: m.strategy, params: m.params, options: ran.options, results: lab.results.map(r => r.summary) });
-      download(`${m.strategy}-${lab.results.map(r => r.summary.league).join('-').replace(/[^A-Za-z0-9-]+/g, '_')}.json`, doc);
-      toast('Saved the strategy file to your downloads. Nothing was uploaded.');
-    } catch (err) { toast(err.message, true); }
-  };
-  $('#run', main).onclick = async e => {
-    const err = $('#err', form); err.textContent = '';
-    if (!lab.leagues.length) { err.textContent = 'Choose at least one league.'; return; }
-    e.target.disabled = true; e.target.textContent = 'Running…'; lab.results = [];
-    const members = lab.members.map(m => ({ strategy: m.strategy, params: paramsOf(m) })), opts = options();
-    try {
-      for (const league of lab.leagues) {
-        lab.results.push(await api('/api/backtest', members.length > 1 ? { league, strategies: members, ...opts } : { league, ...members[0], ...opts }));
-      }
-      lab.ran = { members, options: opts };
-      show();
-    } catch (x) { err.textContent = x.message; lab.ran = null; show(); }
-    e.target.disabled = false; e.target.textContent = 'Run backtest';
-  };
-  show();
 }
 
 // An empty field means "not recorded", which is not the same as zero.
@@ -2078,8 +1856,7 @@ const TOUR = [
   { page: 'ledger', title: 'Ledger', body: `<p>Record the trades you make and the orders you post, with the Gold they cost. This is what makes the desk yours:</p>
     <ul><li>It learns each item’s Gold fee from your records.</li><li>It learns how much of the market your orders really get, and flips get more realistic.</li>
     <li>It tells you when an order should be re-priced, cancelled or collected.</li></ul><p>Sold essences you merged? Just record the sale: the ledger works out the merges from what it holds. Fix a mistake with ✎, set alerts, and start a session to see what you made per hour.</p>` },
-  { page: 'league', title: 'Planning and practice', body: `<ul><li><b>League start</b> (this page): what past leagues did from today’s league day, and when Divines were cheapest. You can also <b>rehearse a past league</b> here, hour by hour, without touching your real ledger.</li>
-    <li><b>Backtest lab</b>: replay a strategy over past leagues and compare it with holding Divines.</li></ul>` },
+  { page: 'league', title: 'Planning and practice', body: `<ul><li><b>League start</b> (this page): what past leagues did from today’s league day, and when Divines were cheapest. You can also <b>rehearse a past league</b> here, hour by hour, without touching your real ledger.</li></ul>` },
   { title: 'While you play', body: `<ul><li><kbd>H</kbd> opens the hideout window: top flips, watchlist and alerts in a small window that stays on top in Chrome, Edge and the Windows app. Run the game in windowed or borderless mode to see it over the game.</li>
     <li><kbd>C</kbd> checks an offer from the in-game window: type the item and the ratio, and get go, caution or no-go.</li>
     <li><kbd>?</kbd> brings this tour back.</li></ul>` },
@@ -2434,7 +2211,7 @@ async function openHideout() {
 }
 
 // ------------------------------------------------------------------- router
-const VIEWS = { desk: viewDesk, markets: viewMarkets, flips: viewFlips, arbitrage: viewArbitrage, league: viewLeague, lab: viewLab, ledger: viewLedger };
+const VIEWS = { desk: viewDesk, markets: viewMarkets, flips: viewFlips, arbitrage: viewArbitrage, league: viewLeague, ledger: viewLedger };
 let routing = 0;
 async function route() {
   if (practiceStale) { practiceStale = false; drawPractice(); }

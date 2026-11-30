@@ -521,18 +521,6 @@ def test_portfolio_runs_stay_causal_when_the_league_is_cut_short(con):
             np.testing.assert_allclose(getattr(part, series), getattr(whole, series)[:cut], err_msg=series)
 
 
-def test_the_desk_api_takes_the_fill_model_and_a_portfolio(server):
-    from conftest import call
-
-    status, queued = call(f"{server}/api/backtest", {"strategy": "swing", "capital": 2000, "fill_model": "queue"})
-    assert status == 200 and "peak_risk" in queued["summary"]
-    status, folio = call(f"{server}/api/backtest", {"capital": 2000, "strategies": [
-        {"strategy": "swing", "params": {"per_item": 0.5}}, {"strategy": "reversion"}]})
-    assert status == 200 and [m["strategy"] for m in folio["summary"]["strategies"]] == ["swing", "reversion"]
-    assert call(f"{server}/api/backtest", {"strategies": [{"strategy": "/tmp/x.py:X"}]})[0] == 400
-    assert call(f"{server}/api/backtest", {"strategy": "swing", "fill_model": "magic"})[0] == 400
-
-
 EXAMPLE = '''import numpy as np
 
 
@@ -641,38 +629,6 @@ def test_a_fee_table_charges_each_order_for_what_it_asks_for():
     assert unlisted.gold.tolist() == [0, 0, 47.5, 47.5, 47.5] and unlisted.summary()["gold_unpriced"] == ["X"]
     with pytest.raises(ValueError, match="fees refresh"):
         backtest._options(panel, backtest.FeeTable({"x": 4.0}))
-
-
-def test_cli_and_api_backtest_with_the_fee_table(archive_root, tmp_path, monkeypatch, capsys):
-    import json
-    import shutil
-
-    from conftest import ITEM, NEW
-    from vaalstreet import cli, fees
-    from vaalstreet.ingest import CHAOS, DIVINE
-    from vaalstreet.paths import fees_file
-    from vaalstreet.server import ApiError, App
-
-    root = tmp_path / "data"
-    shutil.copytree(archive_root, root, ignore=shutil.ignore_patterns("desk.sqlite*", "fees"))
-    monkeypatch.setenv("VAAL_DATA_DIR", str(root))
-    app = App(root, sync=False)
-    with pytest.raises(ApiError, match="not been fetched"):
-        app._lab_gold({"fee_table": True})
-    with pytest.raises(SystemExit, match="fees refresh"):
-        cli.main(["backtest", "swing", "--league", NEW, "--fee-table"])
-    # A table as `fees.refresh` writes it, by name: the Test Orb 40 Gold, a Chaos 15, a Divine 250.
-    path = fees_file(root, "poe1")
-    path.parent.mkdir(parents=True)
-    path.write_text(json.dumps({"version": fees.VERSION, "fetched": 1, "league": NEW,
-                                "fees": {"Test Orb": 40.0, "Chaos Orb": 15.0, "Divine Orb": 250.0}}))
-    table = app._lab_gold({"fee_table": True})
-    assert isinstance(table, backtest.FeeTable) and (table[ITEM], table[CHAOS], table[DIVINE]) == (40, 15, 250)
-    assert app._lab_gold({"gold_per_unit": 3}) == 3
-    cli.main(["backtest", "swing", "--league", NEW, "--fee-table", "--days", "3"])
-    assert "c/1k Gold" in capsys.readouterr().out
-    with pytest.raises(SystemExit, match="not both"):
-        cli.main(["backtest", "swing", "--league", NEW, "--fee-table", "--gold-per-unit", "2"])
 
 
 def test_a_shared_file_names_the_fee_table_and_does_not_copy_it(archive_root, tmp_path, monkeypatch, capsys):

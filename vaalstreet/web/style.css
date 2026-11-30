@@ -313,7 +313,6 @@ body.hideout .hoo:first-child{padding-top:0}
 body.hideout .hoo:last-of-type{border-bottom:0}
 ::-webkit-scrollbar{width:10px;height:10px}::-webkit-scrollbar-track{background:#0b0a08}::-webkit-scrollbar-thumb{background:linear-gradient(90deg,#4a3b27,#3a2e1f);border-radius:2px;border:2px solid var(--bg)}
 ::-webkit-scrollbar-thumb:hover{background:var(--bronze)}
-.member{display:grid;gap:8px;padding-bottom:10px;border-bottom:1px solid var(--line)}
 
 /* rehearsal: practice must never pass for the live market */
 #practice{position:fixed;top:0;left:0;right:0;z-index:40;padding:6px 16px;color:#120d1f;font-weight:500;
