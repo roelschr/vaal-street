@@ -483,6 +483,11 @@ def test_longer_round_trips_and_vendor_prices_you_enter(desk):
     assert only["edge"] == pytest.approx(orb / 5 - 1, rel=1e-3)
     assert only["value_24h"] > 0 and only["resting_value"] is None
     json.dumps(only, allow_nan=False)
+    # A vendor's price is its lot as entered: "10 Chaos for 2 orbs" is not "5 for 1" at a vendor that sells pairs.
+    # The orbs sell as "3 for 29 Chaos", so the trip is three lots: 30 Chaos, 6 orbs, two sales, 58 Chaos.
+    pairs = [{"kind": "vendor", "inputs": [(CHAOS, 10)], "output": ITEM, "gives": 2}]
+    trip = paths(desk.loops(min_value=10, chaos_only=True, fixed=pairs))[(CHAOS, ITEM)]["trip"]
+    assert [(s["give_n"], s["get_n"], s["give"], s["get"]) for s in trip["steps"]] == [(10, 2, 30, 6), (3, 29, 6, 58)]
 
 
 def test_a_round_trip_is_its_smallest_whole_trip(desk):
@@ -506,6 +511,11 @@ def test_a_round_trip_is_its_smallest_whole_trip(desk):
     assert (row["start_chaos"], row["start_units"], row["start_currency"]) == (406, 406, "Chaos")
     assert row["profit_per_trip"] == 62 and row["whole_edge"] == pytest.approx(62 / 406, abs=1e-4)
     assert row["edge"] == pytest.approx(0.1568, abs=1e-3), "the edge at the rates themselves stays beside it"
+    # The 5-lot trip rides along, for a purse the 14 lots do not fit.
+    small = row["smaller"]
+    assert (small["start_chaos"], small["profit_per_trip"], small["trip"]["lots"]) == (145, 11, 5)
+    assert [(x["id"], x["units"]) for x in small["trip"]["leftovers"]] == [(ITEM, 1)]
+    assert small["profit_per_hour"] == pytest.approx(row["profit_per_hour"] * (11 / 145) / (62 / 406), rel=1e-3)
 
 
 def test_a_round_trip_that_buys_through_the_divine_market(desk):

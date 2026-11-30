@@ -376,9 +376,18 @@ def test_round_trips_fit_the_chaos_and_gold_budgets(archive_root, tmp_path):
     shard, ember = ("Test Shard", "Test Orb"), ("Test Orb", "Divine Orb", "Test Ember")
     assert {k: (r["start_chaos"], r["gold"]) for k, r in paths(everything).items()} == {shard: (84, 162), ember: (406, 936)}
     assert everything["loops_over_budget"] == 0 and everything["loops_not_whole"] == 0
+    out = ask(gold_budget=300)
+    assert set(paths(out)) == {shard} and out["loops_over_budget"] == 1
+    # Under one Divine the desk stays in the Chaos markets: the shard trip then sells its orbs for Chaos.
+    out = ask(bankroll=100)
+    assert out["chaos_only"] and {k: r["start_chaos"] for k, r in paths(out).items()} == {shard: 18}
+    # The orb trip's smallest size that pays is 5 lots (test_models): 145 Chaos, 15 orbs, 1 Divine, 39 embers
+    # sold for 156, with 15x2 + 50 + 39x2 + 156 = 314 Gold. A purse of 200 Chaos or 500 Gold gets that trip.
     for q in ({"bankroll": 200}, {"gold_budget": 500}, {"bankroll": 200, "gold_budget": 500}):
         out = ask(**q)
-        assert set(paths(out)) == {shard} and out["loops_over_budget"] == 1, q
+        small = paths(out)[ember]
+        assert (small["start_chaos"], small["gold"], small["profit_per_trip"]) == (145, 314, 11), q
+        assert small["for_budget"] and out["loops_over_budget"] == 0 and paths(out)[shard]["start_chaos"] == 84
     out = ask(gold_budget=100)
     assert out["loops"] == [] and out["loops_over_budget"] == 2
     assert set(paths(ask(bankroll=200, gold_budget=100, fit=0))) == {shard, ember}, "the tick box turns the filter off"
