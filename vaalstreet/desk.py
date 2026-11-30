@@ -42,7 +42,6 @@ PATIENCE = (0.15, 0.25, 0.35, 0.5)  # share of a market's volume that trades bey
 # paid a whole Divine for three oils. That is not a level a second seller could count on, so order levels
 # are never placed more than this far (in log terms, about 1.5x) from fair value.
 PLAN_LEGS = (("chaos", "r", "r"), ("divine", "b", "b"), ("cross", "r", "b"))  # kind, buy market, sell market
-PLAN_MARKETS = {"chaos": ("chaos", "chaos"), "divine": ("divine", "divine"), "cross": ("chaos", "divine")}
 REPLAY_DAYS = 7
 REPLAY_STAKE = 1000.0
 SESSION_HOURS = 6  # a sitting; a lot bigger than a quarter of the purse must fill within one
@@ -494,8 +493,7 @@ def session_plan(plans: list[dict], bankroll: float, gold_budget: float | None =
                       "lot_share": _num(r["lot_cost"] / bankroll, 3) if r["lot_cost"] > quarter else None,
                       # Last week's replay of this rule, scaled to the stake: in Chaos, and against Divines.
                       "replayed_per_hour": _num(replayed_rate(r["replay"], stake, against_divine=False), 4),
-                      "replayed_vs_divine_per_hour": _num(replayed_rate(r["replay"], stake), 4),
-                      "share_source": r.get("share_source")})
+                      "replayed_vs_divine_per_hour": _num(replayed_rate(r["replay"], stake), 4)})
     return {
         "bankroll": bankroll, "gold_budget": gold_budget, "flips": picks,
         "expected_per_hour": sum(p["est"] for p in picks), "deployed": bankroll - left,
@@ -796,14 +794,8 @@ class Desk:
 
     @_memo
     def flips(self, share: float = 0.1, min_margin: float = 0.02, min_active: float = 0.5,
-              bankroll: float | None = None, costs: Costs | None = None,
-              share_by_item: dict[str, dict[str, list]] | None = None) -> list[dict]:
+              bankroll: float | None = None, costs: Costs | None = None) -> list[dict]:
         """Ranked maker plans. `share` is the fraction of a market's flow you expect to capture.
-
-        `share_by_item` overrides it where your own orders measured it: item -> market ("chaos" or
-        "divine") -> [share, orders], as `calibrate.shares` builds it. A plan uses the smaller of
-        its buy market's and sell market's shares, since the slower side sets the pace, and says
-        where its share came from in `share_source`.
 
         Each plan buys on one leg and sells on another (or the same) at levels the
         leg's *hourly average* price has actually reached: "`reach` of the units
@@ -849,7 +841,7 @@ class Desk:
             )
             if not usable.any():
                 continue
-            share_vec, sources = self._shares(share, share_by_item, PLAN_MARKETS[kind])
+            share_vec = np.full(len(p.items), float(share))
             thin_is_buy = buy_leg.flow < sell_leg.flow
             for reach in PATIENCE:
                 low, buy = self._level(buy_leg, "buy", reach)
@@ -903,7 +895,7 @@ class Desk:
                         "slow_market_value_24h": _num((buy_leg if thin_is_buy[i] else sell_leg).value_24h[i], 4),
                         "cycle_hours": _num(cycle[i], 3),
                         "profit_per_hour": float(profit), "level_profit": float(level_profit[i]),
-                        "share": _num(share_vec[i], 4), "share_source": sources.get(i, f"default {share:.0%}"),
+                        "share": _num(share_vec[i], 4),
                         "capital": _num(units[i] * buy_price * 6, 4),  # about six hours of buying held as inventory
                         "range_low": _num(buy_leg.low[i]), "range_high": _num(sell_leg.high[i]),
                         "bid_queue_hours": _num(bid_queue, 3), "ask_queue_hours": _num(ask_queue, 3),
@@ -947,33 +939,6 @@ class Desk:
         every = f"{hours:.0f}" if hours >= 9.95 else f"{hours:.1f}"
         return (f"Slow: at your share of the trade, one lot fills about every {every} hours. "
                 f"Its {market} market traded about {traded} {unit} in the last day.")
-
-    def _shares(self, share: float, share_by_item: dict | None,
-                markets: tuple[str, str]) -> tuple[np.ndarray, dict[int, str]]:
-        """Per-item share of the flow for a plan buying in one market and selling in another."""
-        out = np.full(len(self.panel.items), float(share))
-        sources: dict[int, str] = {}
-        for item, by_market in (share_by_item or {}).items():
-            i = self.panel._by_id.get(item)
-            if i is None:
-                continue
-            sides = {m: (float(by_market[m][0]), int(by_market[m][1])) if m in by_market else (float(share), 0)
-                     for m in dict.fromkeys(markets)}
-            if not any(n for _, n in sides.values()):
-                continue
-            # The slower side sets the pace, so the label names the side whose share is used.
-            value = min(v for v, _ in sides.values())
-            used = [m for m, (v, n) in sides.items() if v == value and n]
-            out[i] = value
-            if used:
-                n = sum(sides[m][1] for m in used)
-                sources[i] = f"your fills, {n} order{'s' if n != 1 else ''}"
-            else:
-                slow = next(m for m, (v, _) in sides.items() if v == value)
-                fast = next(m for m, (_, n) in sides.items() if n)
-                sources[i] = (f"default {share:.0%} on the {slow.title()} side; "
-                              f"your fills on the {fast.title()} side are faster")
-        return out, sources
 
     def replay(self, share: float = 0.1, days: int = REPLAY_DAYS) -> dict[tuple[str, str, float], dict]:
         """How each kind of plan, at each patience level, would have done on each item over the last `days` days.

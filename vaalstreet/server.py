@@ -605,8 +605,7 @@ class App:
         bankroll = bankroll if bankroll and bankroll > 0 else None
         share = float(q.get("share", 0.1))
         plans = desk.flips(share=share, min_margin=float(q.get("min_margin", 0.02)), bankroll=bankroll,
-                           costs=self.costs(desk.league),
-                           share_by_item=calibrate.shares(self.fill_calibration(desk, share)))
+                           costs=self.costs(desk.league))
         # Filter by market before any cut. The Flips page re-ranks and searches the whole list itself, so a
         # cut to the most profitable plans would hide plans that rank high by Gold or match a search.
         kind = q.get("kind", "all")
@@ -748,16 +747,6 @@ class App:
     def api_curve(self, q: dict) -> dict:
         return {"curve": self.book().curve(q["id"], max_day=int(q.get("max_day", 90)))}
 
-    def fill_calibration(self, desk, default: float = 0.1, settled: bool = False) -> list[dict]:
-        """Share of the flow your orders caught, from orders and volume up to the desk's last hour.
-
-        `settled` counts only orders that are filled, cancelled or collected (see `calibrate.from_ledger`).
-        """
-        rows = calibrate.from_ledger(self.ledger, desk.league, desk.panel, desk.as_of + HOUR, default, settled)
-        for row in rows:
-            row["name"] = desk._name(row["item"])
-        return rows
-
     def _positions(self, desk) -> tuple[list[dict], dict]:
         """Your positions valued at fair value now, and their totals, as the Ledger page and its export show them."""
         positions = []
@@ -810,7 +799,6 @@ class App:
             "made": made[::-1][:200],
             "totals": totals,
             "watchlist": self.ledger.watchlist(desk.league),
-            "fill_calibration": self.fill_calibration(desk, share),
             # `table` is what the fee table says, and `disputed` whether the desk keeps to the table
             # because too few of your records disagree with it by too much (`Costs.fee`).
             "gold_fees": [{"id": k, "name": desk._name(k), **v, "table": costs.table.get(k),
@@ -955,8 +943,8 @@ class App:
         """A sell order for every line of the stash (or the ledger's positions), as `check.stash_plan` makes it.
 
         `reach` is how patient the orders are (one of the flip plans' levels), `min_value` leaves out lines
-        worth less in Chaos. Each item sells at the share of the flow your own orders measured there, as on
-        the Flips page, and `orders` lists the orders still on the exchange so a posted line says so.
+        worth less in Chaos. Each item sells at `share` of the flow, the share set on the Flips page, and
+        `orders` lists the orders still on the exchange so a posted line says so.
         """
         desk = self.desk(q.get("league"))
         try:
@@ -966,7 +954,7 @@ class App:
             if not 0 < share <= 1:
                 raise ValueError("share must be above 0 and at most 1.")
             out = check.stash_plan(desk, self._holdings(desk, q.get("source")), reach=reach, min_value=min_value,
-                                   share=share, share_by_item=calibrate.shares(self.fill_calibration(desk, share)))
+                                   share=share)
         except ValueError as err:
             raise ApiError(f"Bad request: {err}") from err
         return out | {"source": q.get("source") or "stash", "reaches": list(PATIENCE),
@@ -1087,8 +1075,8 @@ class App:
         this order's market, with the market it sells in. A flip is two orders, and the second is the
         one that gets forgotten: when the buy fills, the page offers this sell order ready to record.
 
-        An order still on the exchange also carries a proposed fill (`_proposed_fill`), from `share`
-        where your own orders have not measured one for its item and market.
+        An order still on the exchange also carries a proposed fill (`_proposed_fill`) at `share` of the
+        flow, the share set on the Flips page.
         """
         prices = {r["id"]: {"fair": r["price"], "chaos": r["chaos"], "divine": r["divine"]} for r in desk.market()}
         plans: dict[str, dict] = {}
@@ -1102,29 +1090,25 @@ class App:
             sell_after.setdefault((plan["id"], buy_market), plan["sell_order"] | {"market": sell_market, "kind": plan["kind"]})
         orders = self.ledger.advise_orders(desk.league, prices, plans, desk.bridge, self.costs(desk.league))
         now = self.ledger.clock()  # in a rehearsal, practice time
-        # Settled orders only: an open order must not lower the share that proposes its own fills.
-        learned = calibrate.shares(self.fill_calibration(desk, share, settled=True)) if orders else {}
         for order in orders:
             order["name"] = desk._name(order["item"])
             order["then_sell"] = sell_after.get((order["item"], order["market"])) if order["side"] == "buy" else None
             order.update(self._order_history(order, now))
-            order.update(self._proposed_fill(desk, order, learned, share))
+            order.update(self._proposed_fill(desk, order, share))
         return orders
 
     @staticmethod
-    def _proposed_fill(desk, order: dict, learned: dict, share: float) -> dict:
+    def _proposed_fill(desk, order: dict, share: float) -> dict:
         """How much more of an open order has probably filled, for the page to propose (`calibrate.likely_filled`).
 
-        The share is measured from the orders you have settled in the order's item and market
-        (`fill_share_orders` > 0: filled, cancelled or collected ones), otherwise it is `share`. Only hours published up to the
-        desk's last one count, so the estimate is one to two hours behind the game, like every price here.
+        At `share` of the flow. Only hours published up to the desk's last one count, so the estimate is
+        one to two hours behind the game, like every price here.
         """
         if order["status"] not in ("open", "part-filled"):
             return {"proposed_fill": None}
-        used, n = (learned.get(order["item"]) or {}).get(order["market"]) or [share, 0]
-        guess = calibrate.likely_filled(order, desk.panel, used, desk.as_of + HOUR)
+        guess = calibrate.likely_filled(order, desk.panel, share, desk.as_of + HOUR)
         return {"proposed_fill": _num(guess["more"]), "likely_filled": _num(guess["likely"]),
-                "traded_through": _num(guess["through"]), "fill_share": used, "fill_share_orders": n}
+                "traded_through": _num(guess["through"]), "fill_share": share}
 
     def _order_history(self, order: dict, now: float) -> dict:
         """How long an order has stood, and for a re-posted one what came before it.
