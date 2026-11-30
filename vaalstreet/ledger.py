@@ -22,12 +22,20 @@ carries none, so no Gold is ever counted twice. What you recorded teaches the de
 (`gold_fees`), and those win over the fee table fetched from poedb (`fees.py`): an order pays
 for the thing it wants, so a buy teaches the item's fee and a sell its market currency's.
 
-The stash is what you say you hold, typed in by hand: it is separate from the positions the
-trades build, so you can value loot you never recorded buying.
+The stash is what you say you hold: typed in, pasted, or copied in game by the screen check's
+stack check. It is separate from the positions the trades build, and recording a trade never
+changes it, so it can value loot you never recorded buying.
 
-A snapshot is a picture of both at one hour, valued then and never again (`wealth.py` takes them).
-The desk takes one itself after each new hour, at most one per league and hour (`snapshots_auto`),
-and thins its own to one a day after `SNAPSHOT_KEEP_HOURLY`; the ones you take are never removed.
+A snapshot is a picture of the stash at one hour, valued then and never again (`wealth.py` takes
+them), and only when you ask for one. Earlier versions also took one each hour by themselves and kept
+the ledger's positions in it; those rows stay as they were and are read like the others.
+
+Each stash line keeps when it was last set (`updated`), and a snapshot when it was taken (`t`):
+`wealth.count_round` compares the two to say which lines were counted since the last snapshot.
+Both stamps come from the ledger's clock, in whole seconds, so a line set in the same second as a
+snapshot could not say which came first. The stamps settle it (`_line_stamp`, `add_snapshot`): a line
+set after a snapshot is stamped at least a second later than it, and a snapshot at least as late as
+every line it pictures.
 
 Screen-check corrections ("when the recognition reads this text, it means that item") are facts
 about your screen and the text recognition, kept once for all leagues like recipe checks.
@@ -59,8 +67,8 @@ from vaalstreet.paths import ledger_file
 # for an item neither your records nor the fee table know. Minutes per order is a rough guess at your clicking speed.
 # `ninja_prices`: 1 lets the desk fetch prices from poe.ninja for card rewards the exchange does
 # not trade (uniques, gems, base types); 0 turns that off. On unless you turn it off.
-# `auto_snapshots`: 1 lets the desk take a picture of what you hold after every new hour (see `wealth.py`).
-SETTINGS = {"assumed_gold_fee": None, "minutes_per_order": 1.0, "ninja_prices": 1.0, "auto_snapshots": 1.0}
+# An older file may also hold `auto_snapshots`, from when the desk took a snapshot each hour; it is no longer read.
+SETTINGS = {"assumed_gold_fee": None, "minutes_per_order": 1.0, "ninja_prices": 1.0}
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS trades(
@@ -96,6 +104,7 @@ CREATE TABLE IF NOT EXISTS snapshots(
     stash_value REAL, positions_value REAL, stash_unpriced INTEGER NOT NULL DEFAULT 0,
     positions_unpriced INTEGER NOT NULL DEFAULT 0, realized REAL, loot REAL);
 CREATE INDEX IF NOT EXISTS snapshots_league ON snapshots(league, t, id);
+-- Only the hourly snapshots of earlier versions were 'auto'; the index stays so that old files and new agree.
 CREATE UNIQUE INDEX IF NOT EXISTS snapshots_auto ON snapshots(league, hour) WHERE kind = 'auto';
 CREATE TABLE IF NOT EXISTS baskets(
     id INTEGER PRIMARY KEY, name TEXT NOT NULL, items TEXT NOT NULL, note TEXT NOT NULL DEFAULT '',
@@ -106,7 +115,10 @@ CREATE TABLE IF NOT EXISTS screen_corrections(
 # Columns added to tables that existed before; `_migrate` adds any that an older file lacks.
 _COLUMNS = {"trades": {"gold": "REAL", "order_id": "INTEGER"},
             # The order this one replaced when you cancelled it and posted again at another ratio.
-            "orders": {"reposted_from": "INTEGER"}}
+            "orders": {"reposted_from": "INTEGER"},
+            # How many of the snapshot's stash lines were carried over without being counted again since the
+            # snapshot before it. NULL on snapshots of earlier versions, which did not know.
+            "snapshots": {"not_recounted": "INTEGER"}}
 ORDER_STATUSES = ("open", "part-filled", "filled", "cancelled", "closed")
 # Whole-number ratios never sit exactly on a level, so an order counts as "at the plan" within this.
 REPRICE_TOLERANCE = 0.04
@@ -115,8 +127,6 @@ WRONG_SIDE_TOLERANCE = 0.01
 # Gold is not refunded on cancel (confirmed in game), so a re-price pays the full fee again. When that
 # fee is known, an order is re-priced only when it is this far from the plan; nearer, it is kept.
 REPRICE_WITH_GOLD = 0.08
-# The desk's own hourly snapshots are kept this long (seconds); older ones are thinned to one a day.
-SNAPSHOT_KEEP_HOURLY = 30 * 24 * 3600
 
 
 def recipe_key(kind: str, item_ids: list[str]) -> str:
@@ -544,7 +554,43 @@ class Ledger:
             self._run("DELETE FROM stash WHERE league = ? AND item = ?", (league, item))
             return
         self._run("INSERT INTO stash VALUES (?, ?, ?, ?) ON CONFLICT(league, item) DO UPDATE SET "
-                  "units = excluded.units, updated = excluded.updated", (league, item, units, int(t or self.clock())))
+                  "units = excluded.units, updated = excluded.updated", (league, item, units, self._line_stamp(league, t)))
+
+    def _line_stamp(self, league: str, t: int | None = None) -> int:
+        """When a line set now was set: the clock, but at least a second after the league's last snapshot,
+        so the line reads as counted after it (see the module docstring). A time given is kept as it is.
+        Read before taking the lock: a rehearsal's clock takes a lock of its own."""
+        if t:
+            return int(t)
+        last = self.last_snapshot_time(league)
+        return max(int(self.clock()), last["t"] + 1 if last else 0)
+
+    def recount_stash(self, league: str, items: list[str], since: int, *, remove: bool = False,
+                      t: int | None = None) -> list[str]:
+        """Answer for lines not counted since `since` (the last snapshot's time): still right, or gone.
+
+        Still right stamps the line as counted now and keeps its units; gone removes it. Only lines still
+        not counted are touched, in the same step as the check, so a count the stack check writes a moment
+        before is never undone. Returns the items acted on. The test `updated <= since` is the one
+        `wealth.recounted` makes, written in SQL so that it holds under the lock.
+        """
+        items = sorted({str(i) for i in items})
+        if not items:
+            return []
+        now = self._line_stamp(league, t)
+        marks = ",".join("?" * len(items))
+        with self._lock, self._db:
+            hit = [r["item"] for r in self._db.execute(
+                f"SELECT item FROM stash WHERE league = ? AND updated <= ? AND item IN ({marks})",
+                (league, int(since), *items))]
+            if hit:
+                hit_marks = ",".join("?" * len(hit))
+                if remove:
+                    self._db.execute(f"DELETE FROM stash WHERE league = ? AND item IN ({hit_marks})", (league, *hit))
+                else:
+                    self._db.execute(f"UPDATE stash SET updated = ? WHERE league = ? AND item IN ({hit_marks})",
+                                     (now, league, *hit))
+        return hit
 
     def clear_stash(self, league: str) -> None:
         self._run("DELETE FROM stash WHERE league = ?", (league,))
@@ -559,7 +605,7 @@ class Ledger:
         clean = {str(item): float(units) for item, units in holdings.items()}
         if any(not math.isfinite(units) or units < 0 for units in clean.values()):
             raise ValueError("Units must be zero or more.")
-        now = int(t or self.clock())  # read before taking the lock: a rehearsal's clock takes a lock of its own
+        now = self._line_stamp(league, t)  # read before taking the lock: a rehearsal's clock takes a lock of its own
         with self._lock, self._db:
             if replace:
                 self._db.execute("DELETE FROM stash WHERE league = ?", (league,))
@@ -571,53 +617,30 @@ class Ledger:
                                      "units = excluded.units, updated = excluded.updated", (league, item, units, now))
 
     # ------------------------------------------------------------ snapshots
-    def held_leagues(self) -> list[str]:
-        """Leagues with a stash line or a trade: the ones a snapshot could picture."""
-        rows = self._all("SELECT league FROM stash UNION SELECT league FROM trades")
-        return sorted(r["league"] for r in rows)
+    def add_snapshot(self, league: str, hour: int, *, stash: dict, known: dict, bridge: float | None,
+                     stash_value: float | None, stash_unpriced: int = 0, not_recounted: int | None = None,
+                     note: str = "", t: int | None = None) -> int:
+        """Store a snapshot of the stash valued at data hour `hour`; returns its id.
 
-    def add_snapshot(self, league: str, hour: int, kind: str, *, stash: dict, positions: dict, known: dict,
-                     bridge: float | None, stash_value: float | None, positions_value: float | None,
-                     stash_unpriced: int = 0, positions_unpriced: int = 0, realized: float | None = None,
-                     loot: float | None = None, note: str = "", t: int | None = None) -> int | None:
-        """Store a snapshot valued at data hour `hour`; returns its id, or None for a second auto one that hour.
-
-        `stash` and `positions` are {item: [units, price]}, `known` is {item: price} for items held
-        earlier but not now. An auto snapshot also thins the desk's older ones (`_thin_snapshots`).
+        `stash` is {item: [units, price]}, `known` is {item: price} for items held or traded earlier but
+        not held now. The ledger's positions are no longer pictured: the column, which may not be empty,
+        holds an empty list, and the profit figures of earlier versions stay empty. Without a time given,
+        the snapshot is stamped no earlier than the newest line it pictures (see the module docstring).
         """
-        if kind not in ("auto", "manual"):
-            raise ValueError("A snapshot is auto or manual.")
-        clock = int(self.clock())  # read before taking the lock: a rehearsal's clock takes a lock of its own
-        now = int(t or clock)
-        with self._lock, self._db:
-            cur = self._db.execute(
-                "INSERT OR IGNORE INTO snapshots(league, t, hour, kind, note, bridge, stash, positions, known, stash_value,"
-                " positions_value, stash_unpriced, positions_unpriced, realized, loot) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (league, now, int(hour), kind, str(note)[:200], bridge, json.dumps(stash), json.dumps(positions),
-                 json.dumps(known), stash_value, positions_value, int(stash_unpriced), int(positions_unpriced),
-                 realized, loot))
-            if not cur.rowcount:
-                return None
-            if kind == "auto":
-                self._thin_snapshots(clock)
-            return cur.lastrowid
-
-    def _thin_snapshots(self, now: int) -> None:
-        """Keep the desk's own snapshots hourly for `SNAPSHOT_KEEP_HOURLY`, then only each day's last one.
-
-        A day is a UTC day of the data hour. The ones you took by hand are never touched. The caller
-        holds the lock.
-        """
-        self._db.execute(
-            "DELETE FROM snapshots WHERE kind = 'auto' AND hour < ? AND hour < (SELECT max(s.hour) FROM snapshots s"
-            " WHERE s.kind = 'auto' AND s.league = snapshots.league AND s.hour / 86400 = snapshots.hour / 86400)",
-            (now - SNAPSHOT_KEEP_HOURLY,))
+        if t is None:
+            newest = self._all("SELECT max(updated) AS u FROM stash WHERE league = ?", (league,))[0]["u"]
+            t = max(int(self.clock()), int(newest or 0))
+        return self._run(
+            "INSERT INTO snapshots(league, t, hour, kind, note, bridge, stash, positions, known, stash_value,"
+            " stash_unpriced, not_recounted) VALUES (?,?,?,'manual',?,?,?,'{}',?,?,?,?)",
+            (league, int(t), int(hour), str(note)[:200], bridge, json.dumps(stash), json.dumps(known), stash_value,
+             int(stash_unpriced), None if not_recounted is None else int(not_recounted)))
 
     def snapshots(self, league: str) -> list[dict]:
         """The league's snapshots, oldest first, without the per-item lists (for a chart)."""
         return self._all(
-            "SELECT id, league, t, hour, kind, note, bridge, stash_value, positions_value, stash_unpriced,"
-            " positions_unpriced, realized, loot FROM snapshots WHERE league = ? ORDER BY t, id", (league,))
+            "SELECT id, league, t, hour, kind, note, bridge, stash_value, stash_unpriced, not_recounted"
+            " FROM snapshots WHERE league = ? ORDER BY t, id", (league,))
 
     def snapshot(self, snapshot_id: int) -> dict:
         """One snapshot with its per-item lists read back."""
@@ -629,14 +652,15 @@ class Ledger:
             row[key] = json.loads(row[key])
         return row
 
+    def last_snapshot_time(self, league: str) -> dict | None:
+        """{id, t} of the league's newest snapshot by when it was stored, or None. Light: no lists are read."""
+        rows = self._all("SELECT id, t FROM snapshots WHERE league = ? ORDER BY t DESC, id DESC LIMIT 1", (league,))
+        return rows[0] if rows else None
+
     def last_snapshot(self, league: str) -> dict | None:
         """The league's newest snapshot by when it was stored, with its lists, or None."""
-        rows = self._all("SELECT id FROM snapshots WHERE league = ? ORDER BY id DESC LIMIT 1", (league,))
-        return self.snapshot(rows[0]["id"]) if rows else None
-
-    def has_auto_snapshot(self, league: str, hour: int) -> bool:
-        return bool(self._all("SELECT 1 FROM snapshots WHERE league = ? AND hour = ? AND kind = 'auto'",
-                              (league, int(hour))))
+        last = self.last_snapshot_time(league)
+        return self.snapshot(last["id"]) if last else None
 
     def delete_snapshot(self, snapshot_id: int) -> None:
         self._run("DELETE FROM snapshots WHERE id = ?", (int(snapshot_id),))

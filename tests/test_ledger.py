@@ -415,7 +415,6 @@ def test_a_ledger_from_before_merges_and_sessions_were_removed_opens_and_keeps_t
     assert positions["small"]["units"] == 9 and positions["small"]["cost"] == pytest.approx(18)
     assert positions["big"]["units"] == 0 and positions["big"]["realized"] == pytest.approx(40)
     assert positions["big"]["unbought"] == pytest.approx(40)
-    assert ledger.held_leagues() == ["L"]
     ledger.add_trade("L", "big", "buy", 1, 30)
     ledger.delete_trade(2)  # the sale the ledger once recorded a merge for: the merge's row stays
     ledger.close()
