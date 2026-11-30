@@ -1128,7 +1128,7 @@ class Desk:
         against that reward's price from stash listings (`ninja.reward_prices`: card id -> price).
 
         The cards are priced from the exchange as usual; only the reward comes from outside. Those
-        listing prices never enter fair value, and these rows stay out of round trips and alerts.
+        listing prices never enter fair value, and these rows stay out of round trips.
         There is no quick exit on the exchange for the reward, so `margin_now` is left empty.
         """
         from vaalstreet.ninja import CREDIT, NOTE

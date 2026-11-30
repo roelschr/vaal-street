@@ -27,18 +27,8 @@ def test_ledger_average_cost_and_realised_profit(tmp_path):
     assert Ledger(tmp_path).positions("L")["orb"]["units"] == 20, "survives a restart"
 
 
-def test_alerts_fire_once_per_crossing_and_rearm(tmp_path):
+def test_watchlist_and_settings(tmp_path):
     ledger = Ledger(tmp_path)
-    ledger.add_alert("L", "orb", "price", "above", 10)
-    row = lambda price: {"orb": {"name": "Orb", "price": price}}
-    assert ledger.evaluate_alerts("L", row(9), 1) == []
-    assert len(ledger.evaluate_alerts("L", row(11), 2)) == 1
-    assert ledger.evaluate_alerts("L", row(12), 3) == [], "still above: no repeat"
-    assert ledger.evaluate_alerts("L", row(9), 4) == []
-    assert len(ledger.evaluate_alerts("L", row(11), 5)) == 1, "re-armed after coming back"
-    assert len(ledger.events("L")) == 2
-    with pytest.raises(ValueError):
-        ledger.add_alert("L", "orb", "nonsense", "above", 1)
     ledger.watch("L", "orb", True)
     ledger.watch("L", "orb", True)
     assert ledger.watchlist("L") == ["orb"]
@@ -72,11 +62,12 @@ def test_api_ledger_round_trip(server):
     assert call(f"{server}/api/trade", {"item": ITEM, "side": "buy", "units": 10, "price": 9})[0] == 200
     assert call(f"{server}/api/trade", {"item": ITEM, "side": "sell", "units": 0, "price": 9})[0] == 400
     assert call(f"{server}/api/watch", {"item": ITEM})[0] == 200
-    assert call(f"{server}/api/alert", {"item": ITEM, "field": "price", "op": "above", "threshold": 1})[0] == 200
+    assert call(f"{server}/api/alert", {"item": ITEM, "field": "price", "op": "above", "threshold": 1})[0] == 404, \
+        "alerts are gone"
     ledger = call(f"{server}/api/ledger")[1]
     position = ledger["positions"][0]
     assert position["units"] == 10 and position["unrealized"] == pytest.approx((position["mark"] - 9) * 10, rel=1e-4)
-    assert ledger["watchlist"] == [ITEM] and len(ledger["alerts"]) == 1
+    assert ledger["watchlist"] == [ITEM] and "alerts" not in ledger
     assert next(r for r in call(f"{server}/api/desk")[1]["market"] if r["id"] == ITEM)["watched"]
 
 

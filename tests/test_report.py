@@ -94,7 +94,7 @@ def test_safe_to_publish(archive_root, tmp_path, new_day7):
     assert "affiliated with or endorsed by Grinding Gear Games" in page
     # Nothing about the user or their machine: no data folder path, no ledger.
     assert str(archive_root) not in page
-    for word in ("ledger", "stash", "watchlist", "alert", "position"):
+    for word in ("ledger", "stash", "watchlist", "position"):
         assert word not in page.lower()
 
 

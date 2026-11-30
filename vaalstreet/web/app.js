@@ -260,7 +260,7 @@ document.addEventListener('keydown', e => {
 // -------------------------------------------------------------------- views
 async function loadDesk() {
   const d = await api(withLeague('/api/desk'));
-  state.summary = d.summary; state.bridge = d.summary.bridge; state.league = d.summary.league; state.market = d.market; state.events = d.events;
+  state.summary = d.summary; state.bridge = d.summary.bridge; state.league = d.summary.league; state.market = d.market;
   return d;
 }
 
@@ -321,12 +321,6 @@ async function viewDesk(main) {
     up.append(table(cols, pb.filter(r => r.median > 0).slice(0, 6), { onRow: r => openItem(r.id) }));
     down.append(table(cols, pb.filter(r => r.median < 0).reverse().slice(0, 6), { onRow: r => openItem(r.id) }));
     g.append(up, down);
-  }
-
-  if (d.events.length) {
-    const ev = panel('Alerts fired', 'c12');
-    ev.innerHTML += `<div class="body">${d.events.slice(0, 8).map(e => `<div><b>${esc(e.title)}</b> <span class="muted">${esc(e.body)} · ${ago(e.t)}</span></div>`).join('')}</div>`;
-    g.append(ev);
   }
 }
 
@@ -553,7 +547,7 @@ async function viewArbitrage(main) {
   onCheck(sets);
   // Card sets whose reward the exchange does not trade: the reward's price is a poe.ninja listing, kept apart.
   const nj = panel('Card sets for items not on the exchange', 'c12', `<span class="muted small">Reward ${esc(d.ninja_credit || 'prices from poe.ninja')} (stash listings, not the exchange)</span>`);
-  nj.insertAdjacentHTML('beforeend', `<div class="body" style="padding-bottom:0"><p class="note">These cards turn into a unique, a gem or a base type. The cards are priced from the exchange; the reward from poe.ninja’s listings, which are weaker evidence than trades, so there is no “in a hurry” figure and these prices never enter fair value, round trips or alerts. Check what the reward really sells for before buying a set.</p></div>`);
+  nj.insertAdjacentHTML('beforeend', `<div class="body" style="padding-bottom:0"><p class="note">These cards turn into a unique, a gem or a base type. The cards are priced from the exchange; the reward from poe.ninja’s listings, which are weaker evidence than trades, so there is no “in a hurry” figure and these prices never enter fair value or round trips. Check what the reward really sells for before buying a set.</p></div>`);
   nj.append(table([
     { h: 'Turn in', l: 1, f: r => itemCell(r, `${r.need} → ${r.gives} ${esc(r.reward)}`), s: r => r.name },
     { h: 'Cost', f: r => money(r.cost), s: r => r.cost, title: 'Fair value of the cards for one set, from the exchange' },
@@ -1245,73 +1239,6 @@ function pasteStash(form, opener) {
   };
 }
 
-// Every kind of alert the desk can watch, with its form fields in plain words.
-const ALERT_FORMS = {
-  price: { hint: 'Rings when a value of one item crosses your line.', fields: [
-    ['what', 'Item', 'item', true], ['field', 'Watch', { price: 'Fair value', chaos: 'Chaos-market price', divine: 'Divine-market price', premium: 'Divine premium', change_24h: '24h change' }],
-    ['op', 'When it', { above: 'rises above', below: 'falls below' }], ['threshold', 'Line (Chaos; premium and change as 0.1 = 10%)', 'number']] },
-  plan: { hint: 'Rings when a flip plan reaches your margin and profit per hour.', fields: [
-    ['what', 'Item (empty: any item)', 'item'], ['min_margin', 'Margin at least (%)', 'number', 2], ['min_profit', 'Profit per hour at least (c)', 'number', 0]] },
-  trip: { hint: 'Rings when a round trip reaches your edge and orders worth taking are waiting at its thinnest swap.', fields: [
-    ['what', 'Starting item (empty: any)', 'item'], ['min_edge', 'Edge at least (%)', 'number', 3], ['min_resting', 'Orders waiting worth at least (c)', 'number', 0]] },
-  order: { hint: 'Rings when one of the orders you recorded should be re-priced, cancelled or collected. Nothing to set.', fields: [] },
-  precedent: { hint: 'Rings when an item stands out against the same day of past leagues.', fields: [
-    ['what', 'Item', 'item', true], ['mode', 'Look at', { standing: 'its price against past leagues today', playbook: 'what past leagues did next' }]],
-    standing: [['direction', 'When it is', { cheap: 'cheaper', dear: 'dearer' }], ['min_gap', 'than usual by at least (%)', 'number', 20]],
-    playbook: [['direction', 'When past leagues moved it', { up: 'up', down: 'down' }], ['min_move', 'by a median of at least (%)', 'number', 20], ['horizon', 'over the next days', 'number', 7]] },
-};
-function alertsPanel(d, names) {
-  const al = panel('Alerts', 'c12', '<span class="muted small">Checked once an hour when new prices arrive. Each rings once when its condition starts, then waits for it to clear.</span>');
-  const form = document.createElement('form'); form.className = 'body'; form.autocomplete = 'off';
-  let kind = localStorage.alertKind && ALERT_FORMS[localStorage.alertKind] ? localStorage.alertKind : 'price', mode = 'standing';
-  const field = ([key, label, type, def]) => type === 'item'
-    ? `<label class="f">${label}<input type="text" name="${key}" list="items" placeholder="Start typing…" style="width:220px"></label>`
-    : type === 'number' ? `<label class="f">${label}<input type="number" name="${key}" step="any" min="0" value="${def ?? ''}"></label>`
-    : `<label class="f">${label}<select name="${key}">${Object.entries(type).map(([v, l]) => `<option value="${v}" ${key === 'mode' && v === mode ? 'selected' : ''}>${l}</option>`).join('')}</select></label>`;
-  const draw = () => {
-    const spec = ALERT_FORMS[kind], fields = [...spec.fields, ...(kind === 'precedent' ? spec[mode] : [])];
-    form.innerHTML = `<div class="bar" style="margin-bottom:8px"><div class="seg" id="ak">${Object.entries(d.alert_kinds || {}).filter(([k]) => ALERT_FORMS[k]).map(([k, l]) => `<button type="button" data-k="${k}" class="${k === kind ? 'on' : ''}">${esc(l)}</button>`).join('')}</div><span class="muted small">${spec.hint}</span></div>
-      <div class="bar" style="margin:0">${fields.map(field).join('')}<button class="btn primary">Add alert</button></div>`;
-    $('#ak', form).onclick = e => { const k = e.target.dataset.k; if (k) { kind = localStorage.alertKind = k; draw(); } };
-    const m = form.elements.mode; if (m) m.onchange = () => { mode = m.value; const item = form.elements.what.value; draw(); form.elements.what.value = item; };
-  };
-  draw();
-  form.onsubmit = async e => {
-    e.preventDefault();
-    const val = k => form.elements[k]?.value.trim() ?? '';
-    let item = '';
-    if (form.elements.what && val('what')) {
-      const row = state.market.find(r => r.name.toLowerCase() === val('what').toLowerCase());
-      if (!row) return toast('Pick an item from the list.', true);
-      item = row.id;
-    }
-    let body;
-    if (kind === 'price') {
-      if (!item || val('threshold') === '') return toast('A price alert needs an item and a line.', true);
-      body = { kind, item, field: val('field'), op: val('op'), threshold: +val('threshold') };
-    } else {
-      const params = item ? { item } : {};
-      for (const k of ['min_margin', 'min_profit', 'min_edge', 'min_resting', 'mode', 'direction', 'min_gap', 'min_move', 'horizon']) if (form.elements[k] && val(k) !== '') params[k] = val(k);
-      body = { kind, params };
-    }
-    try {
-      await api('/api/alert', { league: state.league, ...body });
-      toast('Alert added. It is checked when the next hour’s prices arrive.');
-      if (window.Notification?.permission === 'default') Notification.requestPermission();
-      route();
-    } catch (err) { toast(err.message, true); }
-  };
-  const at = table([
-    { h: 'Kind', l: 1, f: r => `<span class="tag">${esc((d.alert_kinds || {})[r.kind || 'price'] || r.kind)}</span>` },
-    { h: 'Rule', l: 1, f: r => esc(r.description || `${(d.alert_fields || {})[r.field] || r.field} ${r.op} ${r.threshold}`) },
-    { h: 'Now', l: 1, f: r => !r.active ? '<span class="dim">Off</span>' : r.hot ? '<span class="gold">Holding now</span>' : 'Waiting', title: '“Holding now” means it has rung and its condition still holds; it rings again only after it clears' },
-    { h: '', f: r => `<button class="btn ghost" data-del="${r.id}" title="Delete this alert">✕</button>` },
-  ], d.alerts, { empty: 'No alerts yet. Add one above, or from an item’s window.' });
-  at.onclick = async e => { const b = e.target.closest('[data-del]'); if (b) { await api('/api/alert', { delete: +b.dataset.del }); route(); } };
-  al.append(form, at);
-  return al;
-}
-
 // A ledger table as a CSV file for a spreadsheet: the same rows, all of them. Saved on this machine, never uploaded.
 const exportLink = what => `<a href="${esc(withLeague('/api/export', { what }))}" download title="Save this table as a CSV file for a spreadsheet. It stays on this machine">Export</a>`;
 
@@ -1595,7 +1522,6 @@ async function viewLedger(main) {
   ], d.made, { empty: 'Nothing recorded. A sale records the merges it needs; record a merge you keep under "Record items you made" above.' });
   mt.onclick = e => { const b = e.target.closest('[data-del]'); if (b) post('/api/made', { delete: +b.dataset.del }); };
   mk.append(mt);
-  const al = alertsPanel(d, names);
   const cal = panel('How much of the flow your orders got', 'c12', '<span class="muted small">From the orders you recorded and their fills, against the volume that traded through your price. Flips use these shares where they exist.</span>');
   cal.append(table([
     { h: 'Item', l: 1, f: r => esc(r.name) }, { h: 'Market', l: 1, f: r => marketTag(r.market) },
@@ -1605,7 +1531,7 @@ async function viewLedger(main) {
     { h: 'What it means', l: 1, f: r => esc(r.reading) },
   ], d.fill_calibration || [], { empty: 'Record orders you post and their fills; the desk then measures how much of the flow you really get.' }));
   const [wealth, stash] = await Promise.all([wealthPanel(), stashPanel(names)]);
-  $('#g', main).append(ses, ord, cal, pos, wealth, stash, tr, mk, fee, rc, al, readingsPanel(names, 'c12'));
+  $('#g', main).append(ses, ord, cal, pos, wealth, stash, tr, mk, fee, rc, readingsPanel(names, 'c12'));
 }
 
 // ------------------------------------------------------------------ drawer
@@ -1635,11 +1561,7 @@ async function openItem(id, hours = 168) {
     <div id="pc"></div>
     <h2 style="margin:18px 0 8px">Flip plans</h2><div class="orders" id="plans"></div>
     ${d.conversions.length ? `<h2 style="margin:18px 0 8px">Sets</h2><div class="orders">${d.conversions.map(c => `<div class="order"><b>${c.need} ${esc(c.name)}</b> → ${c.gives} ${esc(c.reward)}<div class="big">${pct(c.margin)}</div><span class="muted small">Costs ${money(c.cost)}, worth ${money(c.proceeds)}</span></div>`).join('')}</div>` : ''}
-    <h2 style="margin:18px 0 8px">Same league day, past leagues <span class="muted" style="font-weight:400">(${div ? 'in Divine' : 'in Chaos'})</span></h2><div id="lgl"></div><div id="lc"></div>
-    <h2 style="margin:18px 0 8px">Alert me when</h2>
-    <div class="bar"><select id="af">${Object.entries({ price: 'Fair value', chaos: 'Chaos-market price', divine: 'Divine-market price', premium: 'Divine premium', change_24h: '24h change' }).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select>
-      <select id="ao"><option value="above">rises above</option><option value="below">falls below</option></select>
-      <input type="number" id="at" step="any" placeholder="${row.price ?? ''}"><button class="btn" id="aa">Add alert</button><span class="muted small">Prices in Chaos; premium and change as fractions (0.1 = 10%).</span></div>`;
+    <h2 style="margin:18px 0 8px">Same league day, past leagues <span class="muted" style="font-weight:400">(${div ? 'in Divine' : 'in Chaos'})</span></h2><div id="lgl"></div><div id="lc"></div>`;
   drawChart($('#pc', drawer), {
     series: [
       { label: 'Fair value', color: css('--fair'), x: s.t, y: conv(s.fair), width: 2, bridge: true },
@@ -1659,15 +1581,6 @@ async function openItem(id, hours = 168) {
   $('.close', drawer).onclick = closeDrawer;
   $('#rg', drawer).onclick = e => { const h = +e.target.dataset.h; if (h) openItem(id, h); };
   $('#watchBtn', drawer).onclick = async () => { row.watched = !row.watched; await api('/api/watch', { league: state.league, item: s.id, on: row.watched }); $('#watchBtn', drawer).textContent = row.watched ? '★ Watching' : '☆ Watch'; };
-  $('#aa', drawer).onclick = async () => {
-    const threshold = $('#at', drawer).value; if (threshold === '') return toast('Enter a threshold.', true);
-    try {
-      await api('/api/alert', { league: state.league, item: s.id, field: $('#af', drawer).value, op: $('#ao', drawer).value, threshold: +threshold });
-      toast('Alert added. It fires when a new hour crosses the threshold.');
-      if (window.Notification?.permission === 'default') Notification.requestPermission();
-    }
-    catch (err) { toast(err.message, true); }
-  };
 }
 function closeDrawer() { $('#drawer').hidden = true; $('#drawer').innerHTML = ''; }
 
@@ -1792,7 +1705,7 @@ const TOUR = [
     <p>Two things to know before you trade:</p><ul>
     <li>The desk is one to two hours behind the game: an hour’s prices come out only after it ends. Check the live ratio in game before you commit.</li>
     <li>Flips are <b>resting orders</b>: you post a buy below the market and an offer above it, then wait for other players. A round usually takes hours, not minutes.</li></ul>` },
-  { page: 'desk', title: 'Desk', body: `<p>The hour at a glance: the Divine price, the best flips, sets worth completing, what moved, your watchlist and alerts that fired.</p>
+  { page: 'desk', title: 'Desk', body: `<p>The hour at a glance: the Divine price, the best flips, sets worth completing, what moved, and your watchlist.</p>
     <p>The top bar shows the league, its day, and how old the latest hour is. Switch prices between Chaos and Divine there. Every price shows its orb: a copper ring is Chaos, a blue ring is Divine.</p>` },
   { page: 'markets', title: 'Markets', body: `<p>Every traded item with its fair value and how sure the model is (±%). Most items have a Chaos market and a Divine market, and they pay different prices.</p>
     <p>Click an item for its chart and its flip plans. Star it to put it on your watchlist and in the hideout window. Press <kbd>/</kbd> to search.</p>` },
@@ -1803,9 +1716,9 @@ const TOUR = [
     <p>Mark ✓ or ✗ once you tried one in game, and add your own recipes and vendor prices at the bottom.</p>` },
   { page: 'ledger', title: 'Ledger', body: `<p>Record the trades you make and the orders you post, with the Gold they cost. This is what makes the desk yours:</p>
     <ul><li>It learns each item’s Gold fee from your records.</li><li>It learns how much of the market your orders really get, and flips get more realistic.</li>
-    <li>It tells you when an order should be re-priced, cancelled or collected.</li></ul><p>Sold essences you merged? Just record the sale: the ledger works out the merges from what it holds. Fix a mistake with ✎, set alerts, and start a session to see what you made per hour.</p>` },
+    <li>It tells you when an order should be re-priced, cancelled or collected.</li></ul><p>Sold essences you merged? Just record the sale: the ledger works out the merges from what it holds. Fix a mistake with ✎, and start a session to see what you made per hour.</p>` },
   { page: 'league', title: 'Planning and practice', body: `<ul><li><b>League start</b> (this page): what past leagues did from today’s league day, and when Divines were cheapest. You can also <b>rehearse a past league</b> here, hour by hour, without touching your real ledger.</li></ul>` },
-  { title: 'While you play', body: `<ul><li><kbd>H</kbd> opens the hideout window: top flips, watchlist and alerts in a small window that stays on top in Chrome, Edge and the Windows app. Run the game in windowed or borderless mode to see it over the game.</li>
+  { title: 'While you play', body: `<ul><li><kbd>H</kbd> opens the hideout window: what the screen check read, your orders, top flips and your watchlist in a small window that stays on top in Chrome, Edge and the Windows app. Run the game in windowed or borderless mode to see it over the game.</li>
     <li>With the screen check running, <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>F10</kbd> in game reads the order you are posting and records it in the Ledger. The desk passes no judgement on an order: check it against the live order book in game.</li>
     <li>A price in mind but the exchange wants whole numbers? The ratio helper under “Record an order you posted” on the Ledger gives the ratio to type.</li>
     <li><kbd>?</kbd> brings this tour back.</li></ul>` },
@@ -1894,7 +1807,7 @@ function drawPractice() {
       <span class="pbtns">${[1, 6, 24].map(h => `<button class="btn" data-step="${h}" ${b.done ? 'disabled' : ''}>+${h} h</button>`).join('')}</span>
       <select id="pspeed" title="How fast the practice clock runs">${SPEEDS.map(([v, l]) => `<option value="${v}" ${+b.speed === v ? 'selected' : ''}>${l}</option>`).join('')}${SPEEDS.some(([v]) => v === +b.speed) ? '' : `<option selected value="${b.speed}">${b.speed} game hours a minute</option>`}</select>
       <button class="btn" id="pstop">Stop</button></div>
-    <div class="pline small"><span>${resultLine(practiceResult) || 'Practice profit appears after your first trade.'}</span><span class="grow"></span><span class="muted">Practice trades, orders and alerts go to a separate practice file, never your real ledger.</span></div>`;
+    <div class="pline small"><span>${resultLine(practiceResult) || 'Practice profit appears after your first trade.'}</span><span class="grow"></span><span class="muted">Practice trades, orders and the stash go to a separate practice file, never your real ledger.</span></div>`;
   bar.onclick = async e => {
     const step = e.target.closest('[data-step]');
     if (step) { step.disabled = true; try { practiceFrom(await api('/api/rehearsal/step', { hours: +step.dataset.step })); } catch (err) { toast(err.message, true); } }
@@ -1949,41 +1862,6 @@ function rehearsePanel() {
 }
 
 // ----------------------------------------------------------------- hideout
-// Fired alerts in the hideout window: a browser notification and/or the title read aloud, both opt-in.
-// Only events after the last one this window has seen; nothing is ever sent to the game.
-const ringing = { since: null, busy: false };
-const ringOn = key => localStorage[key] === '1';
-async function pollEvents() {
-  if (ringing.busy) return;
-  ringing.busy = true;
-  try {
-    const first = ringing.since == null;
-    const d = await api(withLeague('/api/events', { since: ringing.since ?? +(localStorage.hoLastEvent || 0) }));
-    // On opening, catch up silently unless this window has heard events before: old alerts are not news.
-    const fresh = first && !localStorage.hoLastEvent ? [] : d.events;
-    ringing.since = d.last; localStorage.hoLastEvent = d.last;
-    for (const e of fresh.slice(-3)) {
-      if (ringOn('hoNotify') && window.Notification?.permission === 'granted') new Notification(e.title, { body: e.body, icon: '/mark.svg', tag: 'vaal-' + e.id });
-      if (ringOn('hoSpeak') && window.speechSynthesis) speechSynthesis.speak(Object.assign(new SpeechSynthesisUtterance(e.title), { rate: 1.05 }));
-    }
-  } catch { /* the next poll tries again */ }
-  ringing.busy = false;
-}
-function ringControls() {
-  const box = document.createElement('div'); box.className = 'body small';
-  const notifyState = !window.Notification ? 'unsupported' : Notification.permission;
-  box.innerHTML = `<label style="display:flex;gap:7px;align-items:center"><input type="checkbox" data-ring="hoNotify" ${ringOn('hoNotify') && notifyState === 'granted' ? 'checked' : ''} ${notifyState === 'unsupported' || notifyState === 'denied' ? 'disabled' : ''}> Show a notification${notifyState === 'denied' ? ' <span class="dim small">(blocked in the browser’s site settings)</span>' : notifyState === 'unsupported' ? ' <span class="dim small">(this browser cannot)</span>' : ''}</label>
-    <label style="display:flex;gap:7px;align-items:center"><input type="checkbox" data-ring="hoSpeak" ${ringOn('hoSpeak') ? 'checked' : ''} ${window.speechSynthesis ? '' : 'disabled'}> Read its title aloud</label>`;
-  box.onchange = async e => {
-    const key = e.target.dataset.ring; if (!key) return;
-    let on = e.target.checked;
-    // The permission prompt only ever appears here, after your click.
-    if (key === 'hoNotify' && on && Notification.permission !== 'granted') on = (await Notification.requestPermission()) === 'granted';
-    e.target.checked = on; localStorage[key] = on ? '1' : '0';
-    if (key === 'hoSpeak' && on) speechSynthesis.speak(new SpeechSynthesisUtterance('Alerts will be read aloud.'));
-  };
-  return box;
-}
 // What the screen check read on its last presses, as the companion told the desk: the recognised lines
 // and what the desk understood, or why not; for an order, whether the record key wrote it or why not;
 // for a copied stack, what it is worth and what the stash list did. The desk keeps the last 10 in memory only. Recognised text
@@ -2142,9 +2020,6 @@ async function viewHideout(main) {
   const wp = panel('Watchlist', '', `<span class="muted small">${watched.length || 'no'} item${watched.length === 1 ? '' : 's'}</span>`);
   wp.append(table([{ h: 'Item', l: 1, f: r => esc(r.name) }, { h: 'Price', f: r => money(r.price) }, { h: '24h', f: r => pct(r.change_24h, 0) }], watched, { empty: 'Star items in Markets.' }));
   main.append(fold(readingsPanel(d.market.map(r => r.name), '', true), 'read'), fold(op, 'orders'), fold(fp, 'flips'), fold(wp, 'watch', !watched.length));
-  if (d.events.length) { const ev = panel('Alerts', ''); ev.innerHTML += `<div class="body small">${d.events.slice(0, 5).map(e => `<div><b>${esc(e.title)}</b> <span class="muted">${ago(e.t)}</span></div>`).join('')}</div>`; main.append(fold(ev, 'alerts')); }
-  const rp = panel('When an alert fires', ''); rp.append(ringControls());
-  main.append(fold(rp, 'ring', true));
 }
 async function openHideout() {
   const url = '/?hideout=1';
@@ -2197,22 +2072,10 @@ async function poll(first) {
     const typing = wrote && (!!$('form.pend') || field);
     if (!typing) state.writes = s.writes;
     state.status = s; state.league ||= s.league; state.generation = s.generation;
-    announce(s.last_event);
-    if (changed && state.hideout) pollEvents();  // right after the hourly refresh
     if (changed) showIcons();
     if (first || changed || (wrote && !typing)) await route(); else if (!state.hideout && state.summary) renderTop();
     else if (!s.ready) route();
   } catch (err) { if (first) $('#main').innerHTML = `<div class="empty">${esc(err.message)}</div>`; }
-}
-// A fired alert reaches you even when the desk is in a background tab.
-function announce(event) {
-  if (!event) return;
-  const seen = +(localStorage.lastEvent || 0);
-  localStorage.lastEvent = Math.max(seen, event.id);
-  if (!seen || event.id <= seen) return;
-  toast(`${event.title} — ${event.body}`);
-  // The hideout window rings for itself, only if you turned that on there.
-  if (!state.hideout && window.Notification?.permission === 'granted') new Notification(event.title, { body: event.body, icon: '/mark.svg' });
 }
 // A new page fades in; refreshes and actions re-render in place without replaying it (see route).
 // The page still showing while the next one loads would replay its own entrance as soon as "enter"
@@ -2236,4 +2099,3 @@ if (!state.hideout) enterPage();
 poll(true);
 setInterval(poll, 20000);
 if (windows) windows.onmessage = () => poll();
-if (state.hideout) { pollEvents(); setInterval(pollEvents, 60000); }

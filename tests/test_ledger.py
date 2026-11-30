@@ -46,7 +46,7 @@ def test_old_ledger_file_keeps_its_rows_and_gains_the_new_features(tmp_path):
     assert [t["note"] for t in trades] == ["old", ""] and all(t["gold"] is None for t in trades)
     pos = ledger.positions("L")["orb"]
     assert pos["units"] == 6 and pos["realized"] == pytest.approx(4)
-    assert ledger.watchlist("L") == ["orb"] and len(ledger.alerts("L")) == 1 and ledger.get("league") == "L"
+    assert ledger.watchlist("L") == ["orb"] and ledger.get("league") == "L"
     assert ledger.gold_fees("L") == {}, "old trades carry no Gold, so the fee stays unknown"
 
     ledger.add_trade("L", "orb", "buy", 5, 2, gold=50)
@@ -56,6 +56,53 @@ def test_old_ledger_file_keeps_its_rows_and_gains_the_new_features(tmp_path):
     ledger.check_recipe(recipe_key("set", ["a", "b"]), "confirmed")
     assert ledger.gold_fees("L")["orb"]["gold_per_unit"] == 10
     assert ledger.sessions("L")[0]["id"] == session and ledger.recipe_checks()
+
+
+def test_a_ledger_from_before_alerts_were_removed_opens_and_keeps_them_untouched(tmp_path):
+    """The desk no longer has alerts or events, but a user's file made before may hold both, with the
+    columns `_migrate` once added to alerts. The file outlives the code: those tables and their rows
+    stay exactly as they were, and everything else works around them. A new file gets neither."""
+    db = sqlite3.connect(ledger_file(tmp_path))
+    db.executescript(OLD_SCHEMA + """
+        ALTER TABLE alerts ADD COLUMN kind TEXT NOT NULL DEFAULT 'price';
+        ALTER TABLE alerts ADD COLUMN params TEXT NOT NULL DEFAULT '{}';
+        ALTER TABLE alerts ADD COLUMN state TEXT NOT NULL DEFAULT '{}';
+    """)
+    db.execute("INSERT INTO alerts(league, item, field, op, threshold, hot) VALUES ('L','orb','price','above',5,1)")
+    db.execute("INSERT INTO alerts(league, item, field, op, threshold, kind, params, state) "
+               "VALUES ('L','','plan','above',0,'plan','{\"min_margin\": 2}','{\"hot\": [\"orb:chaos\"]}')")
+    db.execute("INSERT INTO events(t, league, title, body) VALUES (7,'L','Orb price above 5','Now 6')")
+    db.execute("INSERT INTO events(t, league, title, body) VALUES (8,'L','Go: Orb at 9','Read: buy 1 Orb for 9 Chaos.')")
+    db.execute("INSERT INTO trades(t, league, item, side, units, price) VALUES (1,'L','orb','buy',10,2)")
+    db.commit()
+
+    def kept(con):
+        tables = {n: sql for n, sql in con.execute("SELECT name, sql FROM sqlite_master WHERE name IN ('alerts','events')")}
+        return tables, con.execute("SELECT * FROM alerts ORDER BY id").fetchall(), \
+            con.execute("SELECT * FROM events ORDER BY id").fetchall()
+
+    before = kept(db)
+    db.close()
+    assert set(before[0]) == {"alerts", "events"} and len(before[1]) == 2 and len(before[2]) == 2
+
+    Ledger(tmp_path).close()  # opened twice: the migration runs again
+    ledger = Ledger(tmp_path)
+    assert ledger.positions("L")["orb"]["units"] == 10
+    ledger.add_trade("L", "orb", "sell", 4, 3)
+    ledger.watch("L", "orb", True)
+    ledger.add_order("L", "orb", "sell", "chaos", 3, 1, 3)
+    ledger.close()
+
+    db = sqlite3.connect(ledger_file(tmp_path))
+    assert kept(db) == before, "the alerts and events tables and their rows are untouched"
+    db.close()
+
+    fresh = tmp_path / "fresh"
+    Ledger(fresh).close()
+    db = sqlite3.connect(ledger_file(fresh))
+    names = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    db.close()
+    assert "alerts" not in names and "events" not in names and "trades" in names
 
 
 def test_gold_fees_are_learned_from_records_and_never_counted_twice(tmp_path):
