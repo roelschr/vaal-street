@@ -104,7 +104,7 @@ WORTH = {"league": "New", "bridge": 150.0, "name": "Test Orb", "units": 100, "va
 
 class FakeDesk:
     def __init__(self, worth=WORTH, stash=None):
-        self.asked, self.events, self.kept, self._worth, self._stash = [], [], [], worth, stash or {}
+        self.asked, self.readings, self.kept, self._worth, self._stash = [], [], [], worth, stash or {}
 
     def set_stash(self, item, units, league):
         self.kept.append((item, units, league))
@@ -118,8 +118,8 @@ class FakeDesk:
             raise self._worth
         return self._worth
 
-    def event(self, title, body, league):
-        self.events.append((title, body, league))
+    def reading(self, report):
+        self.readings.append(report)
 
 
 @pytest.fixture(autouse=True)
@@ -128,14 +128,15 @@ def no_waiting(monkeypatch):
     monkeypatch.setattr(clipboard, "WAIT", 0.05)
 
 
-def test_one_press_is_one_read_one_valuation_one_event():
+def test_one_press_is_one_read_one_valuation_one_report():
     clip, desk, said = FakeClip(), FakeDesk(), []
     assert handle_copy(clip, 7, desk, said.append)["value"] == 1000.0
     assert clip.reads == 1 and desk.asked == [("Test Orb", 100)]
     assert desk.kept == [], "without --stash nothing is written to the stash"
-    (title, body, league), = desk.events
-    assert title == "100 Test Orb: 6.67 Divine, 10% more for Divines" and league == "New"
-    assert body.startswith("Read: 100 Test Orb. Worth 6.67 Divine (1,000 Chaos) at fair value")
+    (report,) = desk.readings
+    assert report["said"] == "100 Test Orb" and report["league"] == "New" and report["stash"] is None
+    assert report["worth"][0].startswith("Worth 6.67 Divine (1,000 Chaos) at fair value")
+    assert report["worth"][1].startswith("The Divine market pays 10% more")
     assert any("Read: 100 Test Orb" in line for line in said)
     assert any("The Divine market pays 10% more: 7.33 Divine (1,100 Chaos) against 6.67 Divine (1,000 Chaos)." in line
                for line in said)
@@ -145,28 +146,30 @@ def test_one_press_is_one_read_one_valuation_one_event():
 def test_nothing_is_read_unless_the_game_is_in_front():
     clip, desk, said = FakeClip(in_front=False), FakeDesk(), []
     assert handle_copy(clip, 7, desk, said.append) is None
-    assert clip.reads == 0 and clip.looks == 0 and desk.asked == [] and desk.events == [] and said == []
+    assert clip.reads == 0 and clip.looks == 0 and desk.asked == [] and desk.readings == [] and said == []
 
 
 def test_nothing_is_read_when_the_game_copied_nothing():
     # No item under the cursor: the clipboard never changes, so its old contents are never looked at.
     clip, desk, said = FakeClip(writes_after=None), FakeDesk(), []
     assert handle_copy(clip, 7, desk, said.append) is None
-    assert clip.reads == 0 and clip.looks > 1 and desk.asked == [] and desk.events == []
+    assert clip.reads == 0 and clip.looks > 1 and desk.asked == [] and desk.readings == []
     assert len(said) == 1 and "nothing was copied" in said[0]
 
 
 def test_text_that_is_not_an_item_is_dropped_unseen():
     clip, desk, said = FakeClip(text="hunter2 is my password"), FakeDesk(), []
     assert handle_copy(clip, 7, desk, said.append) is None
-    assert clip.reads == 1 and desk.asked == [] and desk.events == []
+    assert clip.reads == 1 and desk.asked == [] and desk.readings == []
     assert len(said) == 1 and "not an item" in said[0] and "hunter2" not in said[0]
 
 
-def test_an_item_the_desk_does_not_know_is_said_and_not_posted():
+def test_an_item_the_desk_does_not_know_is_said_with_its_error():
     clip, desk, said = FakeClip(text=RARE), FakeDesk(RuntimeError("No item called 'Doom Tether' traded in New.")), []
     assert handle_copy(clip, 7, desk, said.append) is None
-    assert clip.reads == 1 and desk.asked == [("Doom Tether", 1)] and desk.events == []
+    assert clip.reads == 1 and desk.asked == [("Doom Tether", 1)]
+    (report,) = desk.readings  # the page says why there is no value
+    assert report["said"] == "1 Doom Tether" and "No item called" in report["error"] and report["worth"] == []
     assert "Read: 1 Doom Tether" in said[0] and "No item called" in said[1]
 
 
@@ -182,24 +185,18 @@ def test_waiting_watches_the_counter_and_gives_up():
 
 
 def test_worth_in_words():
-    stack = Stack("Test Orb", 3)
-    title, lines = describe_worth(stack, WORTH | {"value": 30.0, "low": 29.0, "high": 31.5, "hours": 9.4, "thin": True,
-                                                   "chaos": {"value": 30.0}, "divine": {"value": 33.0}})
-    assert title == "3 Test Orb: 30 Chaos, 10% more for Divines"
+    lines = describe_worth(WORTH | {"value": 30.0, "low": 29.0, "high": 31.5, "hours": 9.4, "thin": True,
+                                    "chaos": {"value": 30.0}, "divine": {"value": 33.0}})
     assert lines[0] == "Worth 30 Chaos at fair value (29 Chaos to 31.5 Chaos)."
     assert lines[2].startswith("Thin market: this stack is about 9 hours of that market's volume")
     # Only one market trades steadily, and its volume is unknown.
-    title, lines = describe_worth(stack, WORTH | {"best": "chaos", "best_by": None, "divine": None, "hours": None})
-    assert title == "3 Test Orb: 6.67 Divine" and lines[1].startswith("Only its Chaos market trades steadily")
+    lines = describe_worth(WORTH | {"best": "chaos", "best_by": None, "divine": None, "hours": None})
+    assert lines[1].startswith("Only its Chaos market trades steadily")
     assert "volume is unknown" in lines[2]
     # Neither market trades steadily; no price at all.
-    title, lines = describe_worth(stack, WORTH | {"best": None, "chaos": None, "divine": None})
+    lines = describe_worth(WORTH | {"best": None, "chaos": None, "divine": None})
     assert "Neither of its markets trades steadily" in lines[1]
-    title, lines = describe_worth(stack, {"league": "New", "value": None, "note": "No price in New."})
-    assert title == "3 Test Orb: no price" and lines == ["No price in New."]
-    # A long name gives way; the amount and the better market stay whole.
-    title, _ = describe_worth(Stack("Awakened Unbound Ailments Support of the Long Name", 12345), WORTH)
-    assert len(title) <= 60 and title.endswith("…: 6.67 Divine, 10% more for Divines") and title.startswith("12,345 Awakened")
+    assert describe_worth({"league": "New", "value": None, "note": "No price in New."}) == ["No price in New."]
 
 
 # ------------------------------------------------------------------ the stash
@@ -270,7 +267,7 @@ def test_stash_switch_writes_the_copied_stack_and_prints_the_sum():
     assert any("Stash: Test Orb set to 100. It replaces the 80 the list held. More than a full stack of 20, "
                "so it is the pile in your tab: it never adds." in line for line in said)
     assert any("Your stash list: 2 lines, worth 3 Divine (450 Chaos)." in line for line in said)
-    assert "Stash: Test Orb set to 100." in desk.events[-1][1], "the hideout window hears of the write too"
+    assert desk.readings[-1]["stash"].startswith("Stash: Test Orb set to 100."), "the hideout window hears of the write too"
 
     clip = FakeClip(text=orbs(12))  # up to a full stack of 20: a stack somewhere else
     handle_copy(clip, 7, desk, said.append, tally)
@@ -295,6 +292,7 @@ def test_a_failed_write_leaves_the_count_where_it_was():
     desk._stash = RuntimeError("Can't reach the desk")
     handle_copy(FakeClip(text=orbs(12)), 7, desk, said.append, tally)
     assert any("The stash was not changed: Can't reach the desk" in line for line in said)
+    assert desk.readings[-1]["stash"] == "The stash was not changed: Can't reach the desk"
     desk._stash = {}
     handle_copy(FakeClip(text=orbs(12)), 7, desk, said.append, tally)  # copied again: the same sum is tried again
     assert [k[1] for k in desk.kept] == [100, 112, 112]
@@ -327,6 +325,10 @@ def test_copied_stacks_fill_the_stash_through_the_real_api(server):
     handle_copy(FakeClip(text=orbs(12)), 7, client, said.append, tally)
     rows = call(f"{server}/api/stash")[1]["rows"]
     assert [(r["name"], r["units"]) for r in rows] == [("Test Orb", 112)]
+    # The page's list of readings says what each copy did to the stash list, newest first.
+    shown = [r["stash"] for r in call(f"{server}/api/readings")[1]["readings"][:3]]
+    assert shown[0].startswith("Stash unchanged") and shown[1] == "Stash: Test Orb 100 + 12 = 112 (another stack)."
+    assert shown[2].startswith("Stash: Test Orb set to 100. It replaces the 80 the list held.")
     # Loot dropped into the pile, the pile copied again straight after: the line is the pile, not a sum.
     handle_copy(FakeClip(text=orbs(130)), 7, client, said.append, tally)
     assert [r["units"] for r in call(f"{server}/api/stash")[1]["rows"]] == [130]
@@ -461,14 +463,16 @@ def test_a_copied_stack_reaches_the_hideout_through_the_real_api(server):
     client, said = screen.DeskClient(server), []
     worth = handle_copy(FakeClip(), 7, client, said.append)
     assert worth["best"] == "divine" and worth["units"] == 100
-    event = call(f"{server}/api/events?league={worth['league']}")[1]["events"][-1]
-    assert event["title"].startswith("100 Test Orb: ") and event["title"].endswith(", 10% more for Divines")
-    assert event["body"].startswith("Read: 100 Test Orb. Worth ")
-    # An item the exchange does not trade: the desk's own message, and no event.
+    row = call(f"{server}/api/readings")[1]["readings"][0]
+    assert row["kind"] == "stack" and row["said"] == "100 Test Orb" and row["error"] is None
+    assert row["worth"][0].startswith("Worth ") and "The Divine market pays 10% more" in row["worth"][1]
+    assert row["stash"] is None, "without --stash nothing was written"
+    # An item the exchange does not trade: the desk's own message, on the reading's line.
     said.clear()
     assert handle_copy(FakeClip(text=RARE), 7, client, said.append) is None
     assert "No item called 'Doom Tether'" in said[-1]
-    assert call(f"{server}/api/events?league={worth['league']}")[1]["events"][-1] == event
+    row = call(f"{server}/api/readings")[1]["readings"][0]
+    assert row["said"] == "1 Doom Tether" and "No item called 'Doom Tether'" in row["error"] and row["worth"] == []
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the Windows clipboard exists there")

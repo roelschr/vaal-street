@@ -2036,12 +2036,13 @@ function ringControls() {
   return box;
 }
 // What the screen check read on its last presses, as the companion told the desk: the recognised lines
-// and what the desk understood, or why not. The desk keeps the last 10 in memory only. Recognised text
+// and what the desk understood, or why not; for an order, whether the record key wrote it or why not;
+// for a copied stack, what it is worth and what the stash list did. The desk keeps the last 10 in memory only. Recognised text
 // is untrusted, so every line goes through esc. A misread item name can be taught here: "when it reads
 // this, it means that item", saved in your ledger and used by the companion from its next press. An
 // understood reading can open the "posted" form (askPosted) with what the desk worked out: your own
 // amounts, the flip plan's order or the market ratio, in that order (`order` from the server).
-// A key as the companion names it, in the words on a keyboard: "<ctrl>+<alt>+<f9>" is Ctrl+Alt+F9.
+// A key as the companion names it, in the words on a keyboard: "<ctrl>+<alt>+<f10>" is Ctrl+Alt+F10.
 const keyWords = k => String(k || '').split('+').map(x => x.replace(/[<>]/g, '')).filter(Boolean).map(x => x.length > 1 ? x[0].toUpperCase() + x.slice(1) : x.toUpperCase()).join('+');
 // What the screen check says of itself (`screen` from the server): the one place the Windows app can
 // show that a press was heard, that a reading is on its way, or why there will be none.
@@ -2052,7 +2053,7 @@ function screenStateLine(sc) {
   if (sc.state === 'off') return ['down', `The screen check is off. ${sc.message || ''}`];
   if (sc.state === 'waiting') return ['muted', `The screen check is not listening yet. ${sc.message || ''}`];
   if (sc.state === 'reading') return ['gold', 'Key heard: reading the screen… The first reading after a start takes several seconds, later ones a second or two.'];
-  return ['gold', `Listening since ${time(sc.t)}. ${keyWords(sc.hotkey)} reads the offer on screen; ${keyWords(sc.record_hotkey)} also records it.${sc.stacks ? ' Ctrl+C in game values the stack under the cursor.' : ''}`];
+  return ['gold', `Listening since ${time(sc.t)}. ${keyWords(sc.record_hotkey)} reads the order on screen and records it in your Ledger.${sc.stacks ? ' Ctrl+C in game values the stack under the cursor.' : ''}`];
 }
 function readingsPanel(names, cls = '', compact = false) {
   const p = panel('What the screen check read', cls, '<button type="button" class="btn ghost small" data-rr title="Look for new readings">Refresh</button>');
@@ -2069,14 +2070,16 @@ function readingsPanel(names, cls = '', compact = false) {
       ${compact ? '' : `<div class="rdh"><b>${clock(r.t)}</b> <span class="muted">${r.kind === 'stack' ? 'Copied stack' : 'Screen'} · ${ago(r.t)}</span></div>`}
       ${r.said ? `<div>${compact ? '' : 'Understood: '}<b>${esc(r.said)}</b>${compact ? ` <span class="muted">· ${ago(r.t)}</span>` : ''}</div>` : ''}
       ${r.error ? `<div class="down">${esc(r.error)}${compact ? ` <span class="muted">· ${ago(r.t)}</span>` : ''}</div>` : ''}
+      ${(r.worth || []).map(x => `<div class="muted">${esc(x)}</div>`).join('')}${r.stash ? `<div>${esc(r.stash)}</div>` : ''}
+      ${r.note && !r.recorded ? `<div class="muted">${esc(r.note)}</div>` : ''}
       ${r.lines.length ? `<details class="rdl" data-lines="${r.id}"${open.has(r.id) ? ' open' : ''}><summary title="The lines the text recognition returned, for when a reading looks wrong">What it saw <span class="dim">(${r.lines.length} lines)</span></summary><pre class="ocr" title="Click a line to teach the desk which item it means.">${r.lines.map((l, i) => `<span data-line="${i}">${esc(l)}</span>`).join('\n')}</pre><button type="button" class="btn ghost small" data-copylines="${r.id}" title="Copy these lines, to paste them somewhere">Copy the lines</button></details>` : ''}
-      ${r.kind === 'screen' ? `<div class="bar" style="margin:0;gap:6px">${r.recorded ? '<span class="up" title="The record key wrote this order to your Ledger. Delete it under Orders if you did not post it.">✓ Recorded in your Ledger</span>' : r.order ? `<button type="button" class="btn small" data-post="${esc(JSON.stringify(r.order))}" title="Posted this order in game? Record it in your Ledger. Nothing is recorded until you press Record, and nothing is sent to the game.">Posted this order…</button>` : ''}${!compact || r.error ? `<button type="button" class="btn ghost small" data-teach="${r.id}" title="The recognition misread an item's name? Say which item it means.">Teach a name…</button>` : ''}</div>` : ''}
+      ${r.kind === 'screen' ? `<div class="bar" style="margin:0;gap:6px">${r.recorded ? `<span class="up" title="${esc(r.note || 'The record key wrote this order to your Ledger.')}">✓ Recorded in your Ledger</span><span class="muted">Not posted? Delete it under Orders.</span>` : r.order ? `<button type="button" class="btn small" data-post="${esc(JSON.stringify(r.order))}" title="Posted this order in game? Record it in your Ledger. Nothing is recorded until you press Record, and nothing is sent to the game.">Posted this order…</button>` : ''}${!compact || r.error ? `<button type="button" class="btn ghost small" data-teach="${r.id}" title="The recognition misread an item's name? Say which item it means.">Teach a name…</button>` : ''}</div>` : ''}
     </div>`;
   const draw = () => {
     const d = data;
     // The hideout window shows the last three and leaves the list of taught names to the Ledger page.
     const rows = compact ? d.readings.slice(0, 3) : d.readings;
-    body.innerHTML = `${rows.length ? rows.map(reading).join('') : `<p class="muted" style="margin:0">Nothing read yet. ${compact ? 'Press the screen check’s key in game.' : 'Press the screen check’s key in game (see “Screen check” in the README), or copy a stack with --stacks on.'}</p>`}
+    body.innerHTML = `${rows.length ? rows.map(reading).join('') : `<p class="muted" style="margin:0">Nothing read yet. ${compact ? 'Press the screen check’s record key in game.' : 'Press the screen check’s record key in game (see “Screen check” in the README), or copy a stack with --stacks on.'}</p>`}
       <datalist id="rdnames">${known.map(n => `<option value="${esc(n)}">`).join('')}</datalist>${compact ? '' : `
       <div class="muted" style="margin-top:8px">${d.corrections.length ? 'Names you taught it:' : 'No names taught yet.'} <span class="dim">Kept in your ledger; the screen check uses them from its next press.</span></div>
       ${d.corrections.map(c => `<div class="rdc">When it reads <code>${esc(c.text)}</code>, it means <b>${esc(c.item)}</b> <button type="button" class="btn ghost small" data-uncorrect="${esc(c.key)}" title="Delete this">✕</button></div>`).join('')}`}`;

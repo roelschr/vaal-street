@@ -34,6 +34,7 @@ HOUR = 3600
 REALM = "poe1"
 PASTE_LIMIT = 200_000  # characters in a pasted stash list: thousands of lines, and far under the request limit
 READINGS_KEPT = 10  # the screen check's last readings, kept in memory only
+STACK_LINES = 6  # what a copied stack is worth, in at most this many lines
 SCREEN_STATES = ("waiting", "listening", "reading", "off")  # what the screen check says of itself
 SCREEN_QUIET_SECONDS = 90  # it says so every 20 seconds; silent for this long, it is taken to be gone
 
@@ -467,7 +468,8 @@ class App:
                 raise ValueError("kind must be screen or stack")
             row: dict = {"kind": kind, "league": _clip(body.get("league"), 80), "error": _clip(body.get("error"), 300),
                          "lines": [], "reading": None, "said": None, "unmatched": None,
-                         "recorded": body.get("recorded") is True}
+                         "recorded": body.get("recorded") is True, "note": _clip(body.get("note"), 300),
+                         "worth": [], "stash": None}
             if kind == "screen":
                 lines = body.get("lines") or []
                 if not isinstance(lines, list):
@@ -491,6 +493,13 @@ class App:
             else:
                 item, units = str(body["item"])[:120], _positive(body["units"])
                 row["reading"], row["said"] = {"item": item, "units": units}, f"{units:,g} {item}"
+                # What the stack is worth and what the stash list did, in the companion's words from
+                # the desk's own answers (`clipboard.stack_report`): a few short lines, cut like the rest.
+                worth = body.get("worth") or []
+                if not isinstance(worth, list):
+                    raise ValueError("worth must be a list")
+                row["worth"] = [_clip(line, 300) for line in worth[:STACK_LINES]]
+                row["stash"] = _clip(body.get("stash"), 300)
         except (KeyError, ValueError, TypeError, AttributeError) as err:
             raise ApiError(f"Bad request: {err}") from err
         with self._screen_lock:
@@ -505,13 +514,13 @@ class App:
         A press used to show nothing until its reading was done, and a screen check that had turned
         itself off said so only in a console the Windows app does not have. So the companion says
         when it waits for market data, listens, reads, or is off and why, and repeats it every few
-        seconds. Only these words, its two keys and one clipped sentence are kept: nothing it read.
+        seconds. Only these words, its keys and one clipped sentence are kept: nothing it read.
         """
         state = body.get("state")
         if state not in SCREEN_STATES:
             raise ApiError(f"Bad request: state must be one of {', '.join(SCREEN_STATES)}.")
         now = int(time.time())
-        told = {"state": state, "message": _clip(body.get("message"), 300), "hotkey": _clip(body.get("hotkey"), 60),
+        told = {"state": state, "message": _clip(body.get("message"), 300),
                 "record_hotkey": _clip(body.get("record_hotkey"), 60), "stacks": body.get("stacks") is True}
         with self._screen_lock:
             old = self._screen_state
@@ -581,14 +590,6 @@ class App:
             raise ApiError("Bad request: choose the item from the list of item names.")
         self.ledger.set_screen_correction(key, text, item)
         return self.api_readings({})
-
-    def api_event(self, body: dict) -> dict:
-        """Post an event (the screen check's verdict), so the hideout window shows it and can read it aloud."""
-        league = body.get("league") or self.default_league()
-        try:
-            return self.ledger.add_event(str(league), body["title"], body.get("body", ""))
-        except (KeyError, ValueError, TypeError) as err:
-            raise ApiError(f"Bad request: {err}") from err
 
     # ------------------------------------------------------------------ api
     def api_status(self, q: dict) -> dict:
@@ -1677,8 +1678,6 @@ def make_handler(app: App):
                 self._json(app.api_stash_paste(body))
             elif url.path == "/api/basket":
                 self._json(app.api_basket(body))
-            elif url.path == "/api/event":
-                self._json(app.api_event(body))
             elif url.path == "/api/reading":
                 self._json(app.api_reading(body))
             elif url.path == "/api/screen_state":
