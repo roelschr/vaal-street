@@ -83,13 +83,14 @@ const BI = {
 };
 // What to do with an order you posted, as the Ledger and the hideout window word it.
 const ADVICE = { keep: 'Keep', 're-price': '<span class="gold">Re-price</span>', cancel: '<span class="down">Cancel</span>', collect: '<span class="up">Collect</span>' };
-// The advice's reason in words: the server's sentence, and the ratio a re-price would post.
-const adviceWhy = r => `${r.reason || ''}${r.suggest ? ` Re-post at ${ratioWords(r.side, r.suggest.item_units, r.suggest.currency_units, r.market === 'divine' ? 'Divine' : 'Chaos')}.` : ''}`.trim();
+// The advice's reason in words, as the server gives it: it already names the plan's ratio and the Gold a re-post costs.
+const adviceWhy = r => r.reason || '';
 // The advice word as a button. Its reason is in the title, and a click opens it under the row, so a long
 // reason never pushes the row's buttons off the window (adviceRows; the hideout window opens it in place).
 const adviceWord = r => `<button type="button" class="adv" data-why="${r.id}" aria-expanded="false" title="${esc(adviceWhy(r))}">${ADVICE[r.advice] || esc(r.advice)}<span class="dim" aria-hidden="true"> ▸</span></button>`;
+// The ratio to re-post at is written as the Ratio column writes the order's own.
 const adviceCell = r => adviceWord(r)
-  + (r.suggest ? `<div class="small">${ratioWords(r.side, r.suggest.item_units, r.suggest.currency_units, curWord(r.market === 'divine' ? 'Divine' : 'Chaos'))}</div>` : '')
+  + (r.suggest ? `<div class="small" title="The ratio to post instead">→ ${r.suggest.item_units} for ${r.suggest.currency_units} ${curWord(r.market === 'divine' ? 'Divine' : 'Chaos')}</div>` : '')
   + (r.repost_gold != null ? `<div class="gold small" title="Gold is not refunded on cancel, so re-posting pays the fee again">re-post ≈ ${Math.round(r.repost_gold).toLocaleString('en-US')} Gold</div>` : '');
 // The Orders table's reasons: a click on the advice opens its reason under the row; open ones stay open through a sort.
 function adviceRows(wrap, rows) {
@@ -99,7 +100,7 @@ function adviceRows(wrap, rows) {
     wrap.querySelectorAll('[data-why]').forEach(b => {
       const on = open.has(b.dataset.why), tr = b.closest('tr'), r = byId.get(b.dataset.why);
       b.setAttribute('aria-expanded', on); b.lastElementChild.textContent = on ? ' ▾' : ' ▸';
-      if (on && r) tr.insertAdjacentHTML('afterend', `<tr class="tripx advx"><td class="l" colspan="${tr.children.length}">${esc(adviceWhy(r))}${r.repost_gold != null ? ` Gold is not refunded on cancel, so a re-post pays about ${Math.round(r.repost_gold).toLocaleString('en-US')} Gold again.` : ''}</td></tr>`);
+      if (on && r) tr.insertAdjacentHTML('afterend', `<tr class="tripx advx"><td class="l" colspan="${tr.children.length}">${esc(adviceWhy(r)) || '<span class="dim">No reason given.</span>'}</td></tr>`);
     });
   };
   wrap.addEventListener('click', e => {
@@ -452,7 +453,7 @@ function fairRange(r) {
 const feeSource = r => (r.gold_sources || []).map(x => x.source === 'your trades' ? `from your trades (${x.trades})` : x.source === 'fee table' ? 'fee table' : x.source === 'your assumption' ? 'your assumed fee' : 'unknown').filter((v, i, a) => a.indexOf(v) === i).join(', ');
 // The fee's two parts and where they came from wait in the tooltip, so the wide tables stay narrow.
 const goldCell = (r, value) => r.gold == null
-  ? `<span class="dim" title="No Gold fee known for ${esc((r.gold_sources || []).filter(x => x.source === 'unknown').map(x => x.id).join(', '))}. The fee table from poedb.tw has not been fetched or does not list it. Record the Gold of an order in the Ledger, or enter an assumed fee on the Flips page.">Gold unknown</span>`
+  ? `<span class="dim cellnote" title="No Gold fee known for ${esc((r.gold_sources || []).filter(x => x.source === 'unknown').map(x => x.id).join(', '))}. The fee table from poedb.tw has not been fetched or does not list it. Record the Gold of an order in the Ledger, or enter an assumed fee on the Flips page.">Gold unknown</span>`
   : `<span title="${esc([r.gold_buy != null && r.gold_sell != null ? `One item: ${fmt(r.gold_buy)} Gold to buy it, ${fmt(r.gold_sell)} Gold to sell it.` : '', feeSource(r) ? `Fees: ${feeSource(r)}.` : ''].filter(Boolean).join(' '))}">${value}</span>`;
 const flipCols = (mine = []) => [
   { h: 'Item', l: 1, f: r => itemCell(r, `${marketTag(r.kind)}${flipWarn(r)}`), s: r => r.name },
@@ -538,12 +539,12 @@ async function viewFlips(main) {
     p.append(table([
       { h: 'Item', l: 1, f: r => itemCell(r, `${marketTag(r.kind)}${flipWarn(r)}`) },
       { h: 'Buy order', f: r => order(r.buy_order, true) + postedLine(r, 'buy', d.orders) }, { h: 'Sell order', f: r => order(r.sell_order, false) + postedLine(r, 'sell', d.orders) },
-      { h: 'Margin', f: r => pct(r.margin) }, { h: 'Stake', f: r => `${money(r.stake)}${r.lot_share != null ? `<div class="gold small">one lot is ${plainPct(r.lot_share)} of your purse</div>` : ''}`, title: 'Chaos to keep working in this item: a quarter of the bankroll, or one whole lot if that is more' },
+      { h: 'Margin', f: r => pct(r.margin) }, { h: 'Stake', f: r => `${money(r.stake)}${r.lot_share != null ? `<div class="gold small cellnote">one lot is ${plainPct(r.lot_share)} of your purse</div>` : ''}`, title: 'Chaos to keep working in this item: a quarter of the bankroll, or one whole lot if that is more' },
       { h: 'One lot costs', f: r => money(r.lot_cost), title: 'What it takes to post the buy order and to hold enough for one sell order' },
-      { h: 'Last week vs Divines', f: r => `${money(r.replayed_vs_divine_per_hour)}<span class="dim"> / h</span>`, title: 'What this plan made an hour over the last week at this stake, minus what the stake would have made held as Divines' },
-      { h: 'Last week', f: r => `${money(r.replayed_per_hour)}<span class="dim"> / h</span>`, title: 'What this plan made an hour over the last week at this stake, in Chaos' },
-      { h: 'Promised', f: r => `${money(r.est)}<span class="dim"> / h</span>`, title: 'What the plan expects if every order fills as estimated; it runs well ahead of the replay' },
-      { h: 'Per 1,000 Gold', f: r => r.chaos_per_1000_gold == null ? '<span class="dim">Gold unknown</span>' : `<span title="${esc(`Fees: ${feeSource(r)}`)}">${money(r.chaos_per_1000_gold)}</span>` },
+      { h: 'Last week vs Divines / h', f: r => money(r.replayed_vs_divine_per_hour), title: 'What this plan made an hour over the last week at this stake, minus what the stake would have made held as Divines' },
+      { h: 'Last week / h', f: r => money(r.replayed_per_hour), title: 'What this plan made an hour over the last week at this stake, in Chaos' },
+      { h: 'Promised / h', f: r => money(r.est), title: 'What the plan expects if every order fills as estimated; it runs well ahead of the replay' },
+      { h: 'Per 1,000 Gold', f: r => r.chaos_per_1000_gold == null ? '<span class="dim cellnote">Gold unknown</span>' : `<span title="${esc(`Fees: ${feeSource(r)}`)}">${money(r.chaos_per_1000_gold)}</span>` },
       { h: 'Gold to post', f: r => r.gold_to_post == null ? '–' : fmt(r.gold_to_post), title: 'Gold to post this plan’s buy and sell orders once, at the size of its stake' },
       { h: 'Gold / hour', f: r => r.gold_per_hour == null ? '–' : fmt(r.gold_per_hour), title: 'Gold an hour at the fills this stake expects, if you keep re-posting' },
       { h: 'Minutes', f: r => mins(r.minutes) },
@@ -1065,7 +1066,7 @@ function askPosted(o) {
       <label class="f" title="The Gold the order cost you. The desk learns each item's fee from these.">Gold paid<input type="number" name="gold" min="0" step="any" placeholder="optional" value="${o.gold ?? ''}" style="width:110px"></label>
       <button class="btn primary">Record</button></div>
       <p class="small" data-sum style="margin:8px 0 0;min-height:1.4em"></p>
-      <p class="muted small" style="margin:4px 0 0">This writes the order to your Ledger, so the desk can say when to re-price, cancel or collect it. Nothing is sent to the game. Change the ratio and the count to what you posted.</p></div>`;
+      <p class="muted small" style="margin:4px 0 0" title="It writes the order to your Ledger, so the desk can say when to re-price, cancel or collect it">Change the ratio and the count to what you posted. Nothing is sent to the game.</p></div>`;
   const sum = () => {
     const cu = +box.elements.cu.value, iu = +box.elements.iu.value, units = +box.elements.units.value;
     box.querySelector('[data-sum]').innerHTML = cu > 0 && iu > 0 && units > 0 ? ratioSum(o.side, cu, iu, units, o.currency, o.name) : '';
@@ -1590,8 +1591,8 @@ function pasteStash(form, opener) {
     out.innerHTML = `${rows ? `<div class="tw" style="margin-top:8px"><table><thead><tr><th class="l">Item</th><th>Units</th><th class="l">In your stash now</th></tr></thead><tbody>${rows}</tbody></table></div>` : ''}
       ${d.unread.length ? `<p class="note" style="margin:8px 0 0"><b>${d.unread.length} line${d.unread.length === 1 ? ' was' : 's were'} not read</b> and will be skipped:${d.unread.map(u => `<br>Line ${u.line}, “${esc(u.text)}”: ${esc(u.why)}`).join('')}</p>` : ''}
       ${blocked ? '<p class="note" style="margin:8px 0 0">Fix or delete the lines that were not read before replacing your whole stash, or the items on those lines would be removed from it.</p>' : ''}
-      <div class="bar" style="margin:8px 0 0"><button type="button" class="btn primary" data-write ${blocked || nothing ? 'disabled' : ''}>Write ${d.lines.length} line${d.lines.length === 1 ? '' : 's'}${d.dropped.length ? ` and remove ${d.dropped.length}` : ''}</button>
-        <span class="muted small" style="padding-bottom:7px">${nothing ? 'No line could be read.' : 'Nothing is written until you press this.'}</span></div>`;
+      <div class="bar" style="margin:8px 0 0"><button type="button" class="btn primary" data-write ${blocked || nothing ? 'disabled' : ''} title="Nothing is written until you press this">Write ${d.lines.length} line${d.lines.length === 1 ? '' : 's'}${d.dropped.length ? ` and remove ${d.dropped.length}` : ''}</button>
+        ${nothing ? '<span class="muted small" style="padding-bottom:7px">No line could be read.</span>' : ''}</div>`;
     $('[data-write]', out).onclick = async e2 => {
       e2.target.disabled = true;  // one write per list read
       try { const done = await send(true); toast(`Stash updated: ${done.lines.length} line${done.lines.length === 1 ? '' : 's'} written${done.dropped.length ? `, ${done.dropped.length} removed` : ''}.`); route(); }
@@ -1906,7 +1907,7 @@ async function openItem(id, hours = 168) {
   const div = state.unit === 'divine', conv = (arr) => arr.map((v, i) => v == null ? null : div ? v / s.bridge[i] : v);
   const yf = x => fmt(x) + (div ? ' d' : ' c');
   drawer.innerHTML = `<button class="btn ghost close" title="Close (Esc)">✕</button>
-    <div class="item" style="margin-bottom:4px">${icon(s.id)}<h1>${esc(s.name)}</h1>${about(s.name, `<p><b>Fair value</b> is the model’s estimate of the item’s price now, from both its markets. “Model sure within” says how sure it is of the value now; it is not a forecast, and single trades often land outside.</p>
+    <div class="item" style="margin-bottom:4px">${icon(s.id)}<h1>${esc(s.name)}</h1>${about(s.name, `<p><b>Fair value</b> is the model’s estimate of the item’s price now. “Model sure within” says how sure it is of the value now; it is not a forecast, and single trades often land outside.</p>
       ${row.move != null ? `<p>The model reads this item as moving about ±${(row.move * 100).toFixed(1)}% an hour for real, with prints bouncing ±${(row.noise * 100).toFixed(1)}% around that.</p>` : ''}
       <p><b>vs Chaos</b> and <b>vs Divine</b> are what its two markets pay; the figure next to vs Divine is how much more the Divine market pays. The chart shows each market’s hourly average and the value traded.</p>
       <p>Each flip plan shows the orders to post; “Posted…” records one in your Ledger. The last chart lines this league up with past leagues on the same league day.</p>`)}</div>
