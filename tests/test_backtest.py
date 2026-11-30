@@ -521,77 +521,6 @@ def test_portfolio_runs_stay_causal_when_the_league_is_cut_short(con):
             np.testing.assert_allclose(getattr(part, series), getattr(whole, series)[:cut], err_msg=series)
 
 
-EXAMPLE = '''import numpy as np
-
-
-class Patient:
-    def __init__(self, cut=0.95):
-        self.cut = cut
-
-    def step(self, ctx):
-        if ctx.t >= 24:
-            ctx.quote_buys("r", ctx.fair * self.cut, np.where(np.isfinite(ctx.fair), 5.0, 0.0))
-'''
-
-
-def test_a_strategy_exports_with_its_results_and_imports_only_with_consent(archive_root, tmp_path, monkeypatch, capsys):
-    import json
-
-    from vaalstreet import cli
-
-    mine = tmp_path / "mine" / "my strategy.py"
-    mine.parent.mkdir()
-    mine.write_text(EXAMPLE)
-    shared = tmp_path / "shared.json"
-    monkeypatch.setenv("VAAL_DATA_DIR", str(archive_root))
-    cli.main(["backtest", f"{mine}:Patient", "--league", NEW, "--league", OLD, "--params", '{"cut": 0.97}',
-              "--capital", "2000", "--fill-model", "queue", "--export", str(shared), "--json"])
-    doc = json.loads(shared.read_text())
-    assert doc["params"] == {"cut": 0.97} and doc["options"]["fill_model"] == "queue"
-    assert [r["league"] for r in doc["results"]] == [NEW, OLD] and doc["source"] == EXAMPLE
-    assert doc["class"] == "Patient" and doc["strategy"] == "my strategy.py:Patient", "no local folders in the file"
-    assert doc["code_version"] != "unknown" and str(tmp_path) not in shared.read_text()
-
-    home = tmp_path / "home"
-    monkeypatch.setenv("VAAL_DATA_DIR", str(home))
-    capsys.readouterr()
-    cli.main(["strategy", "import", str(shared)])
-    out = capsys.readouterr().out
-    assert "WARNING" in out and "class Patient" in out and "Nothing was saved" in out
-    assert not (home / "strategies").exists(), "without --yes nothing is written"
-
-    cli.main(["strategy", "import", str(shared), "--yes"])
-    saved = home / "strategies" / "my_strategy.py"
-    assert saved.read_text() == EXAMPLE and f"{saved}:Patient" in capsys.readouterr().out
-    cli.main(["strategy", "import", str(shared), "--yes"])
-    assert (home / "strategies" / "my_strategy_2.py").exists(), "an import never overwrites"
-
-    doc.update(file="../../evil.py", **{"class": "not a name"})
-    shared.write_text(json.dumps(doc))
-    with pytest.raises(SystemExit):
-        cli.main(["strategy", "import", str(shared), "--yes"])
-    assert not (tmp_path / "evil.py").exists()
-    doc.update(file="../../evil.py", **{"class": "Patient"})
-    shared.write_text(json.dumps(doc))
-    cli.main(["strategy", "import", str(shared), "--yes"])
-    assert (home / "strategies" / "evil.py").exists() and not (tmp_path / "evil.py").exists(), "stays in the folder"
-    del doc["source"]
-    shared.write_text(json.dumps(doc))
-    with pytest.raises(SystemExit):
-        cli.main(["strategy", "import", str(shared)])
-
-
-def test_a_portfolio_from_the_command_line(archive_root, monkeypatch, capsys):
-    from vaalstreet import cli
-
-    monkeypatch.setenv("VAAL_DATA_DIR", str(archive_root))
-    cli.main(["backtest", 'swing:{"per_item": 0.5}', "reversion", "--portfolio", "--league", NEW, "--capital", "2000"])
-    out = capsys.readouterr().out
-    assert "Worst drop" in out and "Share" in out and "swing + reversion" in out
-    with pytest.raises(SystemExit):
-        cli.main(["backtest", "swing", "reversion", "--league", NEW])
-
-
 def test_gold_is_not_refunded_when_an_order_is_cancelled_and_posted_again():
     """Confirmed in game. Known answer: 10 units at 1 Gold each, posted, cancelled, posted again: 20 Gold."""
 
@@ -629,27 +558,3 @@ def test_a_fee_table_charges_each_order_for_what_it_asks_for():
     assert unlisted.gold.tolist() == [0, 0, 47.5, 47.5, 47.5] and unlisted.summary()["gold_unpriced"] == ["X"]
     with pytest.raises(ValueError, match="fees refresh"):
         backtest._options(panel, backtest.FeeTable({"x": 4.0}))
-
-
-def test_a_shared_file_names_the_fee_table_and_does_not_copy_it(archive_root, tmp_path, monkeypatch, capsys):
-    import json
-    import shutil
-
-    from conftest import NEW
-    from vaalstreet import cli, fees
-    from vaalstreet.paths import fees_file
-
-    root = tmp_path / "data"
-    shutil.copytree(archive_root, root, ignore=shutil.ignore_patterns("desk.sqlite*", "fees"))
-    monkeypatch.setenv("VAAL_DATA_DIR", str(root))
-    path = fees_file(root, "poe1")
-    path.parent.mkdir(parents=True)
-    path.write_text(json.dumps({"version": fees.VERSION, "fetched": 1, "league": NEW,
-                                "fees": {"Test Orb": 40.0, "Chaos Orb": 15.0, "Divine Orb": 250.0}}))
-    out = tmp_path / "swing.json"
-    cli.main(["backtest", "swing", "--league", NEW, "--fee-table", "--days", "3", "--export", str(out)])
-    assert json.loads(out.read_text())["options"]["gold_per_unit"] == "fee table"
-    capsys.readouterr()
-    cli.main(["search", "swing", "--grid", "reach=0.2,0.3", "--fee-table", "--json"])
-    report = json.loads(capsys.readouterr().out)
-    assert report["options"]["gold_per_unit"] == "fee table"

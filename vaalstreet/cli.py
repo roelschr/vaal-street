@@ -1,4 +1,4 @@
-"""Vaal Street: pricing, flips, arbitrage, league-start analytics and backtests for the
+"""Vaal Street: pricing, flips, arbitrage and league-start analytics for the
 Path of Exile Currency Exchange.
 
     python -m vaalstreet serve          open the desk at http://localhost:3000
@@ -13,7 +13,7 @@ import os
 import sys
 import time
 
-from vaalstreet import archive, backtest, items
+from vaalstreet import archive, items
 from vaalstreet.db import connect, has_data
 from vaalstreet.ingest import ingest
 from vaalstreet.paths import REALMS, data_dir
@@ -508,20 +508,6 @@ def _outside_rows(desk, ledger, share: float) -> list[dict]:
     return desk.outside_conversions(ninja.reward_prices(client, desk.league, desk.meta), share=share)
 
 
-def _gold_option(args: argparse.Namespace):
-    """What a backtest charges in Gold: the flat `--gold-per-unit`, or with `--fee-table` the fee table."""
-    if not getattr(args, "fee_table", False):
-        return args.gold_per_unit
-    from vaalstreet import fees
-
-    if args.gold_per_unit:
-        sys.exit("Give --fee-table or --gold-per-unit, not both.")
-    table = fees.by_item(data_dir())
-    if not table:
-        sys.exit("No Gold fee table yet. Run `python -m vaalstreet fees refresh`.")
-    return backtest.FeeTable(table)
-
-
 def _fees(args: argparse.Namespace) -> None:
     """The Gold fee table: what is cached, a fresh fetch, or the fee of the items whose name matches."""
     from vaalstreet import fees
@@ -742,115 +728,6 @@ def _cross_league(args: argparse.Namespace) -> None:
                   ("verdict", "Verdict", "")], args.rows)
 
 
-def _backtest(args: argparse.Namespace) -> None:
-    con = connect()
-    params = json.loads(args.params) if args.params else {}
-    leagues = args.league or [_league(con, args)]
-    if len(args.strategy) > 1 and not args.portfolio:
-        sys.exit("Several strategies: add --portfolio to run them together on one bankroll.")
-    if args.portfolio and args.params:
-        sys.exit("With --portfolio, give each strategy its own settings, like 'reversion:{\"entry_z\": -2.5}'.")
-    if args.export and args.portfolio:
-        sys.exit("--export saves one strategy; run it without --portfolio.")
-    options = dict(capital=args.capital, participation=args.participation, slippage=args.slippage,
-                   start_day=args.start_day, days=args.days, attention=args.attention, compound=args.compound,
-                   whole_lots=args.whole_lots, gold_per_unit=_gold_option(args), gold_budget=args.gold_budget,
-                   schedule=args.schedule, fill_model=args.fill_model, risk_hours=args.risk_hours)
-    summaries = []
-    for league in leagues:
-        started = time.time()
-        if args.portfolio:
-            result = backtest.run_portfolio(con, league, args.strategy, **options)
-        else:
-            spec, own = backtest.parse_spec(args.strategy[0])
-            result = backtest.run(con, league, spec, params={**own, **params}, **options)
-        summary = result.summary()
-        summary["seconds"] = round(time.time() - started, 1)
-        summaries.append(summary)
-    if args.export:
-        from vaalstreet import sharing
-
-        spec, own = backtest.parse_spec(args.strategy[0])
-        sharing.export(args.export, spec, {**own, **params}, backtest.describe_options(options), summaries)
-        print(f"Wrote {args.export}: the strategy, its settings and {len(summaries)} league result(s). Nothing was uploaded.",
-              file=sys.stderr)
-    if args.json:
-        print(json.dumps(summaries, indent=1))
-        return
-    _table(summaries, [("league", "League", ""), ("strategy", "Strategy", ""), ("days", "Days", ""),
-                       ("vs_divine", "Vs Divines", "+.1%"), ("return", "Return", "+.1%"),
-                       ("divine_return", "Hold Divine", "+.1%"), ("per_hour", "c/hour", ",.1f"),
-                       ("vs_divine_per_hour", "c/h vs Div", ",.1f"), ("max_drawdown", "Max DD", ".1%"),
-                       ("daily_sharpe", "Sharpe/d", ".2f"), ("fills", "Fills", ","), ("turnover", "Turnover", ".1f"),
-                       ("gold_spent", "Gold", ","), ("chaos_per_1000_gold", "c/1k Gold", ",.1f"),
-                       ("peak_holdings", "Most held", ",.0f"), ("peak_risk", "Worst drop", ",.0f"),
-                       ("average_risk", "Avg drop", ",.0f")])
-    print("  Vs Divines: the return measured in Divines, so beating simply holding Divines is above zero.")
-    print("  Most held: the most Chaos held in items at fair value. Worst / Avg drop: what the holdings would lose"
-          f" on a bad day for these items, about 1 day in 20 over {args.risk_hours:g} hours (the peak, and the average over the run).")
-    for s in summaries:
-        if s.get("gold_unpriced"):
-            names = s["gold_unpriced"]
-            print(f"  {s['league']}: the fee table does not list {len(names)} item(s) this run bought, so their buy orders"
-                  f" cost no Gold here and the Gold figure is too low: {', '.join(names[:8])}{' ...' if len(names) > 8 else ''}")
-    for s in summaries:
-        tops = ", ".join(f"{t['name']} {t['profit']:+,.0f}" for t in s["top_items"][:5])
-        print(f"  {s['league']}: {tops}")
-        if s.get("strategies"):
-            _table(s["strategies"], [("strategy", "  Strategy", ""), ("profit", "Profit", "+,.0f"),
-                                     ("profit_share", "Share", ".0%"), ("gold_spent", "Gold", ","),
-                                     ("peak_capital", "Most capital", ",.0f"),
-                                     ("average_capital", "Avg capital", ",.0f"),
-                                     ("peak_risk", "Worst drop", ",.0f"), ("fills", "Fills", ",")])
-
-
-def _search(args: argparse.Namespace) -> None:
-    from vaalstreet import search
-
-    con = connect()
-    leagues = [x.strip() for x in args.leagues.split(",") if x.strip()] if args.leagues else None
-    options = dict(capital=args.capital, participation=args.participation, slippage=args.slippage, days=args.days,
-                   attention=args.attention, whole_lots=args.whole_lots, gold_per_unit=_gold_option(args),
-                   schedule=args.schedule, fill_model=args.fill_model)
-    report = search.walk_forward(con, args.strategy, args.grid, leagues=leagues, how=args.score, **options)
-    if args.export:
-        from vaalstreet import sharing
-
-        params, _ = search._split(report["next"]["setting"], args.strategy)
-        sharing.export(args.export, args.strategy, params, backtest.describe_options({**options, **report["next"]["setting"]}),
-                       search.export_rows(report), extra={"walk_forward": report})
-        print(f"Wrote {args.export}: the setting it would pick next, and the results on leagues it was not tuned on."
-              " Nothing was uploaded.", file=sys.stderr)
-    print(json.dumps(report, indent=1) if args.json else search.format_report(report))
-
-
-def _strategy_import(args: argparse.Namespace) -> None:
-    from vaalstreet import sharing
-    from vaalstreet.paths import strategies_dir
-
-    doc = sharing.read(args.file)
-    print(f"Strategy {doc.get('strategy')!r}, made with Vaal Street {doc.get('code_version', 'unknown')}.")
-    print(f"Parameters: {json.dumps(doc.get('params') or {})}")
-    for r in doc.get("results") or []:
-        if isinstance(r, dict):
-            print(f"  {r.get('league')}: return {r.get('return')}, {r.get('days')} days, fills {r.get('fills')}")
-    if "source" not in doc:
-        print("It is a built-in strategy, so there is no code to save. Run it with:")
-        print("  " + sharing.run_command(doc))
-        return
-    print("\nWARNING: this file contains Python code. If you save it and backtest it, it runs on your computer"
-          " with your permissions, and can do anything you can. Read it first, and only use code from people you trust.")
-    print("\n----- " + sharing.file_name(doc) + " -----")
-    print(doc["source"])
-    print("----- end -----\n")
-    if not args.yes:
-        print("Nothing was saved. Run the same command with --yes to save it.")
-        return
-    target = sharing.save(doc, strategies_dir(data_dir()))
-    print(f"Saved to {target}. Run it with:")
-    print("  " + sharing.run_command(doc, target))
-
-
 def _scorecard(args: argparse.Namespace) -> None:
     from vaalstreet import pricing
     from vaalstreet.panel import Panel
@@ -884,48 +761,6 @@ def _two_market_scorecard(con, league: str, args: argparse.Namespace) -> None:
                   ("blended_mean", "Blended", ".4f"), ("last_mean", "Last print", ".4f"),
                   ("improvement", "Error cut", "+.0%")])
     print()
-
-
-def _research(args: argparse.Namespace) -> None:
-    from vaalstreet import research
-
-    if args.name == "all":
-        _research_all(research.MEASUREMENTS, args.league or [])
-        return
-    con = connect()
-    print("\n".join(research.run(con, args.name, args.league).lines()))
-    print()
-
-
-def _research_all(names: tuple[str, ...], leagues: list[str]) -> None:
-    """Each measurement in its own child process, printed in order.
-
-    On the full archive one measurement alone peaks near 6.4 GB, and memory a process has used is
-    not handed back to the system, so running them one after another in one process gets killed.
-    A child gives all of its memory back when it exits.
-    """
-    import subprocess
-    from pathlib import Path
-
-    env = dict(os.environ)
-    # The child imports this same copy of the package, even when it is not installed.
-    package_root = str(Path(__file__).resolve().parent.parent)
-    env["PYTHONPATH"] = os.pathsep.join(p for p in (package_root, env.get("PYTHONPATH")) if p)
-    failed = []
-    for name in names:
-        command = [sys.executable, "-m", "vaalstreet", "research", name]
-        for league in leagues:
-            command += ["--league", league]
-        child = subprocess.run(command, capture_output=True, text=True, env=env)
-        sys.stdout.write(child.stdout)
-        sys.stdout.flush()
-        if child.stderr:
-            sys.stderr.write(child.stderr)
-        if child.returncode != 0:
-            failed.append(name)
-            print(f"{name}: did not finish (exit code {child.returncode})\n")
-    if failed:
-        sys.exit(f"Measurements that did not finish: {', '.join(failed)}")
 
 
 def _report(args: argparse.Namespace) -> None:
@@ -1192,75 +1027,6 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--out", default="reports", help="folder to write to (default: ./reports)")
     p.set_defaults(run=_report)
 
-    p = commands.add_parser("backtest", help="replay a strategy over one or more leagues")
-    p.add_argument("strategy", nargs="+",
-                   help=f"{', '.join(backtest.STRATEGIES)} or path/to/file.py:ClassName; add settings as "
-                   "'reversion:{\"entry_z\": -2.5}'. Give several with --portfolio")
-    p.add_argument("--portfolio", action="store_true",
-                   help="run the strategies together on one bankroll; the first one listed fills first")
-    p.add_argument("--fill-model", choices=backtest.FILL_MODELS, default="queue",
-                   help="queue: an order first waits until the stock already on offer at your side has "
-                   "traded, then takes at most --participation of the hour's volume (default). "
-                   "share: it takes that share from the start, as if no one were ahead of you")
-    p.add_argument("--risk-hours", type=float, default=24,
-                   help="how long you expect to hold items, for the Worst drop column (default 24)")
-    p.add_argument("--export", metavar="FILE.json",
-                   help="save the strategy, its settings and its results per league to a local file to share")
-    p.add_argument("--league", action="append", help="repeat to compare leagues (default: the live one)")
-    p.add_argument("--params", help='JSON strategy parameters, e.g. \'{"reach": 0.35}\'')
-    p.add_argument("--capital", type=float, default=10000)
-    p.add_argument("--participation", type=float, default=0.1, help="max share of an hour's volume per fill")
-    p.add_argument("--slippage", type=float, default=0.03, help="cost of crossing the spread")
-    p.add_argument("--attention", type=int, default=1, help="hours between visits to re-post orders")
-    p.add_argument("--start-day", type=float, default=0)
-    p.add_argument("--days", type=float)
-    p.add_argument("--compound", action="store_true", help="size orders on current equity instead of the stake")
-    p.add_argument("--whole-lots", action="store_true",
-                   help="trade like a real purse: whole items, at whole-number ratios you can afford")
-    p.add_argument("--gold-per-unit", type=float, default=0.0,
-                   help="one flat Gold fee per unit each time you post an order, on buys and sells alike")
-    p.add_argument("--fee-table", action="store_true",
-                   help="charge Gold as the game does, from the fee table (`fees`): each order pays the fee of "
-                        "what it asks for. These are today's fees, also for a past league")
-    p.add_argument("--gold-budget", type=float, help="stop posting new orders once this much Gold is spent")
-    p.add_argument("--schedule", help='when you play, in UTC, e.g. "mon-fri 19-22; sat,sun 10-14" '
-                   "(end hour not included); orders stand while you are away")
-    p.add_argument("--json", action="store_true")
-    p.set_defaults(run=_backtest)
-
-    p = commands.add_parser("search", help="try a grid of settings, judged only on leagues each choice was not tuned on")
-    p.add_argument("strategy", choices=list(backtest.STRATEGIES))
-    p.add_argument("--grid", required=True,
-                   help="settings to try, e.g. 'reach=0.2,0.3;top=20,40;attention=1,4', or a JSON object such as "
-                   "'{\"schedule\": [\"sat,sun 10-14\"]}' (needed when a value holds a comma). Besides the strategy's "
-                   "own settings: attention, schedule, whole_lots, fill_model, participation, slippage, gold_per_unit")
-    p.add_argument("--leagues", help="comma-separated leagues (default: every challenge league); they are put "
-                   "in order of their start, and each is tuned only on leagues that ended before it began")
-    p.add_argument("--score", choices=["divine", "return", "drawdown"], default="divine",
-                   help="what tuning maximises: divine = return over holding Divines (default), return = Chaos "
-                   "return, drawdown = return over the worst drop")
-    p.add_argument("--export", metavar="FILE.json",
-                   help="save the setting it would pick next, with the walk-forward table, to share")
-    p.add_argument("--capital", type=float, default=10000)
-    p.add_argument("--participation", type=float, default=0.1)
-    p.add_argument("--slippage", type=float, default=0.03)
-    p.add_argument("--attention", type=int, default=1)
-    p.add_argument("--days", type=float, help="only the first days of each league, for a quicker search")
-    p.add_argument("--whole-lots", action="store_true")
-    p.add_argument("--gold-per-unit", type=float, default=0.0)
-    p.add_argument("--fee-table", action="store_true", help="charge Gold from the fee table, as the game does")
-    p.add_argument("--schedule")
-    p.add_argument("--fill-model", choices=backtest.FILL_MODELS, default="queue")
-    p.add_argument("--json", action="store_true")
-    p.set_defaults(run=_search)
-
-    p = commands.add_parser("strategy", help="strategy files shared by other players")
-    sub = p.add_subparsers(dest="action", required=True)
-    q = sub.add_parser("import", help="show a shared strategy file and save its code to your strategies folder")
-    q.add_argument("file", help="a file written by backtest --export")
-    q.add_argument("--yes", action="store_true", help="save the code after you have read it")
-    q.set_defaults(run=_strategy_import)
-
     p = commands.add_parser("scorecard", help="how well fair value predicts upcoming prices, per league")
     p.add_argument("--league", action="append")
     p.add_argument("--horizon", type=int, default=6, help="hours ahead (default 6)")
@@ -1268,16 +1034,6 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--two-market", action="store_true",
                    help="also try the experimental model: one value per item plus a Divine-market premium")
     p.set_defaults(run=_scorecard)
-
-    p = commands.add_parser(
-        "research", help="experiments: test a claim about the market against pass rules fixed in advance",
-        description="Each measurement prints pass, fail or not enough data, its numbers, and how many settings "
-                    "were tried. The rules are in docs/measurements.md.")
-    from vaalstreet.research import MEASUREMENTS
-    p.add_argument("name", choices=MEASUREMENTS + ("all",))
-    p.add_argument("--league", action="append",
-                   help="leagues to use (repeat); default: every challenge league, or the live one where only one is used")
-    p.set_defaults(run=_research)
 
     p = commands.add_parser("sql", help="run a query against the views")
     p.add_argument("query")

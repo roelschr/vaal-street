@@ -42,7 +42,7 @@ cp -a data/. /mnt/c/Users/<you>/.vaalstreet/
 
 If you used the screen check from a Windows copy of the repository, also copy its `data\screen.json` into that folder, to keep the rectangle you set.
 
-This copies the archive (about 1.5 GB with the full history), your ledger `desk.sqlite`, your strategies and the item icons, and changes nothing in WSL. From then on the Windows copy is the one that counts: record trades in the app only, because the two ledgers are separate files and nothing merges them. The WSL copy stays as a backup of the day you copied.
+This copies the archive (about 1.5 GB with the full history), your ledger `desk.sqlite` and the item icons, and changes nothing in WSL. From then on the Windows copy is the one that counts: record trades in the app only, because the two ledgers are separate files and nothing merges them. The WSL copy stays as a backup of the day you copied.
 
 The app uses port 3917 on your own machine (the next free one up to 3926 if it is taken), not 3000, so a desk running in WSL does not get in its way. The app itself adds no network traffic: it opens only the local desk.
 
@@ -232,51 +232,11 @@ python -m vaalstreet meta                        # items in more demand than any
 python -m vaalstreet cross-league                # the same items in Hardcore, Ruthless and Standard: real gaps or noise
 python -m vaalstreet report --out reports        # today's "state of the economy" page; --all-days for every day
 python -m vaalstreet rehearse Mirage --start-day 2   # practise on a past league: Enter for the next hour, q to quit
-python -m vaalstreet backtest swing --league Mirage --league Allflame --attention 4
-python -m vaalstreet backtest swing --fill-model share   # skip the line: take 10% of each hour from the start
-python -m vaalstreet backtest swing 'reversion:{"entry_z": -2.5}' --portfolio
-                                                 # two strategies on one bankroll; the first listed fills first
-python -m vaalstreet backtest examples/cheap_vs_divine.py:CheapVsDivine --league Mirage --league Allflame --export mine.json
-python -m vaalstreet search swing --grid 'reach=0.2,0.3;attention=1,4' --leagues Mirage,Settlers,Keepers
-                                                 # each league tested with the setting that won on leagues that ended before it
-python -m vaalstreet strategy import mine.json   # shows the code; add --yes to save it to your strategies folder
 python -m vaalstreet scorecard --league Mirage   # is fair value better than the last print?
-python -m vaalstreet research orderbook          # experiment: does resting stock predict the price? (or: research all)
 python -m vaalstreet sql "SELECT league, family, hours FROM leagues ORDER BY first_hour"
 ```
 
 `--league` defaults to the live challenge league. Run any command with `-h` for its options.
-
-**Experiments.** `research` tests claims about the market that the desk does not act on yet. Examples are "changes in resting stock predict the price", "the Divine market's premium follows the league day" and "this detector catches crashes early". Each claim must meet rules that were written down before any real run, in `docs/measurements.md`. In short, a forecast is tuned on earlier leagues and must beat both fair value and the last print on later ones, in most leagues and pooled, by a margin that chance cannot explain even after counting every setting tried. Each claim prints "pass", "fail" or "not enough data", with its numbers and the number of settings tried. The results on the full history are recorded in issue #2 on GitHub. The `relationships` and `recipes` measurements print "candidates": items to check in game, never trades. `spread` and `queue-vs-share` print "report only", because they only describe the data and the desk's own models.
-
-### Your own strategy
-
-A strategy is a class with `step(ctx)`. It sees only what was published up to the current hour.
-
-```python
-# examples/cheap_vs_divine.py (shortened)
-import numpy as np
-
-class CheapVsDivine:
-    """Buy liquid items under fair value in the Chaos market, offer them 8% up in the Divine market."""
-
-    def step(self, ctx):
-        if ctx.t < 48:
-            return
-        traded = np.nansum(ctx.history("value", 48), axis=0)
-        liquid = traded >= np.sort(traded)[-30]
-        fair = ctx.fair
-        units = np.where(liquid, 0.03 * ctx.bankroll / fair, 0.0)
-        ctx.quote_buys("r", np.where(liquid, fair * 0.96, np.nan), units)       # "r" = Chaos market
-        ctx.quote_sells("b", ctx.average_cost * 1.08, ctx.position)             # "b" = Divine market
-```
-
-```sh
-python -m vaalstreet backtest examples/cheap_vs_divine.py:CheapVsDivine --league Allflame
-python -m vaalstreet backtest examples/cheap_vs_divine.py:CheapVsDivine --params '{"markup": 0.12}'
-```
-
-`ctx` offers `fair`, `z` (how surprising this hour's print was), `history(column, hours)`, `swing(leg, reach)`, `position`, `average_cost`, `cash`, `bankroll`, `whole_lots` (whether the run trades whole lots), `stated_sell(leg, limit)` (the price a sale at that limit would really state, after whole-lot rounding), and `quote_buys` / `quote_sells` / `buy` / `sell`. Built-in strategies (`hold`, `swing`, `reversion`, `momentum`) are in `vaalstreet/backtest.py` and are short enough to read as examples.
 
 ### In a notebook
 
@@ -355,7 +315,6 @@ data/items/poe1.json                       item names, categories, set recipes
 data/icons/                                item icons, cached on first view
 data/ninja.sqlite                          poe.ninja answers, cached; safe to delete
 data/fees/poe1.json, poe1.html.gz          Gold fee per item and the poedb page it was read from; safe to delete
-data/strategies/                           strategy code you imported with `strategy import`
 data/screen.json                           the screen check's rectangle, if you use it
 data/desk.sqlite                           your ledger, orders, sessions, recipe checks, watchlist, alerts, stash, snapshots, baskets — the only file worth backing up
 data/rehearsal.sqlite                      practice trades from the last rehearsal; emptied when a new one starts
@@ -381,9 +340,6 @@ vaalstreet/desktop.py   the desk and the screen check in one process, as the Win
 desktop/                the Windows app: an Electron window that starts `vaalstreet app` and shows the desk
 vaalstreet/clipboard.py stack check: what a stack you copy in game is worth, one clipboard read per press
 vaalstreet/calibrate.py share of the flow learned from your orders
-vaalstreet/sharing.py   strategy files: export and import
-vaalstreet/search.py    strategy search, judged walk-forward on later leagues
-vaalstreet/research.py  experiments with pass rules fixed in advance
 vaalstreet/report.py    league report pages, one per league day
 vaalstreet/ninja.py     poe.ninja client and card-reward prices
 vaalstreet/fees.py      Gold fee per item, fetched from poedb.tw once per league
