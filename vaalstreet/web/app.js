@@ -501,21 +501,75 @@ const onCheck = host => host.addEventListener('click', async e => {
 });
 const fixedText = r => `${r.inputs.map(x => `${+x.units} ${esc(x.name)}`).join(' + ')} ${r.kind === 'vendor' ? '<span class="dim">buys</span>' : '<span class="dim">→</span>'} ${+r.gives} ${esc(r.output_name)}`;
 
+// A round trip's smallest whole trip, as steps a player can follow.
+const CURNAME = { 'Chaos Orb': 'Chaos', 'Divine Orb': 'Divine' };
+const units = (n, name) => `${(+n).toLocaleString('en-US')} ${CURNAME[name] ? curWord(CURNAME[name]) : esc(name)}`;
+function tripSteps(r) {
+  const t = r.trip, lots = s => `<span class="dim" title="The order’s ratio, and how many times it fills">(${s.give_n} for ${s.get_n}${s.lots > 1 ? `, ${s.lots} times` : ''})</span>`;
+  const steps = t.steps.map((s, k) => {
+    const give = units(s.give, s.give_name), get = units(s.get, s.get_name);
+    const where = s.market ? ` in ${marketTag(s.market)}` : '';
+    const text = s.kind === 'vendor' ? `Buy ${get} from the vendor for ${give}.`
+      : s.kind === 'buy' || (s.kind === 'divine' && s.give_name === 'Divine Orb') ? `Buy ${get} for ${give}${where}.`
+      : s.kind === 'sell' || s.kind === 'divine' ? `Sell ${give} for ${get}${where}.`
+      : `Swap ${give} for ${get}.`;
+    return `<li>${text} ${lots(s)}</li>`;
+  }).join('');
+  const left = t.leftovers.length ? t.leftovers.map(x => `${units(x.units, x.name)}${x.worth != null ? ` <span class="dim">(${money(x.worth)} at fair value)</span>` : ''}`).join(', ') : 'none';
+  return `<ol class="trip">${steps}</ol><div class="small">Left over: ${left}</div>
+    <div class="muted small">Buy at ${money(r.buy)}, sell at ${money(r.sell)} each · at the markets’ rates the edge is ${pct(r.edge, 1)}, after whole numbers ${pct(r.whole_edge, 1)} · the thinnest step traded in ${r.hours} of the last 24 hours</div>`;
+}
+const edgeCell = r => `<span title="At the markets’ own rates, as if parts of an item could change hands: ${(r.edge * 100).toFixed(1)}%">${r.whole_edge > 3 ? `<span class="up">×${(1 + r.whole_edge).toFixed(1)}</span>` : pct(r.whole_edge, 0)}</span>`;
+const startCell = r => r.start_currency === 'Divine'
+  ? `${r.start_units.toLocaleString('en-US')}${CUR.d}<div class="muted small">${money(r.start_chaos, 'chaos')}</div>`
+  : money(r.start_chaos);
+// The round trip table. A click on a row opens its steps under it; the open rows stay open through a sort.
+function tripTable(rows) {
+  const open = new Set();
+  const wrap = table([
+    { h: 'Path', l: 1, f: r => `<div class="tpath"><span class="dim" data-trip="${esc(r.recipe_key)}" title="Click the row for the trip’s steps">▸</span> ` + r.path.map((x, k) => `${k ? viaArrow((r.via || [])[k - 1]) : ''}<span style="white-space:nowrap">${icon(x.id).replace('<img', '<img style="width:18px;height:18px;vertical-align:middle"')} ${esc(x.name)}</span>`).join('') + '</div>' },
+    { h: 'To start', f: startCell, s: r => r.start_chaos, title: 'What the first purchase of the smallest whole trip costs. In Divines when the trip buys in the Divine market' },
+    { h: 'Gold', f: r => goldCell(r, fmt(r.gold)), s: r => r.gold, title: 'Gold for every order of one whole trip: buying the first item, each swap and selling the last. Each order pays for what it asks for, so a swap costs the fee of the item you receive. That is the rule as seen on buy and sell orders; no swap’s Gold was checked in game' },
+    { h: 'Profit per trip', f: r => money(r.profit_per_trip), s: r => r.profit_per_trip, title: 'What the sale brings back, less what the start costs. Anything left over counts as nothing' },
+    { h: 'Edge', f: edgeCell, s: r => r.whole_edge, title: 'Profit per trip over what it costs to start: the edge after whole-number orders. Hover a figure for the edge at the markets’ own rates' },
+    { h: 'Est. / hour', f: r => money(r.profit_per_hour), s: r => r.profit_per_hour, title: `If you took ${plainPct(state.share)} of what went through the thinnest step in the last day, at the edge after whole numbers` },
+    { h: 'Per 1,000 Gold', f: r => goldCell(r, money(r.chaos_per_1000_gold)), s: r => r.chaos_per_1000_gold, title: 'Profit per trip for every 1,000 Gold the trip’s orders cost' },
+    { h: 'Waiting now', f: r => r.resting_value > 0 ? money(r.resting_value) : '<span class="dim">nothing</span>', s: r => r.resting_value, title: 'Value of orders resting on the other side of the thinnest swap in the latest hour: what you could take at once. Nothing means you post an order and wait' },
+    { h: 'Went through 24h', f: r => money(r.value_24h), s: r => r.value_24h, title: 'Value traded in the thinnest step of the path, counting the markets you buy and sell in' },
+    { h: 'In game', l: 1, f: checkCell, s: r => r.check, title: 'Whether you marked this round trip as working when you tried it in game' },
+  ], rows, { sort: 5, limit: 15, onRow: r => { open.has(r.recipe_key) ? open.delete(r.recipe_key) : open.add(r.recipe_key); unfold(); }, empty: 'No round trip fits these filters.' });
+  const byKey = new Map(rows.map(r => [r.recipe_key, r]));
+  const unfold = () => {
+    wrap.querySelectorAll('tr.tripx').forEach(tr => tr.remove());
+    wrap.querySelectorAll('[data-trip]').forEach(el => {
+      const key = el.dataset.trip, on = open.has(key), tr = el.closest('tr');
+      el.textContent = on ? '▾' : '▸';
+      tr.setAttribute('aria-expanded', on);
+      if (on) tr.insertAdjacentHTML('afterend', `<tr class="tripx"><td class="l" colspan="${tr.children.length}">${tripSteps(byKey.get(key))}</td></tr>`);
+    });
+  };
+  wrap.addEventListener('rendered', unfold);
+  return wrap;
+}
+
 async function viewArbitrage(main) {
   if (!state.summary) await loadDesk();
-  const f = state.filters, purse = +f.capital > 0 ? +f.capital : 0;
+  const f = state.filters, purse = +f.capital > 0 ? +f.capital : 0, gold = +f.goldBudget > 0 ? +f.goldBudget : 0;
   f.swaps ??= +(localStorage.swaps || 3);
-  const d = await api(withLeague('/api/arbitrage', { share: state.share, swaps: f.swaps, ...bankQuery() }));
+  // The round trips are filtered by the server, before it cuts the list; the tick box goes along.
+  const d = await api(withLeague('/api/arbitrage', { share: state.share, swaps: f.swaps, ...bankQuery(), ...(gold ? { gold_budget: gold } : {}), ...(f.fit === false ? { fit: 0 } : {}) }));
   state.bridge = d.summary.bridge; renderTop();
   const names = [...new Set(['Chaos Orb', ...state.market.map(r => r.name)])];
   main.innerHTML = `<div class="head"><div><h1>Arbitrage</h1><p>Prices that disagree with each other: things that turn into something dearer, and round trips through item-for-item markets.</p></div></div>
     <div class="bar">
       <label class="f">My bankroll (c)<input type="number" id="cap" value="${f.capital}" placeholder="e.g. 40" min="0" step="10"></label>
-      <label class="f" style="flex-direction:row;align-items:center;gap:6px;padding-bottom:6px"><input type="checkbox" id="fit" ${f.fit !== false ? 'checked' : ''} ${purse ? '' : 'disabled'}> Only what my bankroll can start</label>
+      <label class="f" title="Gold is paid when you post an order. The same budget as on the Flips page">Gold to spend this session<input type="number" id="gb" value="${f.goldBudget || ''}" placeholder="optional" min="0" step="1000"></label>
+      <label class="f" style="flex-direction:row;align-items:center;gap:6px;padding-bottom:6px" title="Hide what costs more Chaos to start than your bankroll, or more Gold than your Gold budget. Rows whose Gold is unknown stay"><input type="checkbox" id="fit" ${f.fit !== false ? 'checked' : ''} ${purse || gold ? '' : 'disabled'}> Only what my bankroll and Gold can start</label>
       <label class="f">Min. traded / 24h (c)<input type="number" id="liq" value="${f.arbLiquidity ?? 2000}" min="0" step="500"></label>
       <div class="f ctl">Swaps per round trip<div class="seg" id="swaps">${[1, 2, 3].map(n => `<button type="button" data-n="${n}" class="${f.swaps === n ? 'on' : ''}" title="Round trips with up to ${n} swap${n === 1 ? '' : 's'}">up to ${n}</button>`).join('')}</div></div>
     </div><div class="grid" id="g"></div><datalist id="arbItems">${names.map(n => `<option value="${esc(n)}">`).join('')}</datalist>`;
   const fits = cost => !purse || f.fit === false || cost <= purse;
+  const goldFits = g => !gold || f.fit === false || g == null || g <= gold;
   const liquid = f.arbLiquidity ?? 2000;
   const sets = panel('Conversions', 'c12');
   sets.innerHTML += `<div class="body" style="padding-bottom:0"><p class="note">Fixed recipes: a full set of divination cards for its reward, a full stack of shards or splinters for the item they form, and three essences or oils of one tier sold to a vendor for one of the next (shown for up to three tiers at once), plus the recipes you entered below. “Margin” values both sides at fair value — what a patient trader gets. “In a hurry” buys the inputs in the dearer market and sells the result in the cheaper one. Try a recipe once in game before buying in bulk, then mark it with ✓ or ✗.</p></div>`;
@@ -532,7 +586,7 @@ async function viewArbitrage(main) {
     { h: 'Gold', f: r => goldCell(r, fmt(r.gold)), s: r => r.gold, title: 'Gold to buy the inputs for one conversion and sell the result' },
     { h: 'Per 1,000 Gold', f: r => goldCell(r, money(r.chaos_per_1000_gold)), s: r => r.chaos_per_1000_gold, title: 'Chaos earned for every 1,000 Gold the orders cost' },
     { h: 'In game', l: 1, f: checkCell, s: r => r.check, title: 'Whether you marked this as working when you tried it in game' },
-  ], d.conversions.filter(r => fits(r.cost) && (r.value_24h || 0) >= liquid && (r.reward_value_24h ?? Infinity) >= liquid),
+  ], d.conversions.filter(r => fits(r.cost) && goldFits(r.gold) && (r.value_24h || 0) >= liquid && (r.reward_value_24h ?? Infinity) >= liquid),
   { sort: purse ? 4 : 6, limit: 15, onRow: r => openItem(r.id), empty: 'No conversion clears these filters.' }));
   onCheck(sets);
   // Card sets whose reward the exchange does not trade: the reward's price is a poe.ninja listing, kept apart.
@@ -551,20 +605,11 @@ async function viewArbitrage(main) {
   ], (d.ninja_conversions || []).filter(r => fits(r.cost)), { sort: 4, limit: 15, onRow: r => openItem(r.id), empty: state.status?.ninja?.on === false ? 'poe.ninja prices are turned off (python -m vaalstreet ninja on turns them back on).' : 'No card set for an item off the exchange is priced yet. The desk asks poe.ninja at most once an hour, from the background sync.' }));
   onCheck(nj);
   const loops = panel('Round trips through item-for-item markets', 'c12');
-  loops.innerHTML += `<div class="body" style="padding-bottom:0"><p class="note">Buy the first item${d.chaos_only ? ' for Chaos' : ''}, move it along the path, and sell the last one${d.chaos_only ? ' for Chaos' : ''}. A plain arrow is a swap in the small markets where items trade directly for each other; <span class="tag">Divine</span> means selling for Divines and buying with them; <span class="tag">vendor</span> means buying from a vendor at a price you entered below. Rates are what those markets typically traded at over the last day. These markets are thin. “Waiting now” is the value of orders already resting on the other side of the thinnest swap — when it is not nothing, the swap can be taken at once; otherwise you would have to post an order and wait. “Est. / day” assumes you take ${plainPct(state.share)} of what went through the thinnest step.</p></div>`;
-  loops.append(table([
-    { h: 'Path', l: 1, f: r => r.path.map((x, k) => `${k ? viaArrow((r.via || [])[k - 1]) : ''}<span style="white-space:nowrap">${icon(x.id).replace('<img', '<img style="width:18px;height:18px;vertical-align:middle"')} ${esc(x.name)}</span>`).join('') },
-    { h: 'First swap', f: r => `${r.first_swap.give} <span class="dim">for</span> ${r.first_swap.get}`, title: 'Units of the first item you give, for units of the second' },
-    { h: 'Buy at', f: r => money(r.buy), s: r => r.buy }, { h: 'Sell at', f: r => money(r.sell), s: r => r.sell },
-    { h: 'Edge', f: r => r.edge > 3 ? `<span class="up">×${(1 + r.edge).toFixed(1)}</span>` : pct(r.edge, 0), s: r => r.edge },
-    { h: 'Est. / hour', f: r => money(r.profit_per_hour), s: r => r.profit_per_hour, title: `At ${plainPct(state.share)} of what went through the thinnest step of the path in the last day` },
-    { h: 'Waiting now', f: r => r.resting_value > 0 ? money(r.resting_value) : '<span class="dim">nothing</span>', s: r => r.resting_value, title: 'Value of orders resting on the other side of the thinnest swap in the latest hour: what you could take immediately' },
-    { h: 'Went through 24h', f: r => money(r.value_24h), s: r => r.value_24h, title: 'Value traded in the thinnest step of the path' },
-    { h: 'Hours active', f: r => r.hours + ' / 24', s: r => r.hours },
-    { h: 'Gold', f: r => goldCell(r, fmt(r.gold)), s: r => r.gold, title: 'Gold for one trip per unit of the first item: buying it, each swap, and selling the last item for Chaos. Each order pays for what it asks for, so a swap costs the fee of the item you receive. That is the rule as seen on buy and sell orders; no swap’s Gold was checked in game' },
-    { h: 'Per 1,000 Gold', f: r => goldCell(r, money(r.chaos_per_1000_gold)), s: r => r.chaos_per_1000_gold, title: 'Chaos earned for every 1,000 Gold the trip costs' },
-    { h: 'In game', l: 1, f: checkCell, s: r => r.check, title: 'Whether you marked this round trip as working when you tried it in game' },
-  ], d.loops.filter(r => fits(r.lot_cost)), { sort: 5, limit: 15, empty: 'No round trip traded steadily in the last day.' }));
+  loops.innerHTML += `<div class="body" style="padding-bottom:0"><p class="note">Buy the first item${d.chaos_only ? ' for Chaos' : ''}, move it along the path, and sell the last one${d.chaos_only ? ' for Chaos' : ''}. Each row is its smallest whole trip: whole-number orders a player can post, from the first purchase to the sale. Anything left over at a step counts as lost. Click a row for its steps. These markets are thin.</p></div>`;
+  loops.append(tripTable(d.loops));
+  const skipped = [d.loops_over_budget ? `${d.loops_over_budget} round trip${d.loops_over_budget === 1 ? '' : 's'} left out: more than your bankroll or Gold.` : '',
+    d.loops_not_whole ? `${d.loops_not_whole} more path${d.loops_not_whole === 1 ? '' : 's'} pay only at the rates: no whole trip of ${d.loops_not_whole === 1 ? 'it' : 'them'} ends in a profit, or the smallest is bigger than its thinnest market trades in a day.` : ''].filter(Boolean);
+  if (skipped.length) loops.insertAdjacentHTML('beforeend', `<div class="body" style="padding-top:0"><span class="muted small">${skipped.join(' ')}</span></div>`);
   onCheck(loops);
 
   const mine = panel('Your recipes and vendor prices', 'c12', '<span class="muted small">Kept for every league. The desk prices recipes like the built-in ones and uses vendor prices as steps in round trips.</span>');
@@ -607,6 +652,7 @@ async function viewArbitrage(main) {
   $('#g', main).append(sets, nj, loops, mine, await basketsPanel());
   $('#cap', main).onchange = e => { f.capital = localStorage.bankroll = e.target.value; route(); };
   $('#fit', main).onchange = e => { f.fit = e.target.checked; route(); };
+  $('#gb', main).onchange = e => { f.goldBudget = localStorage.goldBudget = e.target.value; route(); };
   $('#liq', main).onchange = e => { f.arbLiquidity = +e.target.value || 0; route(); };
   $('#swaps', main).onclick = e => { const n = +e.target.dataset.n; if (n) { f.swaps = n; localStorage.swaps = n; route(); } };
 }
