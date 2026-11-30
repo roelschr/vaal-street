@@ -449,15 +449,20 @@ def _arb(args: argparse.Namespace) -> None:
         r["start"] = (f"{r['start_units']} Divine{'s' if r['start_units'] != 1 else ''}"
                       if r["start_currency"] == "Divine" else f"{r['start_chaos']:,.0f} c")
         r["checked"] = check(r)
+        # Orders rounded in your favour ask more than the usual rate; the estimate counts only that rate.
+        r["edge_text"] = f"{r['whole_edge']:.1%}" + (" asks more" if r["asks_more"] else "")
     print(f"\nRound trips of up to {args.swaps} swaps, each as its smallest whole trip "
           f"(leftovers count as lost)")
     _table(loops, [("route", "Route", ""), ("start", "To start", ""), ("gold", "Gold", ",.0f"),
-                   ("profit_per_trip", "Profit/trip", ",.1f"), ("whole_edge", "Edge", ".1%"),
+                   ("profit_per_trip", "Profit/trip", ",.1f"), ("edge_text", "Edge", ""),
                    ("profit_per_hour", "c/hour", ",.1f"), ("chaos_per_1000_gold", "c/1000 Gold", ",.1f"),
                    ("value_24h", "Thinnest/day", ",.0f"), ("resting_value", "Resting now", ",.0f"),
                    ("checked", "In game", "")], args.rows)
     for r in loops[: min(args.rows, 5)]:
         print(f"  {r['route']}: {trip_text(r['trip'])}")
+    if any(r["asks_more"] for r in loops[: args.rows]):
+        print("  \"asks more\": the whole-number orders ask a little more than the markets' usual rates, so they "
+              "fill slower; c/hour counts only the usual rate.")
     skipped = desk.loops_not_whole(share=args.share, swaps=args.swaps, fixed=fixed)
     if skipped:
         print(f"  {skipped} more path{'s' if skipped != 1 else ''} pay only on paper: no whole trip of "

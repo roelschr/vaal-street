@@ -299,7 +299,7 @@ class Costs:
         parts = [self.order(s["get_id"], s["get"]) for s in steps if s["kind"] != "vendor"]
         gold, sources = self._sum(parts)
         profit, per_day = row["profit_per_trip"], row.get("profit_per_day")
-        trips = per_day / profit / DAY if profit and profit > 0 and per_day is not None else None
+        trips = row["trips_per_day"] / DAY if row.get("trips_per_day") is not None else None
         out = self._fields(gold, profit, trips, len(parts),
                            per_day / DAY if per_day is not None else None, sources)
         out["gold_per_day"] = _num(out["gold_per_hour"] * DAY, 4) if out["gold_per_hour"] is not None else None
@@ -1268,8 +1268,12 @@ class Desk:
         end in a profit whatever the minimum.
 
         Estimated profit (`profit_per_day`, `profit_per_hour`) assumes you take `share` of what went
-        through the thinnest step in the last day, at `whole_edge`, as many trips as that makes,
-        fractions of a trip included: it is a rate, not a promise that one trip fills within the hour.
+        through the thinnest step in the last day, as many trips as that makes, fractions of a trip
+        included: it is a rate, not a promise that one trip fills within the hour. It is counted at the
+        lower of `whole_edge` and `edge`. Rounding against you lowers it; rounding in your favour never
+        raises it, because such orders ask more than the markets' usual rates and fill slower, if at
+        all. Those rows carry `asks_more`; their `profit_per_trip` and Chaos per 1,000 Gold stay what
+        the orders state, which is what you get if they fill.
 
         Paths have up to `swaps` swaps (at most MAX_SWAPS). Two more kinds of swap join them:
 
@@ -1410,9 +1414,13 @@ class Desk:
                                      "get_id": sale["give_id"], "get_name": sale["give_name"], "get_n": sale["give_n"]})
             return steps
 
-        def trip_fields(trip: dict, taken_per_day: float) -> dict:
-            """A row's fields for one whole trip; `taken_per_day` is your share of the thinnest step, in Chaos."""
+        def trip_fields(trip: dict, taken_per_day: float, edge: float) -> dict:
+            """A row's fields for one whole trip; `taken_per_day` is your share of the thinnest step, in Chaos,
+            and `edge` the edge at the markets' rates."""
             whole_edge = trip["profit"] / trip["start_chaos"]
+            # Orders rounded in your favour ask more than the usual rate and fill slower, if at all: the
+            # estimate counts no more than the rates give.
+            counted = min(whole_edge, edge)
             for leftover in trip["leftovers"]:
                 leftover["worth"] = _num(leftover["units"] * (self.fair(leftover["id"]) or math.nan), 4)
             return {
@@ -1423,9 +1431,13 @@ class Desk:
                 "start_units": trip["start_units"],
                 "start_currency": "Divine" if trip["steps"][0]["give_id"] == divine else "Chaos",
                 "profit_per_trip": _num(trip["profit"], 6), "whole_edge": _num(whole_edge, 4),
-                # If you took `share` of what went through the thinnest step, at the edge whole trips keep.
-                "profit_per_day": _num(taken_per_day * whole_edge, 4),
-                "profit_per_hour": _num(taken_per_day * whole_edge / DAY, 4),  # the unit flips and conversions use
+                "asks_more": bool(whole_edge > edge + 1e-9),
+                # Trips a day at that share: what went through, over what one trip puts in.
+                "trips_per_day": _num(taken_per_day / trip["start_chaos"], 4),
+                # If you took `share` of what went through the thinnest step, at the edge whole trips keep,
+                # but never above the edge at the rates.
+                "profit_per_day": _num(taken_per_day * counted, 4),
+                "profit_per_hour": _num(taken_per_day * counted / DAY, 4),  # the unit flips and conversions use
             }
 
         def emit(path: list[str], rates: list[float], hows: list[str], keys: list[str], lots: list,
@@ -1471,10 +1483,10 @@ class Desk:
             }
             if trip:
                 smaller = trip.pop("smaller")
-                row.update(trip_fields(trip, share * value))
+                row.update(trip_fields(trip, share * value, edge))
                 # The smallest trip that pays, when a bigger one that leaves nothing over was preferred: the
                 # same row with that trip, for a purse the bigger one does not fit (`smaller`).
-                row["smaller"] = (row | trip_fields(smaller, share * value)) if smaller else None
+                row["smaller"] = (row | trip_fields(smaller, share * value, edge)) if smaller else None
             out.append(row)
 
         def walk(path, rates, hows, keys, lots, value, hours, resting) -> None:
