@@ -547,11 +547,40 @@ def test_a_round_trip_that_pays_only_at_the_rates_is_not_listed(desk):
     ask = dict(min_edge=0.005, min_value=10, chaos_only=True)
     assert not [r for r in desk.loops(**ask) if [x["id"] for x in r["path"]] == [CARD, OTHER]]
     assert desk.loops_not_whole(**ask) == 1
-    # At 0.7875 (5% over), "4 cards for 3 shards" is no longer the closest order: "9 for 7" is, and it pays.
+    # At 0.7875 (5% over), "4 cards for 3 shards" is no longer the order: "5 for 4" is, and it pays.
     desk.cross[0]["rate"] = 0.7875
     desk._cache.clear()
     assert [r for r in desk.loops(**ask) if [x["id"] for x in r["path"]] == [CARD, OTHER]]
     assert desk.loops_not_whole(**ask) == 0
+
+
+def test_rounding_in_your_favour_never_raises_the_estimate(desk):
+    """Made-up side markets for a card (1.5 Chaos, bought as "3 Chaos for 2") and a shard (sold as "1 for 2 Chaos").
+
+    At 0.785 shards a card the edge at the rates is 0.785 x 2 / 1.5 - 1 = 4.67%. The closest whole swap within
+    2% is "5 cards for 4 shards", 0.8 a card: in your favour. Five lots (15 Chaos, 10 cards, 8 shards, 16 Chaos
+    back) is the first size that pays and leaves nothing over, +6.67%. That order asks more than the market's
+    usual rate, so the estimate per hour counts only the 4.67%, and the row says so.
+    At 0.81 (8.0% at the rates) the same "5 for 4" is against you: five lots make +6.67%, and the estimate
+    counts that, with no flag."""
+    ask = dict(min_value=10, chaos_only=True)
+    trip = lambda: next(r for r in desk.loops(**ask) if [x["id"] for x in r["path"]] == [CARD, OTHER])  # noqa: E731
+    desk.cross = [{"item": CARD, "quote": OTHER, "volume": 1000, "rate": 0.785, "hours": 24,
+                   "item_resting": 50, "quote_resting": 70}]
+    up = trip()
+    assert [(s["give_n"], s["get_n"]) for s in up["trip"]["steps"]] == [(3, 2), (5, 4), (1, 2)]
+    assert (up["start_chaos"], up["profit_per_trip"]) == (15, 1) and up["whole_edge"] == pytest.approx(1 / 15, abs=1e-4)
+    assert up["edge"] == pytest.approx(0.785 * 2 / 1.5 - 1, abs=1e-4) and up["asks_more"]
+    # 1,000 cards a day at 1.5 Chaos is the thinnest step: 10% of 1,500 Chaos at 4.67%, not at 6.67%.
+    assert up["value_24h"] == pytest.approx(1500)
+    assert up["profit_per_hour"] == pytest.approx(0.1 * 1500 * up["edge"] / 24, rel=1e-3)
+    desk.cross[0]["rate"] = 0.81
+    desk._cache.clear()
+    down = trip()
+    assert [(s["give_n"], s["get_n"]) for s in down["trip"]["steps"]] == [(3, 2), (5, 4), (1, 2)]
+    assert (down["start_chaos"], down["profit_per_trip"], down["asks_more"]) == (15, 1, False)
+    assert down["edge"] == pytest.approx(0.08, abs=1e-4)
+    assert down["profit_per_hour"] == pytest.approx(0.1 * 1500 * (1 / 15) / 24, rel=1e-3)
 
 
 def test_the_smallest_whole_trip_rule():

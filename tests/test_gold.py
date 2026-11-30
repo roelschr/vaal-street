@@ -216,7 +216,7 @@ def test_a_trip_or_recipe_that_ends_in_divines_pays_the_divine_fee():
     steps = [step("buy", CHAOS, 5, "a", 1), step("swap", "a", 1, "b", 2), step("sell", "b", 1, CHAOS, 3)]
     trip = whole_trip(steps, worth)
     assert (trip["lots"], trip["start_chaos"], trip["profit"]) == (1, 5, 1)
-    row = costs.loop({"trip": trip, "profit_per_trip": 1.0, "profit_per_day": 24.0})
+    row = costs.loop({"trip": trip, "profit_per_trip": 1.0, "profit_per_day": 24.0, "trips_per_day": 24.0})
     assert row["gold"] == 33 and row["orders"] == 3 and row["chaos_per_1000_gold"] == pytest.approx(1000 / 33, rel=1e-3)
     assert row["gold_per_hour"] == pytest.approx(33), "one trip an hour"
     # Sold for Divines instead, "50 b for 1 Divine": 25 lots to start (125 Chaos, 25 a, 50 b) for one Divine
@@ -224,10 +224,10 @@ def test_a_trip_or_recipe_that_ends_in_divines_pays_the_divine_fee():
     steps[-1] = step("sell", "b", 50, DIVINE, 1)
     trip = whole_trip(steps, worth)
     assert (trip["lots"], trip["start_chaos"], trip["profit"]) == (25, 125, 25)
-    assert costs.loop({"trip": trip, "profit_per_trip": 25.0, "profit_per_day": 25.0})["gold"] == 250 + 500 + 50
+    assert costs.loop({"trip": trip, "profit_per_trip": 25.0, "profit_per_day": 25.0, "trips_per_day": 1.0})["gold"] == 250 + 500 + 50
     # A vendor step is not an exchange order: a vendor selling "a" for 5 Chaos instead of the purchase.
     steps[0] = step("vendor", CHAOS, 5, "a", 1)
-    assert costs.loop({"trip": whole_trip(steps, worth), "profit_per_trip": 25.0, "profit_per_day": 25.0})["gold"] == 500 + 50
+    assert costs.loop({"trip": whole_trip(steps, worth), "profit_per_trip": 25.0, "profit_per_day": 25.0, "trips_per_day": 1.0})["gold"] == 500 + 50
     # A recipe that gives a Divine Orb: the inputs are bought (3 x 10) and nothing is sold.
     row = {"id": "a", "need": 3, "reward_id": DIVINE, "proceeds": 150.0, "cost": 120.0, "sets_per_hour": 1.0,
            "profit_per_hour": 30.0}
