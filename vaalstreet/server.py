@@ -931,20 +931,6 @@ class App:
                           "merges": [self._made_row(desk, m) for m in self.ledger.merges_for(trade_id)],
                           "uncovered": _num(self.ledger.uncovered(desk.league).get(("trade", trade_id)))}}
 
-    def api_check(self, body: dict) -> dict:
-        """Go / no-go for an offer typed from the order window. The ratio is items first."""
-        desk = self.desk(body.get("league"))
-        try:
-            market = str(body["market"]).lower()
-            if body.get("ratio") is not None:
-                item_units, currency_units = check.parse_ratio(str(body["ratio"]), market)
-            else:
-                item_units, currency_units = float(body["item_units"]), float(body["currency_units"])
-            stock = float(body["stock"]) if body.get("stock") not in (None, "") else None
-            return check.check(desk, str(body["item"]), market, str(body["side"]), item_units, currency_units, stock)
-        except (KeyError, ValueError, TypeError) as err:
-            raise ApiError(f"Bad request: {err}") from err
-
     def api_ratio(self, q: dict) -> dict:
         """The whole-number ratio to type for a price per item. Needs no league: it is arithmetic."""
         try:
@@ -1672,9 +1658,7 @@ def make_handler(app: App):
                 raise ApiError("Body must be JSON.") from err
             if "json" not in (self.headers.get("Content-Type") or ""):
                 raise ApiError("Content-Type must be application/json.", 415)
-            if url.path == "/api/check":
-                self._json(app.api_check(body))
-            elif url.path == "/api/stash/paste":
+            if url.path == "/api/stash/paste":
                 self._json(app.api_stash_paste(body))
             elif url.path == "/api/basket":
                 self._json(app.api_basket(body))

@@ -247,26 +247,6 @@ def _fills(args: argparse.Namespace) -> None:
         print(f"  {r['name']} ({r['market'].title()}): {r['reading']}")
 
 
-def _check(args: argparse.Namespace) -> None:
-    from vaalstreet import check
-    from vaalstreet.desk import Desk
-
-    con = connect()
-    desk = Desk.build(con, _league(con, args))
-    item_units, currency_units = check.parse_ratio(args.ratio, args.market)
-    r = check.check(desk, args.item, args.market, args.side, item_units, currency_units, args.stock)
-    print(f"{r['name']}: {args.side} {item_units:g} for {currency_units:g} {args.market.title()} "
-          f"in {desk.league} (Divine {desk.bridge:.1f}c)")
-    print(f"\n  {r['verdict'].upper()}\n")
-    for reason in r["reasons"]:
-        print(f"  - {reason}")
-    if r.get("ladder"):
-        print("\n  Where it sits (Chaos each, dearest first):")
-        for row in r["ladder"]:
-            note = f"  ({row['note']})" if row["note"] else ""
-            print(f"  {'>' if row['offer'] else ' '} {row['price']:>10.4g}  {row['label']}{note}")
-
-
 def _ratio(args: argparse.Namespace) -> None:
     from vaalstreet import check
 
@@ -876,22 +856,6 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--league")
     p.add_argument("--share", type=float, default=0.1, help="the share plans assume where you have no orders")
     p.set_defaults(run=_fills)
-
-    p = commands.add_parser(
-        "check", help="go / no-go for an offer you see in the in-game order window",
-        description="Type an offer from the order window and see whether taking it is a good idea, "
-                    "against that market's fair value, the flip plan and the market's volume.",
-        epilog='The ratio is always items first, then currency: "64:1" with --market divine means 64 items for '
-               '1 Divine; "1:140" with --market chaos means 1 item for 140 Chaos. You can also write '
-               '"64 items = 1 divine" or "1 = 140 chaos".')
-    p.add_argument("item", help='item name or ID, e.g. "Orb of Alteration"')
-    p.add_argument("--market", choices=["chaos", "divine"], required=True, help="which currency the offer is priced in")
-    p.add_argument("--side", choices=["buy", "sell"], required=True,
-                   help="buy: you would pay currency for the items; sell: you would give items for currency")
-    p.add_argument("--ratio", required=True, help='items first, e.g. "64:1" or "64 items = 1 divine"')
-    p.add_argument("--stock", type=float, help="how many items are on offer at that ratio, if the window shows it")
-    p.add_argument("--league")
-    p.set_defaults(run=_check)
 
     p = commands.add_parser(
         "ratio", help="the whole-number ratio to type for a price per item, e.g. 9.5 -> 19 Chaos for 2",

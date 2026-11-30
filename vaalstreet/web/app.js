@@ -87,9 +87,8 @@ const order = (o, buying) => buying
   : `${o.item_units} <span class="dim">for</span> ${o.currency_units} ${curWord(o.currency)}`;
 // The same, as plain text for toasts and sentences: "8 Chaos for 1" buying, "1 for 8 Chaos" selling.
 const ratioWords = (side, itemUnits, currencyUnits, currency) => side === 'buy' ? `${currencyUnits} ${currency} for ${itemUnits}` : `${itemUnits} for ${currencyUnits} ${currency}`;
-// Small icons for the buttons used most: weigh an offer, and the hideout window.
+// A small icon for the button used most: the hideout window.
 const BI = {
-  check: '<svg class="bi" viewBox="0 0 24 24"><path d="M12 4v16M7 20h10M4 8h16M6.5 8l-3 6.5a3.2 3.2 0 006 0L6.5 8zM17.5 8l-3 6.5a3.2 3.2 0 006 0L17.5 8z"/></svg>',
   hideout: '<svg class="bi" viewBox="0 0 24 24"><path d="M4 5h16v14H4zM4 9h16M13 13h4v3h-4z"/></svg>',
 };
 // What to do with an order you posted, as the Ledger and the hideout window word it.
@@ -182,7 +181,7 @@ function renderNav(page) {
     <span class="spacer"></span>
     <button class="railbtn" id="railBtn" title="${rail ? 'Show the menu labels' : 'Fold the menu into icons'}" aria-label="${rail ? 'Show the menu labels' : 'Fold the menu into icons'}">${FOLD}<span class="lb">Fold the menu</span></button>
     <div class="footwrap"><button class="info" aria-label="Shortcuts and credits" title="Shortcuts and credits">${INFO}</button>
-    <div class="foot"><kbd>/</kbd> search &nbsp; <kbd>H</kbd> hideout<br><kbd>C</kbd> check an offer<br><kbd>?</kbd> <a href="#" id="tourLink">tour of the desk</a><br>${ninjaLine()}${feesLine()}Not affiliated with Grinding Gear Games.</div></div>`;
+    <div class="foot"><kbd>/</kbd> search &nbsp; <kbd>H</kbd> hideout<br><kbd>?</kbd> <a href="#" id="tourLink">tour of the desk</a><br>${ninjaLine()}${feesLine()}Not affiliated with Grinding Gear Games.</div></div>`;
   $('#tourLink').onclick = e => { e.preventDefault(); openTour(); };
   $('#railBtn').onclick = () => { try { localStorage.navRail = rail ? '0' : '1'; } catch { /* stays as it is */ } renderNav(page); };
 }
@@ -334,7 +333,7 @@ async function viewDesk(main) {
 async function viewMarkets(main) {
   const d = await loadDesk(); renderTop();
   const f = state.filters, cats = [...new Set(d.market.map(r => r.category))].sort();
-  main.innerHTML = `<div class="head"><div><h1>Markets</h1><p>Every item that trades on the exchange. Price is the model's fair value; “vs Chaos” and “vs Divine” are what the two markets for the item are actually paying.</p></div><span class="grow"></span><button class="btn" id="tcBtn" title="Is an offer in the order window a good deal? (C)">${BI.check}Check an offer</button></div>
+  main.innerHTML = `<div class="head"><div><h1>Markets</h1><p>Every item that trades on the exchange. Price is the model's fair value; “vs Chaos” and “vs Divine” are what the two markets for the item are actually paying.</p></div></div>
     <div class="bar">
       <label class="f">Search<input type="search" id="q" placeholder="Item name" value="${esc(f.q)}"></label>
       <label class="f">Category<select id="cat"><option value="">All</option>${cats.map(c => `<option ${c === f.category ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></label>
@@ -370,7 +369,6 @@ async function viewMarkets(main) {
     });
     $('#tbl', main).replaceChildren(t);
   };
-  $('#tcBtn', main).onclick = () => openCheck();
   $('#q', main).oninput = e => { f.q = e.target.value; draw(); };
   $('#cat', main).onchange = e => { f.category = e.target.value; draw(); };
   $('#minv', main).onchange = e => { f.minValue = +e.target.value || 0; draw(); };
@@ -1346,7 +1344,7 @@ async function viewLedger(main) {
       <span class="muted small" id="mfrom" style="align-self:center"></span>
       <label class="f">Note<input type="text" id="mn" placeholder="optional" style="width:160px"></label>
       <button class="btn primary">Add</button></div></form></section>
-    <section class="panel" style="margin-bottom:14px"><header><h2>Record an order you posted</h2></header><div class="body bar" style="margin:0">
+    <section class="panel" id="oform" style="margin-bottom:14px"><header><h2>Record an order you posted</h2></header><div class="body bar" style="margin:0">
       <label class="f">Item<input type="text" id="oi" list="items" placeholder="Start typing…" style="width:240px"></label>
       <div class="seg" id="oside"><button data-s="buy" class="on">Buying</button><button data-s="sell">Selling</button></div>
       <label class="f">Items<input type="number" id="oiu" min="1" step="1" title="The ratio as posted: this many items…"></label>
@@ -1354,7 +1352,7 @@ async function viewLedger(main) {
       <div class="seg" id="omkt"><button data-m="chaos" class="on">Chaos</button><button data-m="divine">Divine</button></div>
       <label class="f">Total items<input type="number" id="ou" min="0" step="any"></label>
       <label class="f">Gold paid<input type="number" id="og" min="0" step="any" placeholder="optional"></label>
-      <button class="btn primary" id="oadd">Add</button></div></section>
+      <button class="btn primary" id="oadd">Add</button></div><div class="body" style="padding-top:0">${ratioHelperHtml()}</div></section>
     <div class="grid" id="g"></div>`;
   let side = 'buy', editing = null;  // editing: the trade loaded into the form by its ✎ button
   const setSide = s => {
@@ -1435,7 +1433,13 @@ async function viewLedger(main) {
   };
   let oside = 'buy', omkt = 'chaos';
   $('#oside', main).onclick = e => { const s = e.target.dataset.s; if (s) { oside = s; main.querySelectorAll('#oside button').forEach(b => b.classList.toggle('on', b.dataset.s === s)); } };
-  $('#omkt', main).onclick = e => { const m = e.target.dataset.m; if (m) { omkt = m; main.querySelectorAll('#omkt button').forEach(b => b.classList.toggle('on', b.dataset.m === m)); } };
+  const setMarket = m => { omkt = m; main.querySelectorAll('#omkt button').forEach(b => b.classList.toggle('on', b.dataset.m === m)); };
+  $('#omkt', main).onclick = e => { const m = e.target.dataset.m; if (m) setMarket(m); };
+  // A ratio chosen in the helper fills this form's ratio and market; the item, side and count stay yours.
+  ratioHelper($('#oform .rh', main), r => {
+    $('#oiu', main).value = r.item_units; $('#ocu', main).value = r.currency_units; setMarket(r.market);
+    ($('#oi', main).value.trim() ? $('#ou', main) : $('#oi', main)).focus();
+  });
   $('#oadd', main).onclick = async () => {
     const row = state.market.find(r => r.name === $('#oi', main).value);
     if (!row) return toast('Pick an item from the list.', true);
@@ -1626,7 +1630,7 @@ async function openItem(id, hours = 168) {
     </div>
     ${row.move != null ? `<p class="note">The model reads this item as moving about ±${(row.move * 100).toFixed(1)}% an hour for real, with prints bouncing ±${(row.noise * 100).toFixed(1)}% around that. ${row.z != null && Math.abs(row.z) >= 2 ? `The latest print was ${Math.abs(row.z).toFixed(1)} deviations ${row.z > 0 ? 'above' : 'below'} what the model expected.` : ''}</p>` : ''}
     <div class="bar"><div class="seg" id="rg">${[[48, '2 days'], [168, '7 days'], [720, '30 days']].map(([h, l]) => `<button data-h="${h}" class="${h === hours ? 'on' : ''}">${l}</button>`).join('')}</div>
-      <span class="grow"></span><button class="btn" id="tcItem" title="Is an offer for this item a good deal? (C)">${BI.check}Check an offer</button><button class="btn" id="watchBtn">${row.watched ? '★ Watching' : '☆ Watch'}</button></div>
+      <span class="grow"></span><button class="btn" id="watchBtn">${row.watched ? '★ Watching' : '☆ Watch'}</button></div>
     <div class="legend"><span><i style="background:var(--fair)"></i>Fair value</span><span title="How sure the model is about the value now. Not a forecast: single trades often land outside."><i style="background:color-mix(in srgb,var(--fair) 25%,transparent);height:8px"></i>How sure the model is</span><span><i style="background:var(--chaos)"></i>Chaos market, hourly average</span><span><i style="background:var(--divine)"></i>Divine market, hourly average</span><span><i style="background:color-mix(in srgb,var(--vol) 19%,transparent)"></i>Value traded</span></div>
     <div id="pc"></div>
     <h2 style="margin:18px 0 8px">Flip plans</h2><div class="orders" id="plans"></div>
@@ -1653,7 +1657,6 @@ async function openItem(id, hours = 168) {
   if (cur.length) $('#lgl', drawer).innerHTML = leagueChart($('#lc', drawer), curve.curve, state.league, div ? 'price_div' : 'price', yf);
   else $('#lc', drawer).innerHTML = '<div class="muted">No league history for this item.</div>';
   $('.close', drawer).onclick = closeDrawer;
-  $('#tcItem', drawer).onclick = () => openCheck(s.name);
   $('#rg', drawer).onclick = e => { const h = +e.target.dataset.h; if (h) openItem(id, h); };
   $('#watchBtn', drawer).onclick = async () => { row.watched = !row.watched; await api('/api/watch', { league: state.league, item: s.id, on: row.watched }); $('#watchBtn', drawer).textContent = row.watched ? '★ Watching' : '☆ Watch'; };
   $('#aa', drawer).onclick = async () => {
@@ -1668,56 +1671,12 @@ async function openItem(id, hours = 168) {
 }
 function closeDrawer() { $('#drawer').hidden = true; $('#drawer').innerHTML = ''; }
 
-// --------------------------------------------------------------- trade check
-// A small panel outside #main, so a refresh of the page under it never wipes what you typed.
-const VERDICT = { go: ['up', 'Go'], caution: ['gold', 'Caution'], 'no-go': ['down', 'No-go'] };
-function openCheck(item) {
-  let host = $('#tc');
-  if (!host) { host = document.createElement('aside'); host.id = 'tc'; document.body.append(host); }
-  const mkt = localStorage.tcMarket || 'chaos', side = localStorage.tcSide || 'buy';
-  const names = (state.market || []).map(r => r.name);
-  host.hidden = false;
-  host.innerHTML = `<form autocomplete="off">
-    <header><h2>Check an offer</h2><span class="grow"></span><span class="muted small"><kbd>Enter</kbd> check · <kbd>Esc</kbd> close</span><button type="button" class="btn ghost" data-x title="Close (Esc)">✕</button></header>
-    <label class="f">Item<input type="text" name="what" list="tcItems" placeholder="Start typing…" value="${esc(item || '')}"><datalist id="tcItems">${names.map(n => `<option value="${esc(n)}">`).join('')}</datalist></label>
-    <div class="row">
-      <div class="seg" data-g="side" title="Would you buy the item or sell it?">${[['buy', 'I buy'], ['sell', 'I sell']].map(([k, l]) => `<button type="button" data-v="${k}" class="${side === k ? 'on' : ''}">${l}</button>`).join('')}</div>
-      <div class="seg" data-g="market" title="Which market the offer is in">${[['chaos', 'Chaos market'], ['divine', 'Divine market']].map(([k, l]) => `<button type="button" data-v="${k}" class="${mkt === k ? 'on' : ''}">${l}</button>`).join('')}</div>
-    </div>
-    <div class="row"><label class="f">Items<input type="number" name="iu" min="1" step="1" placeholder="64"></label><span class="muted" style="padding-bottom:6px">for</span>
-      <label class="f"><span data-cur>${mkt === 'divine' ? 'Divine' : 'Chaos'}</span><input type="number" name="cu" min="1" step="1" placeholder="1"></label>
-      <label class="f">Stock (optional)<input type="number" name="stock" min="0" step="1" placeholder="on offer"></label></div>
-    <button class="btn primary">Check</button>
-    <div data-out></div></form>
-    ${ratioHelperHtml()}`;
-  const form = $('form', host), out = $('[data-out]', host);
-  const pick = g => $(`[data-g="${g}"] .on`, form).dataset.v;
-  form.onclick = e => {
-    if (e.target.closest('[data-x]')) return closeCheck();
-    const b = e.target.closest('[data-g] button'); if (!b) return;
-    b.parentNode.querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b));
-    localStorage[b.parentNode.dataset.g === 'side' ? 'tcSide' : 'tcMarket'] = b.dataset.v;
-    $('[data-cur]', form).textContent = pick('market') === 'divine' ? 'Divine' : 'Chaos';
-  };
-  form.onkeydown = e => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeCheck(); } };
-  form.onsubmit = async e => {
-    e.preventDefault();
-    const v = name => form.elements[name].value.trim();
-    if (!v('what') || !(+v('iu') > 0) || !(+v('cu') > 0)) { out.innerHTML = '<p class="muted">Give the item and both sides of the ratio, items first.</p>'; return; }
-    out.innerHTML = '<p class="muted">Checking…</p>';
-    try {
-      const r = await api('/api/check', { league: state.league, item: v('what'), market: pick('market'), side: pick('side'), item_units: Math.round(+v('iu')), currency_units: Math.round(+v('cu')), stock: v('stock') || null });
-      const [cls, word] = VERDICT[r.verdict] || ['muted', r.verdict];
-      out.innerHTML = `<div class="verdict ${cls}">${word} <span class="muted small">${esc(r.name)} at ${fmt(r.price)}${CUR.c} each${r.trusted ? '' : ' · this market barely trades'}</span></div>
-        ${offerLadder(r)}<ul>${r.reasons.map(x => `<li>${esc(x)}</li>`).join('')}</ul>`;
-    } catch (err) { out.innerHTML = `<p class="down">${esc(err.message)}</p>`; }
-  };
-  ratioHelper(host, form);
-  (item ? form.elements.iu : form.elements.what).focus();
-}
-// The ratio helper: a price per item in, the whole-number ratio to type out. It sits outside the
-// check form, so Enter in its fields and its buttons never send a check. The rounding is the server's
-// (/api/ratio), the same flip plans post with, so the page never searches ratios on its own.
+// ------------------------------------------------------------- ratio helper
+// The ratio helper: a price per item in, the whole-number ratio to type out. The rounding is the
+// server's (/api/ratio), the same flip plans post with, so the page never searches ratios on its own.
+// It is self-contained: ratioHelperHtml() is its markup, a folded <details>, and ratioHelper(box, onPick)
+// wires it, calling onPick({ item_units, currency_units, market }) when the player chooses a ratio. Its
+// fields are not form fields of the page around it, so Enter in them never submits anything.
 function ratioHelperHtml() {
   const cur = localStorage.rhCur === 'divine' ? 'divine' : 'chaos';
   return `<details class="rh"${localStorage.rhOpen === '1' ? ' open' : ''}><summary>Ratio helper <span class="muted small">a price each → the ratio to type</span></summary>
@@ -1727,8 +1686,8 @@ function ratioHelperHtml() {
       <label class="f">I can pay (optional)<input type="number" name="rpay" min="1" step="1" placeholder="${cur === 'divine' ? 'Divines' : 'Chaos'}"></label></div>
     <div data-rout></div></details>`;
 }
-function ratioHelper(host, form) {
-  const box = $('.rh', host), out = $('[data-rout]', box);
+function ratioHelper(box, onPick) {
+  const out = $('[data-rout]', box);
   const field = name => $(`input[name="${name}"]`, box);
   let answer = null, choices = [], pick = null, lots = 1, asked = 0, timer = null;
   const cur = () => $('[data-rc] .on', box).dataset.v;
@@ -1748,7 +1707,7 @@ function ratioHelper(host, form) {
         <button type="button" class="btn" data-lot="1" ${most != null && lots >= most ? 'disabled' : ''}>+</button>
         ${most != null ? `<span class="muted small">up to ${most} with what you hold and can pay</span>` : ''}</div>
       ${choices.length > 1 ? `<div class="rhalt"><span class="muted small">Choices</span>${choices.map((a, k) => `<button type="button" class="btn ghost${a === pick ? ' on' : ''}" data-alt="${k}" title="${a.kind === 'posted' ? 'The ratio flip plans would post' : a.kind === 'rounder' ? 'Smaller lots, further off' : 'Closer, in bigger lots'}">${a.currency_units} for ${a.item_units} <span class="dim">${a.error > 0 ? '+' : ''}${(a.error * 100).toFixed(1)}%</span></button>`).join('')}</div>` : ''}
-      <button type="button" class="btn" data-use>Check this offer</button>`;
+      <button type="button" class="btn" data-use title="Put this ratio and its market in the order form above">Use this ratio</button>`;
   };
   const ask = async () => {
     const price = field('rp').value.trim(), id = ++asked;
@@ -1767,7 +1726,7 @@ function ratioHelper(host, form) {
   };
   box.addEventListener('toggle', () => { localStorage.rhOpen = box.open ? '1' : ''; if (box.open) field('rp').focus(); });
   box.oninput = () => { clearTimeout(timer); timer = setTimeout(ask, 250); };
-  box.onkeydown = e => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeCheck(); } };
+  box.onkeydown = e => { if (e.key === 'Enter') e.preventDefault(); };
   box.onclick = e => {
     const b = e.target.closest('button'); if (!b) return;
     if (b.closest('[data-rc]')) {
@@ -1783,21 +1742,10 @@ function ratioHelper(host, form) {
       pick = choices[+b.dataset.alt];
       lots = 1; render();
     } else if (b.hasAttribute('data-use')) {
-      form.elements.iu.value = pick.item_units * lots; form.elements.cu.value = pick.currency_units * lots;
-      $(`[data-g="market"] [data-v="${cur()}"]`, form).click();  // the market's own handler relabels and remembers it
-      (form.elements.what.value.trim() ? $('.btn.primary', form) : form.elements.what).focus();
+      onPick({ item_units: pick.item_units * lots, currency_units: pick.currency_units * lots, market: cur() });
     }
   };
 }
-// Where a checked offer sits, dearest on top: both markets, fair value and its range, the plan's two
-// orders in the offer's market, and the offer. Neutral on purpose: the verdict above carries the colour.
-function offerLadder(r) {
-  if (!r.ladder?.length) return '';
-  return `<div class="ladder" aria-label="Where this offer sits">${r.ladder.map(row => `<div class="lr${row.offer ? ' me' : ''}">
-    <span>${esc(row.label)}${row.note || row.order ? `<span class="muted small"> · ${row.note ? esc(row.note) : ''}${row.order ? `${row.note ? ': ' : ''}${order(row.order, row.key === 'plan_buy')}` : ''}</span>` : ''}</span>
-    <b>${money(row.price)}</b></div>`).join('')}</div>`;
-}
-function closeCheck() { const host = $('#tc'); if (host) host.hidden = true; }
 
 // ----------------------------------------------------------- search string
 // A string for the game's search box that finds the given items and no other (searchstring.py). The
@@ -1858,7 +1806,8 @@ const TOUR = [
     <li>It tells you when an order should be re-priced, cancelled or collected.</li></ul><p>Sold essences you merged? Just record the sale: the ledger works out the merges from what it holds. Fix a mistake with ✎, set alerts, and start a session to see what you made per hour.</p>` },
   { page: 'league', title: 'Planning and practice', body: `<ul><li><b>League start</b> (this page): what past leagues did from today’s league day, and when Divines were cheapest. You can also <b>rehearse a past league</b> here, hour by hour, without touching your real ledger.</li></ul>` },
   { title: 'While you play', body: `<ul><li><kbd>H</kbd> opens the hideout window: top flips, watchlist and alerts in a small window that stays on top in Chrome, Edge and the Windows app. Run the game in windowed or borderless mode to see it over the game.</li>
-    <li><kbd>C</kbd> checks an offer from the in-game window: type the item and the ratio, and get go, caution or no-go.</li>
+    <li>With the screen check running, <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>F10</kbd> in game reads the order you are posting and records it in the Ledger. The desk passes no judgement on an order: check it against the live order book in game.</li>
+    <li>A price in mind but the exchange wants whole numbers? The ratio helper under “Record an order you posted” on the Ledger gives the ratio to type.</li>
     <li><kbd>?</kbd> brings this tour back.</li></ul>` },
 ];
 let tourStep = 0;
@@ -1898,7 +1847,7 @@ const SPEEDS = [[0, 'by hand'], [1, '1 game hour a minute'], [2, '2 game hours a
 function typing() {
   const a = document.activeElement;
   if (a && a.matches('input,select,textarea') && !a.closest('#practice')) return true;
-  return [...document.querySelectorAll('#main input, #main textarea, #drawer input, #tc input')]
+  return [...document.querySelectorAll('#main input, #main textarea, #drawer input')]
     .some(i => !['checkbox', 'radio', 'range'].includes(i.type) && i.value !== i.defaultValue);
 }
 let practiceStale = false;
@@ -2154,9 +2103,7 @@ const HO_LIQUID = [[0, 'any'], [20, '20+'], [100, '100+'], [500, '500+']];
 async function viewHideout(main) {
   const [d, f, led] = await Promise.all([loadDesk(), api(withLeague('/api/flips', { share: state.share, ...bankQuery() })), api(withLeague('/api/ledger'))]);
   const s = d.summary, watched = d.market.filter(r => r.watched);
-  main.innerHTML = `<div class="hotop"><div class="kpi"><span>${esc(s.league)}${s.league_day == null ? '' : ' · day ' + s.league_day} · ${state.practice ? 'practice' : ago(s.as_of + 3600)}</span><b data-divfrac role="button" tabindex="0" title="Parts of a Divine in Chaos, and a converter">Divine ${fmt(s.bridge)}${CUR.c}</b><i>${pct(s.bridge_change_24h)}</i></div>
-    <button class="btn" id="tcBtn" title="Is an offer in the order window a good deal?">${BI.check}Check <kbd>C</kbd></button></div>`;
-  $('#tcBtn', main).onclick = () => openCheck();
+  main.innerHTML = `<div class="hotop"><div class="kpi"><span>${esc(s.league)}${s.league_day == null ? '' : ' · day ' + s.league_day} · ${state.practice ? 'practice' : ago(s.as_of + 3600)}</span><b data-divfrac role="button" tabindex="0" title="Parts of a Divine in Chaos, and a converter">Divine ${fmt(s.bridge)}${CUR.c}</b><i>${pct(s.bridge_change_24h)}</i></div></div>`;
 
   // Orders: the ones that need something from you first; the rest are counted, not listed.
   const orders = led.orders || [], act = orders.filter(r => r.advice !== 'keep'), fine = orders.length - act.length;
@@ -2278,11 +2225,10 @@ function enterPage() {
 window.addEventListener('hashchange', () => { closeDrawer(); $('#main').scrollTop = 0; if (!state.hideout) enterPage(); route(); });
 window.addEventListener('keydown', e => {
   if (e.target.matches('input,select,textarea')) { if (e.key === 'Escape') e.target.blur(); return; }
-  if (e.key === 'Escape') { if (fractionsOpen()) closeFractions(); else if (searchStringOpen()) closeSearchString(); else if ($('#tc') && !$('#tc').hidden) closeCheck(); else if (tourOpen()) closeTour(); else closeDrawer(); }
+  if (e.key === 'Escape') { if (fractionsOpen()) closeFractions(); else if (searchStringOpen()) closeSearchString(); else if (tourOpen()) closeTour(); else closeDrawer(); }
   else if (e.ctrlKey || e.metaKey || e.altKey) return;
   else if (e.key === '?') { e.preventDefault(); if (!state.hideout) openTour(); }
   else if (e.key === 'h' || e.key === 'H') openHideout();
-  else if (e.key === 'c' || e.key === 'C') { e.preventDefault(); openCheck(); }
   else if (e.key === '/') { e.preventDefault(); if (!$('#q')) location.hash = '#/markets'; setTimeout(() => $('#q')?.focus(), 150); }
 });
 showIcons();
