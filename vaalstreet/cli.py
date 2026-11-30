@@ -881,10 +881,10 @@ def main(argv: list[str] | None = None) -> None:
     p.set_defaults(run=_stash)
 
     p = commands.add_parser(
-        "export", help="save your trades, positions, orders, items you made or stash as a CSV file for a spreadsheet",
+        "export", help="save your trades, orders or stash as a CSV file for a spreadsheet",
         description="Writes one of the Ledger page's tables as CSV, the same rows the page shows (all of them, not "
                     "only the latest 200). It is a file on this machine; nothing is uploaded.")
-    p.add_argument("what", choices=["trades", "positions", "orders", "made", "stash"])
+    p.add_argument("what", choices=["trades", "orders", "stash"])
     p.add_argument("-o", "--output", metavar="FILE", help="write to this file; without it the CSV is printed")
     p.add_argument("--league")
     p.set_defaults(run=_export)

@@ -25,7 +25,7 @@ from vaalstreet import archive, basket, calibrate, check, db, export, fees, item
 from vaalstreet.desk import PATIENCE, Costs, Desk, _num, session_plan
 from vaalstreet.ingest import ANCHORS, ingest
 from vaalstreet.leagues import LeagueBook
-from vaalstreet.ledger import SETTINGS, Ledger, describe_key, recipe_key
+from vaalstreet.ledger import SETTINGS, Ledger
 from vaalstreet.paths import data_dir, icons_dir
 from vaalstreet.rehearsal import PRACTICE_FILE, PracticeLedger, Rehearsal, league_hours
 
@@ -747,115 +747,31 @@ class App:
     def api_curve(self, q: dict) -> dict:
         return {"curve": self.book().curve(q["id"], max_day=int(q.get("max_day", 90)))}
 
-    def _positions(self, desk) -> tuple[list[dict], dict]:
-        """Your positions valued at fair value now, and their totals, as the Ledger page and its export show them."""
-        positions = []
-        total_value = total_cost = total_realized = total_loot = 0.0
-        for item_id, p in self.ledger.positions(desk.league).items():
-            mark = desk.fair(item_id)
-            value = p["units"] * mark if mark is not None else None
-            total_cost += p["cost"]
-            total_realized += p["realized"]
-            total_loot += p["loot"]
-            total_value += value or 0.0
-            positions.append({
-                "id": item_id, "name": desk._name(item_id), "units": _num(p["units"]),
-                "average": _num(p["cost"] / p["units"]) if p["units"] else None, "mark": _num(mark),
-                "value": _num(value), "unrealized": _num(value - p["cost"]) if value is not None else None,
-                # `loot`: the part of the realised profit that came from units sold with no recorded cost.
-                "realized": _num(p["realized"]), "loot": _num(p["loot"]), "last": p["last"],
-            })
-        positions.sort(key=lambda r: -(r["value"] or 0))
-        totals = {"value": _num(total_value), "cost": _num(total_cost), "unrealized": _num(total_value - total_cost),
-                  "realized": _num(total_realized), "loot": _num(total_loot)}
-        return positions, totals
-
-    def _trades(self, desk) -> tuple[list[dict], list[dict]]:
-        """Every trade and every item made, oldest first, with names, the merges recorded for each sale, and
-        the units each took beyond what the ledger held (sold or used at no recorded cost)."""
+    def _trades(self, desk) -> list[dict]:
+        """Every trade in the league, oldest first, with its item's name."""
         trades = self.ledger.trades(desk.league)
-        uncovered = self.ledger.uncovered(desk.league)
-        made = [self._made_row(desk, m) for m in self.ledger.made(desk.league)]
-        merges: dict[int, list] = {}
-        for m in made:
-            if m.get("sale") is not None:
-                merges.setdefault(m["sale"], []).append(m)
         for tr in trades:
             tr["name"] = desk._name(tr["item"])
-            tr["merges"], tr["uncovered"] = merges.get(tr["id"], []), _num(uncovered.get(("trade", tr["id"])))
-        for m in made:
-            m["uncovered"] = _num(uncovered.get(("made", m["id"])))
-        return trades, made
+        return trades
 
     def api_ledger(self, q: dict) -> dict:
+        """What the Ledger page and the hideout window show.
+
+        `orders` are the orders still to deal with (open, part-filled, and filled ones not yet collected),
+        with advice, newest first: the order you just posted is the one you look for. `history` is the
+        orders you cancelled or collected, newest first, and `trades` the newest 200 trades. `held` is what
+        the ledger holds of each item, for the sell order the page offers when a buy fills.
+        """
         desk = self.desk(q.get("league"))
         share = float(q.get("share", 0.1))  # the share of the flow the page assumes, as Flips takes it
-        positions, totals = self._positions(desk)
-        trades, made = self._trades(desk)
-        fees = self.ledger.gold_fees(desk.league)
-        costs = self.costs(desk.league)
+        held = {item: _num(p["units"]) for item, p in self.ledger.positions(desk.league).items() if p["units"] > 1e-9}
+        history = [dict(o, name=desk._name(o["item"])) for o in self.ledger.orders(desk.league, include_done=True)
+                   if o["status"] in ("cancelled", "closed")]
         return {
-            "league": desk.league, "bridge": _num(desk.bridge), "positions": positions, "trades": trades[::-1][:200],
-            "made": made[::-1][:200],
-            "totals": totals,
-            "watchlist": self.ledger.watchlist(desk.league),
-            # `table` is what the fee table says, and `disputed` whether the desk keeps to the table
-            # because too few of your records disagree with it by too much (`Costs.fee`).
-            "gold_fees": [{"id": k, "name": desk._name(k), **v, "table": costs.table.get(k),
-                           "disputed": "disputed" in costs.fee(k)[1]} for k, v in sorted(fees.items())],
-            # Newest first on the page: the order you just posted is the one you look for, and it must not
-            # sit under a long list.
-            "orders": self._advise(desk, share)[::-1],
-            # For the "Record items you made" form: what each item is made from, by name.
-            "made_from": {desk._name(out): [{"inputs": [[desk._name(i), n] for i, n in r["inputs"]], "gives": r["gives"]}
-                                            for r in rs] for out, rs in self._merge_recipes(desk, for_sale=False).items()},
-            **self._recipes(desk),
+            "league": desk.league, "bridge": _num(desk.bridge), "held": held,
+            "orders": self._advise(desk, share)[::-1], "history": history[::-1],
+            "trades": self._trades(desk)[::-1][:200],
         }
-
-    @staticmethod
-    def _made_row(desk, m: dict) -> dict:
-        return dict(m, inputs=[{"id": item, "name": desk._name(item), "units": units} for item, units in m["inputs"]],
-                    name=desk._name(m["output"]))
-
-    def _merge_recipes(self, desk, for_sale: bool = True) -> dict[str, list[dict]]:
-        """What each item can be made from, for a sale the ledger's holdings do not cover (`Ledger.add_trade`).
-
-        The game data's recipes (essences and oils three for one, card sets, shards and splinters) and the
-        recipes you entered. A recipe you marked as not working in game is left out, and so is any that
-        makes or takes Chaos Orbs, which the ledger does not hold. For a sale, nothing makes Divine Orbs
-        either: they are money, and selling ones you looted must not turn in a card set you bought to trade.
-        """
-        chaos = ANCHORS[desk.realm][0]
-        money = set(ANCHORS[desk.realm]) if for_sale else {chaos}
-        failed = {k for k, c in self.ledger.recipe_checks().items() if c["status"] == "failed"}
-        by_name: dict[str, str] = {}
-        for item_id, m in desk.meta.items():
-            by_name.setdefault(m.get("name"), item_id)
-        by_name.update(zip(desk.panel.names, desk.panel.items))  # the league's own market first, as for trades
-        out: dict[str, list[dict]] = {}
-
-        def add(output: str, inputs: list, gives: float) -> None:
-            recipe = {"inputs": [(i, float(n)) for i, n in inputs], "gives": float(gives)}
-            if output not in money and all(i != chaos for i, _ in recipe["inputs"]) and recipe not in out.get(output, []):
-                out.setdefault(output, []).append(recipe)
-
-        for item_id, m in desk.meta.items():
-            recipe = m.get("set") or {}
-            reward = by_name.get(recipe.get("reward"))
-            if reward and recipe.get("gives") and recipe_key("set", [item_id, reward]) not in failed:
-                add(reward, [(item_id, recipe["need"])], recipe["gives"])
-        for f in self.ledger.fixed_conversions():
-            if f["kind"] == "recipe" and f["key"] not in failed:
-                add(f["output"], f["inputs"], f["gives"])
-        return out
-
-    def _sale_answer(self, desk, trade_id: int | None) -> dict:
-        """What a new sale took beyond the holdings: the merges recorded for it and the units with no cost."""
-        if trade_id is None:
-            return {}
-        return {"trade": {"id": trade_id,
-                          "merges": [self._made_row(desk, m) for m in self.ledger.merges_for(trade_id)],
-                          "uncovered": _num(self.ledger.uncovered(desk.league).get(("trade", trade_id)))}}
 
     def api_ratio(self, q: dict) -> dict:
         """The whole-number ratio to type for a price per item. Needs no league: it is arithmetic."""
@@ -964,7 +880,7 @@ class App:
         """One of the Ledger page's tables as CSV text, with the file name to save it under.
 
         The rows are the ones the page's API answers, so the file agrees with the page; where the page
-        shows only the latest 200 trades or items made, the file has them all, and orders that are done
+        shows only the latest 200 trades, the file has them all, and orders that are done
         (cancelled or collected) are in it too. During a rehearsal `self.ledger` is the practice ledger,
         so the file holds practice records, and its name says so.
         """
@@ -973,17 +889,11 @@ class App:
         desk = self.desk(league)
         if what == "trades":
             rows = [[export.iso(t["t"]), t["t"], t["name"], t["item"], t["side"], t["units"], t["price"], t.get("gold"),
-                     t["note"], t.get("order_id"), t["uncovered"]] for t in self._trades(desk)[0]]
-        elif what == "positions":
-            rows = [[p["name"], p["id"], p["units"], p["average"], p["mark"], p["value"], p["unrealized"], p["realized"],
-                     p["loot"]] for p in self._positions(desk)[0] if p["units"] > 0 or p["realized"]]  # as the page lists
+                     t["note"], t.get("order_id")] for t in self._trades(desk)]
         elif what == "orders":
             rows = [[export.iso(o["created"]), desk._name(o["item"]), o["item"], o["side"], o["market"].title(),
                      o["item_units"], o["currency_units"], o["units"], o["filled"], o["gold"], o["status"]]
                     for o in self.ledger.orders(desk.league, include_done=True)]
-        elif what == "made":
-            rows = [[export.iso(m["t"]), " + ".join(f"{x['units']:g} {x['name']}" for x in m["inputs"]),
-                     f"{m['gives']:g} {m['name']}", m["note"]] for m in self._trades(desk)[1]]
         else:
             counted = self.ledger.stash_counted(desk.league)
             rows = [[r["name"], r["id"], r["units"], export.iso(counted.get(r["id"])), r.get("value"), r.get("low"),
@@ -1130,25 +1040,6 @@ class App:
             "chain_gold_known": len(recorded) == len(everything),
         }
 
-    def _recipes(self, desk) -> dict:
-        """The recipes and round trips the desk knows today, and your checks of them (all leagues)."""
-        recipes = {}
-        fixed = self.ledger.fixed_conversions()
-        for f in fixed:  # yours first, so they can be checked even where they do not trade
-            left = " + ".join(f"{n:g} {desk._name(i)}" for i, n in f["inputs"])
-            verb = "buys" if f["kind"] == "vendor" else "→"
-            recipes[f["key"]] = f"{left} {verb} {f['gives']:g} {desk._name(f['output'])}"
-        for c in desk.conversions(fixed=fixed):
-            if c["how"] != "yours":
-                recipes[c["recipe_key"]] = f"{c['need']} {c['name']} → {c['gives']} {c['reward']}"
-        for loop in desk.loops(fixed=fixed)[:80]:
-            recipes.setdefault(loop["recipe_key"], " → ".join(step["name"] for step in loop["path"]))
-        checks = self.ledger.recipe_checks()
-        return {"recipes": [{"key": k, "label": v, "check": checks.get(k)} for k, v in recipes.items()],
-                # A check outlives its recipe: name it from its key rather than show the key itself.
-                "recipe_checks": [dict(c, label=recipes.get(c["key"]) or describe_key(c["key"], desk._name))
-                                  for c in checks.values()]}
-
     def _item_ref(self, text) -> str:
         """An item id from an id or a name (any case) in the item export, which knows items that never traded."""
         text = str(text or "").strip()
@@ -1163,8 +1054,8 @@ class App:
     def _ledger_item(self, desk, text) -> str:
         """The item a ledger entry names, from an id or a name.
 
-        The league's own market comes first, so a made item is the very item the trade form buys and
-        sells; then an id the ledger already holds, which may have stopped trading; then the item
+        The league's own market comes first, so the screen check's order names the very item the page
+        records; then an id the ledger already holds, which may have stopped trading; then the item
         export, which knows items that never traded here.
         """
         text = str(text or "").strip()
@@ -1187,44 +1078,23 @@ class App:
                     fields = ("item", "side", "units", "price", "gold", "note")
                     self.ledger.edit_trade(body["edit"], **{k: body[k] for k in fields if k in body})
                 else:
-                    desk = self.desk(league)
-                    # "merge": false records the sale as it is, with nothing worked out from what the ledger holds.
-                    recipes = self._merge_recipes(desk) if body["side"] == "sell" and body.get("merge", True) else None
-                    answer = self._sale_answer(desk, self.ledger.add_trade(
-                        league, body["item"], body["side"], body["units"], body["price"], body.get("note", ""),
-                        gold=body.get("gold"), recipes=recipes))
-            elif path == "/api/made":
-                if body.get("delete"):
-                    self.ledger.delete_made(body["delete"])
-                else:
-                    desk = self.desk(league)
-                    inputs = [[self._ledger_item(desk, item), units] for item, units in body["inputs"]]
-                    output = self._ledger_item(desk, body["output"])
-                    # The ledger counts in Chaos and holds none: as an input it could never be "held", and as
-                    # an output it would sit there as an item whose profit is never realised.
-                    chaos, why = ANCHORS[desk.realm][0], "The ledger counts in Chaos Orbs and does not hold them, so "
-                    if output == chaos:
-                        raise ApiError(why + "they cannot be the item you got. Getting Chaos for items is a sale: "
-                                       "record it as a trade, Sold, with the Chaos you got for each item.")
-                    if any(item == chaos for item, _ in inputs):
-                        if len(inputs) == 1:
-                            raise ApiError(why + "they cannot be an item you used. Paying Chaos for an item is a buy: "
-                                           "record it as a trade, Bought, with the Chaos you paid for each item.")
-                        raise ApiError(why + "they cannot be an item you used. Record the entry without them; "
-                                       "the Chaos you paid on top is then missing from the cost of the item you made.")
-                    self.ledger.add_made(league, inputs, output, body.get("gives", 1),
-                                         body.get("note", ""), name=desk._name)
+                    # A price in the Divine market is counted in Chaos at the desk's Divine price now, as a fill is.
+                    market = body.get("market") or "chaos"
+                    bridge = self.desk(league).bridge if market == "divine" else None
+                    trade_id = self.ledger.add_trade(league, body["item"], body["side"], body["units"], body["price"],
+                                                     body.get("note", ""), gold=body.get("gold"), market=market,
+                                                     bridge=bridge)
+                    answer = {"trade": {"id": trade_id, "price": self.ledger.trade(trade_id)["price"]}}
             elif path == "/api/order":
                 if body.get("delete"):
                     self.ledger.delete_order(body["delete"])
                 elif body.get("fill"):
-                    desk, order = self.desk(league), self.ledger.order(body["fill"])
-                    bridge = desk.bridge if order["market"] == "divine" else None
-                    # As for a typed sale: "merge": false sells what the ledger lacks as looted, at no cost.
-                    recipes = self._merge_recipes(desk) if order["side"] == "sell" and body.get("merge", True) else None
-                    answer = self._sale_answer(desk, self.ledger.fill_order(
-                        body["fill"], body["units"], bridge=bridge, record_trade=bool(body.get("record_trade", True)),
-                        recipes=recipes))
+                    order = self.ledger.order(body["fill"])
+                    bridge = self.desk(league).bridge if order["market"] == "divine" else None
+                    trade_id = self.ledger.fill_order(body["fill"], body["units"], bridge=bridge,
+                                                      record_trade=bool(body.get("record_trade", True)))
+                    # The page offers the plan's sell order once a buy's fill is in the ledger.
+                    answer = {"trade": {"id": trade_id}} if trade_id is not None else {}
                 elif body.get("status"):
                     self.ledger.set_order_status(body["id"], body["status"])
                 elif body.get("repost"):
@@ -1239,6 +1109,8 @@ class App:
             elif path == "/api/recipe_check":
                 if body.get("delete"):
                     self.ledger.delete_recipe_check(body["delete"])
+                elif body.get("clear"):
+                    self.ledger.clear_recipe_check(body["clear"])
                 else:
                     self.ledger.check_recipe(body["key"], body["status"], body.get("note", ""))
             elif path == "/api/recipe":
