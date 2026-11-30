@@ -1637,7 +1637,11 @@ function ratioHelper(box, onPick) {
       render();
     } catch (err) { if (id === asked) { answer = null; out.innerHTML = `<p class="down">${esc(err.message)}</p>`; } }
   };
-  box.addEventListener('toggle', () => { localStorage.rhOpen = box.open ? '1' : ''; if (box.open) field('rp').focus(); });
+  // The price field takes the focus only when the player opens the helper: drawn already open (it remembers),
+  // it must not pull the page to it on every redraw, nor look to the poll like a field being typed in.
+  let opening = false;
+  $('summary', box).addEventListener('click', () => { opening = true; });
+  box.addEventListener('toggle', () => { localStorage.rhOpen = box.open ? '1' : ''; if (box.open && opening) field('rp').focus(); opening = false; });
   box.oninput = () => { clearTimeout(timer); timer = setTimeout(ask, 250); };
   box.onkeydown = e => { if (e.key === 'Enter') e.preventDefault(); };
   box.onclick = e => {
