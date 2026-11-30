@@ -369,7 +369,7 @@ def test_a_strategy_cannot_see_or_trade_an_item_before_it_joins():
 
 
 def test_a_stake_per_item_stays_causal_and_holds_each_item_to_its_stake(con):
-    """`Desk.replay_at` gives each item its own stake through an array of shares; cutting the league short
+    """The simulator can give each item its own stake through an array of shares; cutting the league short
     must not change the hours before the cut."""
     full = Panel.load(con, NEW, CORE + LEGS)
     shares = np.zeros(len(full.items))

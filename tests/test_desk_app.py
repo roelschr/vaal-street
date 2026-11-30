@@ -390,8 +390,8 @@ def test_market_change_is_blank_when_the_window_starts_before_the_item_traded(co
 
 
 def test_the_sync_thread_warms_the_slow_answers(flat_root, tmp_path):
-    """After a rebuild the flip replays and the ladder's replays at the stake are already computed:
-    the pages' first requests add nothing to the desk's replay cache."""
+    """After a rebuild the flip replays are already computed: the Flips page's first request adds
+    nothing to the desk's replay cache."""
     from vaalstreet.ledger import Ledger
     from vaalstreet.server import App
 
@@ -400,9 +400,8 @@ def test_the_sync_thread_warms_the_slow_answers(flat_root, tmp_path):
     app._warm()
     desk = app.desk()
     warmed = set(desk._replays)
-    assert (0.1, 7) in warmed and any(k[0] == "at" for k in warmed if isinstance(k, tuple) and k)
+    assert (0.1, 7) in warmed
     app.api_flips({})
-    app.api_ladder({})
     assert set(app.desk()._replays) == warmed and app.desk() is desk
 
 

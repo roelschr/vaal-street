@@ -18,7 +18,7 @@ Three kinds of measurement:
 * The detector (`regime`) is checked on the known case and on its false-alarm rate in quiet
   markets.
 * Discovery (`relationships`, `recipes`) and report-only measurements (`spread`,
-  `queue-vs-share`, `ladder-rates`) list candidates or describe the data. They never feed a plan.
+  `queue-vs-share`) list candidates or describe the data. They never feed a plan.
 
 Every measurement is causal: anything fitted at hour t uses hours up to t of the same league, or
 earlier leagues. The core functions take `Season`s (a league's panel and its first hour), so the
@@ -822,33 +822,6 @@ def queue_vs_share(con, leagues: list[str] | None = None, strategies: tuple[str,
     return r
 
 
-def ladder_rates(con, league: str, root=None) -> Result:
-    """The ladder's promised Chaos per hour against what the same picks made in last week's replay.
-
-    `root` is the data directory `con` was opened on; without it the item names come from the default one."""
-    from vaalstreet import ladder
-    from vaalstreet.desk import Desk
-
-    t0 = time.perf_counter()
-    desk = Desk.build(con, league, root=root)
-    rows = []
-    for rung in ladder.ladder(desk):
-        sess = rung["session"]
-        promised, replayed = sess["expected_per_hour"], sess["replayed_per_hour"]
-        against = sess["replayed_vs_divine_per_hour"]
-        rows.append({"purse": rung["label"], "picks": len(sess["picks"]), "promised per hour": float(promised),
-                     "replayed per hour": float(replayed), "replayed vs Divines per hour": float(against),
-                     "replayed / promised": float(replayed / promised) if promised else math.nan,
-                     "vs Divines / promised": float(against / promised) if promised else math.nan,
-                     "Divines over those hours": sess.get("divines")})
-    r = Result("ladder-rates", REPORT if rows else THIN, 1, None, {"league": league}, rows,
-               notes=["Promised is what today's order levels promise; replayed is what the same rule made over the "
-                      "last week at each pick's own stake, in whole lots; vs Divines is that less what holding "
-                      "Divines made over the same hours. One league, as of its latest hour."])
-    r.seconds = time.perf_counter() - t0
-    return r
-
-
 # ---- loading from the archive -------------------------------------------------------------------
 def seasons_from(con, leagues: list[str] | None = None) -> list[Season]:
     """Challenge leagues (or the ones named), each loaded from its first hour, with whether it counts:
@@ -875,7 +848,7 @@ def seasons_from(con, leagues: list[str] | None = None) -> list[Season]:
 
 
 MEASUREMENTS = ("two-market", "premium", "orderbook", "spread", "regime", "relationships", "recipes",
-                "queue-vs-share", "ladder-rates")
+                "queue-vs-share")
 
 
 def run(con, name: str, leagues: list[str] | None = None) -> Result:
@@ -889,9 +862,6 @@ def run(con, name: str, leagues: list[str] | None = None) -> Result:
 
 
 def _run(con, name: str, leagues: list[str] | None) -> Result:
-    if name == "ladder-rates":
-        league = (leagues or [_latest(con)])[0]
-        return ladder_rates(con, league)
     if name == "queue-vs-share":
         return queue_vs_share(con, leagues)
     seasons = seasons_from(con, leagues)
@@ -902,12 +872,3 @@ def _run(con, name: str, leagues: list[str] | None) -> Result:
     if skipped:
         result.notes.append("Shown but not counted toward the verdict: " + ", ".join(skipped) + ".")
     return result
-
-
-def _latest(con) -> str:
-    from vaalstreet.leagues import LeagueBook
-
-    rows = LeagueBook(con).leagues()
-    if not rows:
-        raise LookupError("No challenge league in the archive")
-    return rows[0]["league"]

@@ -384,17 +384,16 @@ class App:
     def _warm(self) -> None:
         """Compute the slow answers now, after each rebuild in the sync thread, so a page load never waits.
 
-        The flip replays (12 simulator runs) and the ladder's replays at each pick's stake take
-        several seconds on a live league; the desk remembers them for its hour. Warmed with the
-        pages' default settings, which is what they ask for first.
+        The flip replays (12 simulator runs) take several seconds on a live league; the desk
+        remembers them for its hour. Warmed with the Flips page's default settings, which is what
+        it asks for first.
         """
-        for warm in (lambda: self.api_flips({}), lambda: self.api_ladder({})):
-            try:
-                warm()
-            except ApiError:
-                return
-            except Exception:  # warming is a convenience; never let it take the refresh down
-                traceback.print_exc()
+        try:
+            self.api_flips({})
+        except ApiError:
+            pass  # no market data or league yet: nothing to warm
+        except Exception:  # warming is a convenience; never let it take the refresh down
+            traceback.print_exc()
 
     def _alert_context(self, desk) -> dict:
         """What the plan, round-trip, order and precedent alerts look at, computed only for kinds in use.
@@ -784,18 +783,6 @@ class App:
         except (ValueError, TypeError) as err:
             raise ApiError(f"Bad request: {err}") from err
         return answer
-
-    def api_ladder(self, q: dict) -> dict:
-        from vaalstreet import ladder
-
-        desk = self.desk(q.get("league"))
-        start = float(q["bankroll"]) if q.get("bankroll") else 25.0
-        hours = float(q["hours"]) if q.get("hours") else None
-        target = float(q["target"]) if q.get("target") else None
-        out = ladder.plan(desk, max(start, 0.0), hours=hours, target=target, costs=self.costs(desk.league),
-                          share=float(q.get("share", 0.1)), min_margin=float(q.get("min_margin", 0.02)),
-                          fixed=self.ledger.fixed_conversions())
-        return {"summary": desk.summary(), **out}
 
     def api_league(self, q: dict) -> dict:
         book = self.book()
@@ -1662,7 +1649,7 @@ def _flag(row: dict, checks: dict) -> None:
 
 GET_ROUTES = {
     "/api/status": "api_status", "/api/desk": "api_desk", "/api/item": "api_item", "/api/flips": "api_flips",
-    "/api/arbitrage": "api_arbitrage", "/api/baskets": "api_baskets", "/api/ladder": "api_ladder", "/api/league": "api_league", "/api/curve": "api_curve",
+    "/api/arbitrage": "api_arbitrage", "/api/baskets": "api_baskets", "/api/league": "api_league", "/api/curve": "api_curve",
     "/api/cross_league": "api_cross_league",
     "/api/ledger": "api_ledger", "/api/stash": "api_stash", "/api/stash_plan": "api_stash_plan", "/api/worth": "api_worth",
     "/api/snapshots": "api_snapshots", "/api/snapshot_diff": "api_snapshot_diff",
