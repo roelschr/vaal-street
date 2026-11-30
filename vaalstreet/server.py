@@ -399,8 +399,10 @@ class App:
     def api_reading(self, body: dict) -> dict:
         """Keep what one press of the screen check (or one copied stack) read, in memory, for the page.
 
-        Everything is cut and rebuilt here rather than stored as sent: the lines are untrusted text, and
-        what was understood is rebuilt from its fields, so the page's words are the desk's own.
+        Everything is cut to size here: the lines are untrusted text, and the page escapes them. What
+        was understood is rebuilt from its fields, so that line is in the desk's own words. The few
+        sentences that say what came of a press (`note`; a stack's `worth` and `stash`) are the
+        companion's words about the desk's own answers, kept as sent but cut to size.
         """
         try:
             kind = body.get("kind", "screen")

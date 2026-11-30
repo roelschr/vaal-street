@@ -156,12 +156,18 @@ def test_the_desk_cuts_and_rebuilds_what_it_is_sent(tmp_path):
     row = app.api_readings({})["readings"][0]
     assert len(row["lines"]) == 60 and all(len(line) == 120 for line in row["lines"])
     assert row["said"] == "buy 1 Test Orb for 9 Chaos" and "extra" not in row["reading"]
+    app.api_reading({"kind": "screen", "lines": [], "note": "n" * 900})
+    assert len(app.api_readings({})["readings"][0]["note"]) == 300
+    app.api_reading({"kind": "stack", "item": "Test Orb", "units": 3, "worth": ["w" * 900] * 20, "stash": "s" * 900})
+    stack = app.api_readings({})["readings"][0]
+    assert len(stack["worth"]) == 6 and all(len(line) == 300 for line in stack["worth"]) and len(stack["stash"]) == 300
     from vaalstreet.server import ApiError
 
     for bad in ({"kind": "other"}, {"reading": {"item": "x", "market": "gold", "side": "buy", "item_units": 1,
                                                 "currency_units": 1}},
                 {"reading": {"item": "x", "market": "chaos", "side": "buy", "item_units": 0, "currency_units": 1}},
-                {"kind": "stack", "item": "x"}, {"lines": "not a list"}):
+                {"kind": "stack", "item": "x"}, {"lines": "not a list"},
+                {"kind": "stack", "item": "x", "units": 1, "worth": "not a list"}):
         with pytest.raises(ApiError):
             app.api_reading(bad)
 
