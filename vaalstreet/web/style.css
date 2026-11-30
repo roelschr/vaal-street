@@ -236,7 +236,7 @@ html.icons :is(.sub,.small) .cur.d,html.icons body.hideout .cur.d{box-shadow:ins
 .order{background:linear-gradient(180deg,#1d1812,#14110d);border:1px solid #3d3020;border-radius:2px;box-shadow:0 0 0 1px #000;padding:10px 12px}
 .order .big{font:500 14px var(--mono);margin:5px 0 2px;color:var(--accent-hi)}
 
-/* The ratio helper: folded under the Ledger's order form, so the form stays short. */
+/* The ratio helper: folded under the Ledger's record form, so the form stays short. */
 .rh{border-top:1px solid var(--line);padding-top:10px;display:grid;gap:10px}
 .rh summary{cursor:pointer;color:var(--title);font-weight:600}
 .rh p{margin:0}
