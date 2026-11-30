@@ -516,24 +516,27 @@ function tripSteps(r) {
     return `<li>${text} ${lots(s)}</li>`;
   }).join('');
   const left = t.leftovers.length ? t.leftovers.map(x => `${units(x.units, x.name)}${x.worth != null ? ` <span class="dim">(${money(x.worth)} at fair value)</span>` : ''}`).join(', ') : 'none';
-  return `<ol class="trip">${steps}</ol><div class="small">Left over: ${left}</div>
+  const smaller = r.for_budget ? '<div class="small gold">The smallest trip that pays, so that it fits your budget. A bigger one would leave nothing over and keep more of the edge.</div>' : '';
+  return `${smaller}<ol class="trip">${steps}</ol><div class="small">Left over: ${left}</div>
     <div class="muted small">Buy at ${money(r.buy)}, sell at ${money(r.sell)} each · at the markets’ rates the edge is ${pct(r.edge, 1)}, after whole numbers ${pct(r.whole_edge, 1)} · the thinnest step traded in ${r.hours} of the last 24 hours</div>`;
 }
 const edgeCell = r => `<span title="At the markets’ own rates, as if parts of an item could change hands: ${(r.edge * 100).toFixed(1)}%">${r.whole_edge > 3 ? `<span class="up">×${(1 + r.whole_edge).toFixed(1)}</span>` : pct(r.whole_edge, 0)}</span>`;
-const startCell = r => r.start_currency === 'Divine'
+const startCell = r => (r.start_currency === 'Divine'
   ? `${r.start_units.toLocaleString('en-US')}${CUR.d}<div class="muted small">${money(r.start_chaos, 'chaos')}</div>`
-  : money(r.start_chaos);
+  : money(r.start_chaos)) + (r.for_budget ? '<div class="gold small" title="A bigger trip leaves nothing over; this smaller one fits your budget">smaller trip</div>' : '');
+// Gold as goldCell shows it, with where the fees came from in the tooltip, so the wide table stays narrow.
+const tripGold = (r, value) => r.gold == null ? goldCell(r, value) : `<span title="Fees: ${esc(feeSource(r))}">${value}</span>`;
 // The round trip table. A click on a row opens its steps under it; the open rows stay open through a sort.
 function tripTable(rows) {
   const open = new Set();
   const wrap = table([
     { h: 'Path', l: 1, f: r => `<div class="tpath"><span class="dim" data-trip="${esc(r.recipe_key)}" title="Click the row for the trip’s steps">▸</span> ` + r.path.map((x, k) => `${k ? viaArrow((r.via || [])[k - 1]) : ''}<span style="white-space:nowrap">${icon(x.id).replace('<img', '<img style="width:18px;height:18px;vertical-align:middle"')} ${esc(x.name)}</span>`).join('') + '</div>' },
     { h: 'To start', f: startCell, s: r => r.start_chaos, title: 'What the first purchase of the smallest whole trip costs. In Divines when the trip buys in the Divine market' },
-    { h: 'Gold', f: r => goldCell(r, fmt(r.gold)), s: r => r.gold, title: 'Gold for every order of one whole trip: buying the first item, each swap and selling the last. Each order pays for what it asks for, so a swap costs the fee of the item you receive. That is the rule as seen on buy and sell orders; no swap’s Gold was checked in game' },
+    { h: 'Gold', f: r => tripGold(r, fmt(r.gold)), s: r => r.gold, title: 'Gold for every order of one whole trip: buying the first item, each swap and selling the last. Each order pays for what it asks for, so a swap costs the fee of the item you receive. That is the rule as seen on buy and sell orders; no swap’s Gold was checked in game' },
     { h: 'Profit per trip', f: r => money(r.profit_per_trip), s: r => r.profit_per_trip, title: 'What the sale brings back, less what the start costs. Anything left over counts as nothing' },
     { h: 'Edge', f: edgeCell, s: r => r.whole_edge, title: 'Profit per trip over what it costs to start: the edge after whole-number orders. Hover a figure for the edge at the markets’ own rates' },
     { h: 'Est. / hour', f: r => money(r.profit_per_hour), s: r => r.profit_per_hour, title: `If you took ${plainPct(state.share)} of what went through the thinnest step in the last day, at the edge after whole numbers` },
-    { h: 'Per 1,000 Gold', f: r => goldCell(r, money(r.chaos_per_1000_gold)), s: r => r.chaos_per_1000_gold, title: 'Profit per trip for every 1,000 Gold the trip’s orders cost' },
+    { h: 'Per 1,000 Gold', f: r => tripGold(r, money(r.chaos_per_1000_gold)), s: r => r.chaos_per_1000_gold, title: 'Profit per trip for every 1,000 Gold the trip’s orders cost. Hover a figure for where the fees came from' },
     { h: 'Waiting now', f: r => r.resting_value > 0 ? money(r.resting_value) : '<span class="dim">nothing</span>', s: r => r.resting_value, title: 'Value of orders resting on the other side of the thinnest swap in the latest hour: what you could take at once. Nothing means you post an order and wait' },
     { h: 'Went through 24h', f: r => money(r.value_24h), s: r => r.value_24h, title: 'Value traded in the thinnest step of the path, counting the markets you buy and sell in' },
     { h: 'In game', l: 1, f: checkCell, s: r => r.check, title: 'Whether you marked this round trip as working when you tried it in game' },
