@@ -52,10 +52,9 @@ def test_old_ledger_file_keeps_its_rows_and_gains_the_new_features(tmp_path):
     ledger.add_trade("L", "orb", "buy", 5, 2, gold=50)
     order = ledger.add_order("L", "orb", "sell", "chaos", 3, 1, 5)
     ledger.fill_order(order, 5)
-    session = ledger.start_session("L", 10)
     ledger.check_recipe(recipe_key("set", ["a", "b"]), "confirmed")
     assert ledger.gold_fees("L")["orb"]["gold_per_unit"] == 10
-    assert ledger.sessions("L")[0]["id"] == session and ledger.recipe_checks()
+    assert ledger.recipe_checks()
 
 
 def test_a_ledger_from_before_alerts_were_removed_opens_and_keeps_them_untouched(tmp_path):
@@ -227,7 +226,6 @@ def test_an_item_you_made_carries_what_its_inputs_cost(tmp_path):
             ledger.add_made("L", bad, "big")
     assert ledger.made("L") == [], "a refused entry leaves nothing behind"
 
-    session = ledger.start_session("L", t=150)
     made = ledger.add_made("L", [["small", 3]], "big", note="vendor", t=200)
     positions = ledger.positions("L")
     assert positions["small"]["units"] == 0 and positions["small"]["cost"] == pytest.approx(0)
@@ -235,8 +233,6 @@ def test_an_item_you_made_carries_what_its_inputs_cost(tmp_path):
     assert positions["big"]["realized"] == 0 and positions["small"]["realized"] == 0, "making an item realises nothing"
     ledger.add_trade("L", "big", "sell", 1, 40, t=300)
     assert ledger.positions("L")["big"]["realized"] == pytest.approx(10)
-    ledger.stop_session(session, t=400)
-    assert ledger.sessions("L", now=500)[0]["profit"] == pytest.approx(10)
     [entry] = ledger.made("L")
     assert (entry["id"], entry["inputs"], entry["output"], entry["gives"], entry["note"]) == (made, [("small", 3.0)], "big", 1, "vendor")
     assert ledger.made("Other") == [] and Ledger(tmp_path).made("L")[0]["id"] == made, "per league, and survives a restart"
@@ -459,29 +455,6 @@ def test_order_advice_weighs_the_gold_a_repost_costs(tmp_path):
     assert "costs about 30 Gold again" in advice[near]["reason"] and "5% off" in advice[near]["reason"]
     assert advice[far]["advice"] == "re-price" and "30 Gold" in advice[far]["reason"]
     assert advice[wrong]["advice"] == "cancel" and "not refunded" in advice[wrong]["reason"]
-
-
-def test_session_figures(tmp_path):
-    ledger = Ledger(tmp_path)
-    ledger.add_trade("L", "orb", "buy", 10, 2.0, t=100, gold=30)  # bought before the session
-    session = ledger.start_session("L", expected_per_hour=5, plan={"flips": ["orb"]}, t=1000)
-    with pytest.raises(ValueError):
-        ledger.start_session("L", t=1001)  # one running session per league
-    ledger.add_trade("L", "orb", "sell", 10, 3.0, t=2000, gold=20)  # realises 10 against the cost from before
-    ledger.add_order("L", "orb", "buy", "chaos", 2, 1, 5, gold=15, t=2500)
-    ledger.add_trade("L", "orb", "buy", 1, 2.0, t=9000)  # after the session: not counted
-
-    live = ledger.sessions("L", now=1000 + 1800)[0]
-    assert live["running"] and live["hours"] == 0.5 and live["profit"] == pytest.approx(10)
-    assert live["per_hour"] == pytest.approx(20) and live["gold_spent"] == 35
-    ledger.stop_session(session, gold_earned=400, t=1000 + 7200)
-    done = ledger.sessions("L", now=99999)[0]
-    assert not done["running"] and done["hours"] == 2 and done["per_hour"] == pytest.approx(5)
-    assert done["gold_spent"] == 35 and done["gold_earned"] == 400
-    assert done["expected_per_hour"] == 5 and done["plan"] == {"flips": ["orb"]}
-    empty = ledger.start_session("L", t=5000)
-    assert ledger.sessions("L", now=5000)[0]["per_hour"] is None, "no time has passed yet"
-    assert ledger.sessions("Other") == [] and ledger.running_session("L")["id"] == empty
 
 
 def test_recipe_checks_are_shared_across_leagues_and_keep_the_latest(tmp_path):
@@ -806,15 +779,9 @@ def test_loot_sold_is_profit_kept_apart_from_trading(tmp_path):
     A later sale the holdings cover adds no loot, and a sale made of nothing but loot is all loot."""
     ledger = Ledger(tmp_path)
     ledger.add_trade("L", "orb", "buy", 10, 2, t=100)
-    session = ledger.start_session("L", expected_per_hour=12, t=1000)
     ledger.add_trade("L", "orb", "sell", 14, 5, t=2000)
-    ledger.stop_session(session, t=1000 + 7200)
     orb = ledger.positions("L")["orb"]
     assert orb["realized"] == pytest.approx(50) and orb["loot"] == pytest.approx(20)
-    done = ledger.sessions("L", now=99999)[0]
-    assert done["profit"] == pytest.approx(50) and done["loot"] == pytest.approx(20)
-    assert done["trading"] == pytest.approx(30)
-    assert done["per_hour"] == pytest.approx(25) and done["trading_per_hour"] == pytest.approx(15)
 
     ledger.add_trade("L", "orb", "buy", 3, 2, t=20000)
     ledger.add_trade("L", "orb", "sell", 3, 4, t=20001)   # covered: 3 × (4 − 2) = 6 of trading, no loot
@@ -822,14 +789,3 @@ def test_loot_sold_is_profit_kept_apart_from_trading(tmp_path):
     positions = ledger.positions("L")
     assert positions["orb"]["realized"] == pytest.approx(56) and positions["orb"]["loot"] == pytest.approx(20)
     assert positions["gem"]["realized"] == pytest.approx(14) and positions["gem"]["loot"] == pytest.approx(14)
-    assert ledger.sessions("L", now=99999)[0]["loot"] == pytest.approx(20), "sales after the session are not in it"
-
-
-def test_a_session_without_loot_reads_as_before(tmp_path):
-    ledger = Ledger(tmp_path)
-    ledger.add_trade("L", "orb", "buy", 10, 2, t=100)
-    ledger.start_session("L", t=1000)
-    ledger.add_trade("L", "orb", "sell", 10, 3, t=2000)
-    live = ledger.sessions("L", now=1000 + 3600)[0]
-    assert live["loot"] == 0 and live["trading"] == live["profit"] == pytest.approx(10)
-    assert live["trading_per_hour"] == live["per_hour"] == pytest.approx(10)

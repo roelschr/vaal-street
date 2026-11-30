@@ -1,4 +1,4 @@
-"""Your own state: trades, items you made, orders, sessions, recipe checks, watchlist and settings.
+"""Your own state: trades, items you made, orders, recipe checks, watchlist and settings.
 
 Market data is public and reproducible; this one small SQLite file is the only thing
 worth backing up. Positions use average cost: a sale realises (price - average cost) per unit.
@@ -22,8 +22,8 @@ through the merge: they lower the made item's cost, and show as trading profit w
 
 The file outlives the code, so the schema only ever grows: new tables are created if
 missing and new columns are added if missing (`_migrate`). Nothing is rewritten or dropped.
-A table the desk no longer uses stays in an older file as it was: the alerts and events of
-earlier versions are neither read nor removed.
+A table the desk no longer uses stays in an older file as it was: the alerts, events and play
+sessions of earlier versions are neither read nor removed.
 
 Gold is recorded where it was paid and nowhere else. A trade typed in by hand may carry
 the Gold it cost; an order carries the Gold paid to post it, and the trade its fill creates
@@ -87,9 +87,6 @@ CREATE TABLE IF NOT EXISTS orders(
     status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','part-filled','filled','cancelled','closed')),
     created INTEGER NOT NULL, updated INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS orders_league ON orders(league, status, id);
-CREATE TABLE IF NOT EXISTS sessions(
-    id INTEGER PRIMARY KEY, league TEXT NOT NULL, started INTEGER NOT NULL, stopped INTEGER,
-    expected_per_hour REAL, plan TEXT NOT NULL DEFAULT '{}', gold_earned REAL);
 CREATE TABLE IF NOT EXISTS recipe_checks(
     id INTEGER PRIMARY KEY, key TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('confirmed','failed')),
     note TEXT NOT NULL DEFAULT '', t INTEGER NOT NULL);
@@ -620,58 +617,6 @@ class Ledger:
                 row["reason"] = "Your price is where the plan would post it."
             else:
                 row["reason"] = "No flip plan for this order today; it is on the right side of the market."
-        return out
-
-    # ------------------------------------------------------------- sessions
-    def start_session(self, league: str, expected_per_hour: float | None = None, plan: dict | None = None,
-                      t: int | None = None) -> int:
-        """Start a play session. `plan` is a snapshot of what you intend to run, kept as you sent it."""
-        if self.running_session(league):
-            raise ValueError("A session is already running in this league.")
-        expected = float(expected_per_hour) if expected_per_hour not in (None, "") else None
-        return self._run("INSERT INTO sessions(league, started, expected_per_hour, plan) VALUES (?,?,?,?)",
-                         (league, int(t or self.clock()), expected, json.dumps(plan or {})))
-
-    def stop_session(self, session_id: int, gold_earned: float | None = None, t: int | None = None) -> None:
-        self._run("UPDATE sessions SET stopped = ?, gold_earned = ? WHERE id = ? AND stopped IS NULL",
-                  (int(t or self.clock()), _gold(gold_earned), int(session_id)))
-
-    def delete_session(self, session_id: int) -> None:
-        self._run("DELETE FROM sessions WHERE id = ?", (int(session_id),))
-
-    def running_session(self, league: str) -> dict | None:
-        rows = self._all("SELECT id FROM sessions WHERE league = ? AND stopped IS NULL ORDER BY id DESC LIMIT 1",
-                         (league,))
-        return rows[0] if rows else None
-
-    def sessions(self, league: str, now: int | None = None, limit: int = 20) -> list[dict]:
-        """Recent sessions with their figures; a running session is reported up to `now`.
-
-        Profit is what sales inside the session realised against the average cost of everything
-        bought before, so stock carried in from earlier counts at what you paid for it.
-        Gold spent is the Gold on trades made and orders posted inside the session.
-
-        Units sold that the ledger never saw bought or made cost nothing, so their whole price is
-        profit: loot, mostly. That is income, but it is not what your orders earned, and the Flips
-        plan a session is compared with knows nothing of it. So `loot` says how much of the profit
-        it was, and `trading` and `trading_per_hour` are the profit without it.
-        """
-        now = int(now or self.clock())
-        _, sales = self._replay(league)
-        out = []
-        for s in self._all("SELECT * FROM sessions WHERE league = ? ORDER BY id DESC LIMIT ?", (league, limit)):
-            end = s["stopped"] or now
-            spent = self._all(
-                "SELECT (SELECT COALESCE(SUM(gold), 0) FROM trades WHERE league = ?1 AND t BETWEEN ?2 AND ?3)"
-                " + (SELECT COALESCE(SUM(gold), 0) FROM orders WHERE league = ?1 AND created BETWEEN ?2 AND ?3) AS g",
-                (league, s["started"], end))[0]["g"]
-            inside = [(gain, loot) for t, gain, loot in sales if s["started"] <= t <= end]
-            profit, loot = sum(gain for gain, _ in inside), sum(loot for _, loot in inside)
-            hours = (end - s["started"]) / 3600
-            out.append(dict(s, plan=json.loads(s["plan"]), running=s["stopped"] is None, hours=hours,
-                            profit=profit, loot=loot, trading=profit - loot, gold_spent=spent,
-                            per_hour=profit / hours if hours > 0 else None,
-                            trading_per_hour=(profit - loot) / hours if hours > 0 else None))
         return out
 
     # -------------------------------------------------------- recipe checks

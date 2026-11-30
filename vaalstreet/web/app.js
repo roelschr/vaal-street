@@ -1451,21 +1451,6 @@ async function viewLedger(main) {
     }
   };
   ord.append(ot);
-  const running = d.sessions.find(s => s.running), plan = state.sessionPlan && state.sessionPlan.league === d.league ? state.sessionPlan : null;
-  const ses = panel('Sessions', 'c12', running
-    ? `<label class="f" style="flex-direction:row;align-items:center;gap:6px">Gold earned<input type="number" id="sge" min="0" step="any" placeholder="optional" style="width:110px"></label><button class="btn primary" id="sstop">Stop session</button>`
-    : `<span class="muted small">${plan ? `Starts against the Flips session plan: about ${money(plan.expected_per_hour)} an hour` : 'Open Flips with a bankroll first to compare against its plan'}</span><button class="btn primary" id="sstart">Start session</button>`);
-  ses.append(table([
-    { h: 'Started', l: 1, f: r => new Date(r.started * 1000).toLocaleString() + (r.running ? ' <span class="gold">running</span>' : '') },
-    { h: 'Hours', f: r => fmt(r.hours) }, { h: 'Profit', f: r => `<span class="${r.profit >= 0 ? 'up' : 'down'}">${money(r.profit)}</span>${lootNote(r.profit, r.loot)}`, title: 'Profit realised by sales in the session, against what you paid. Items sold that the ledger never saw you buy or make (loot, mostly) cost nothing, so their whole price is profit: shown apart, with what trading alone made' },
-    { h: 'Per hour', f: r => money(r.per_hour) + (r.loot && r.trading_per_hour != null ? `<div class="muted small">${money(r.trading_per_hour)} from trading</div>` : ''), title: 'Profit per hour of the session. With loot sold in the session, the second line is trading alone: that is the figure to hold against the plan' }, { h: 'Plan said', f: r => r.expected_per_hour == null ? '–' : money(r.expected_per_hour) + '/h', title: 'What the Flips session plan expected an hour. It knows nothing of loot' },
-    { h: 'Gold spent', f: r => fmt(r.gold_spent) }, { h: 'Gold earned', f: r => r.gold_earned == null ? '–' : fmt(r.gold_earned) },
-    { h: '', f: r => `<button class="btn ghost" data-del="${r.id}" title="Delete this session">✕</button>` },
-  ], d.sessions, { empty: 'Start a session when you sit down to trade; it reports what you made per hour.' }));
-  ses.onclick = e => { const b = e.target.closest('[data-del]'); if (b) post('/api/session', { delete: +b.dataset.del }); };
-  const start = $('#sstart', ses), stop = $('#sstop', ses);
-  if (start) start.onclick = () => post('/api/session', plan ? { expected_per_hour: plan.expected_per_hour, plan } : {});
-  if (stop) stop.onclick = () => post('/api/session', { stop: running.id, gold_earned: optional($('#sge', ses).value) });
   const fee = panel('Gold fees you paid', 'c12', '<span class="muted small">Learned from the Gold you record on orders; these win over the fee table from poedb.tw. One or two records far from the table are shown but not used: three that agree are.</span>');
   fee.append(table([
     { h: 'Item', l: 1, f: r => esc(r.name) }, { h: 'Gold per item', f: r => fmt(r.gold_per_unit), title: 'The middle value over your records. A buy order teaches the fee of the item; a sell order teaches the fee of the Chaos Orb or Divine Orb it asks for' },
@@ -1530,7 +1515,7 @@ async function viewLedger(main) {
     { h: 'What it means', l: 1, f: r => esc(r.reading) },
   ], d.fill_calibration || [], { empty: 'Record orders you post and their fills; the desk then measures how much of the flow you really get.' }));
   const [wealth, stash] = await Promise.all([wealthPanel(), stashPanel(names)]);
-  $('#g', main).append(ses, ord, cal, pos, wealth, stash, tr, mk, fee, rc, readingsPanel(names, 'c12'));
+  $('#g', main).append(ord, cal, pos, wealth, stash, tr, mk, fee, rc, readingsPanel(names, 'c12'));
 }
 
 // ------------------------------------------------------------------ drawer
@@ -1718,7 +1703,7 @@ const TOUR = [
   { page: 'arbitrage', title: 'Arbitrage', body: `<p>Things that turn into something dearer: card sets, shards and splinters, three-for-one essence and oil upgrades, and round trips through item-for-item markets.</p>
     <p>Mark ✓ or ✗ once you tried one in game, and add your own recipes and vendor prices at the bottom.</p>` },
   { page: 'ledger', title: 'Ledger', body: `<p>Record the trades you make and the orders you post, with the Gold they cost. This is what makes the desk yours:</p>
-    <ul><li>It learns each item’s Gold fee from your records.</li><li>It tells you when an order should be re-priced, cancelled or collected.</li></ul><p>Sold essences you merged? Just record the sale: the ledger works out the merges from what it holds. Fix a mistake with ✎, and start a session to see what you made per hour.</p>` },
+    <ul><li>It learns each item’s Gold fee from your records.</li><li>It tells you when an order should be re-priced, cancelled or collected.</li></ul><p>Sold essences you merged? Just record the sale: the ledger works out the merges from what it holds. Fix a mistake with ✎.</p>` },
   { page: 'league', title: 'Planning and practice', body: `<ul><li><b>League start</b> (this page): what past leagues did from today’s league day, and when Divines were cheapest. You can also <b>rehearse a past league</b> here, hour by hour, without touching your real ledger.</li></ul>` },
   { title: 'While you play', body: `<ul><li><kbd>H</kbd> opens the hideout window: what the screen check read, your orders, top flips and your watchlist in a small window that stays on top in Chrome, Edge and the Windows app. Run the game in windowed or borderless mode to see it over the game.</li>
     <li>With the screen check running, <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>F10</kbd> in game reads the order you are posting and records it in the Ledger. The desk passes no judgement on an order: check it against the live order book in game.</li>

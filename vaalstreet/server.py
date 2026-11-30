@@ -805,7 +805,7 @@ class App:
                            "disputed": "disputed" in costs.fee(k)[1]} for k, v in sorted(fees.items())],
             # Newest first on the page: the order you just posted is the one you look for, and it must not
             # sit under a long list.
-            "orders": self._advise(desk, share)[::-1], "sessions": self.ledger.sessions(desk.league),
+            "orders": self._advise(desk, share)[::-1],
             # For the "Record items you made" form: what each item is made from, by name.
             "made_from": {desk._name(out): [{"inputs": [[desk._name(i), n] for i, n in r["inputs"]], "gives": r["gives"]}
                                             for r in rs] for out, rs in self._merge_recipes(desk, for_sale=False).items()},
@@ -1236,13 +1236,6 @@ class App:
                     self.ledger.add_order(league, self._ledger_item(self.desk(league), body["item"]), body["side"],
                                           body["market"], body["currency_units"],
                                           body["item_units"], body["units"], gold=body.get("gold"))
-            elif path == "/api/session":
-                if body.get("delete"):
-                    self.ledger.delete_session(body["delete"])
-                elif body.get("stop"):
-                    self.ledger.stop_session(body["stop"], gold_earned=body.get("gold_earned"))
-                else:
-                    self.ledger.start_session(league, body.get("expected_per_hour"), body.get("plan"))
             elif path == "/api/recipe_check":
                 if body.get("delete"):
                     self.ledger.delete_recipe_check(body["delete"])
@@ -1317,7 +1310,7 @@ class App:
     def start_rehearsal(self, body: dict) -> dict:
         """Start practice on a past league; any running rehearsal ends first (its result is returned too)."""
         league = str(body["league"])
-        first, last = league_hours(self._live_cursor(), league)  # checked before a running session is ended
+        first, last = league_hours(self._live_cursor(), league)  # checked before a running rehearsal is ended
         if body.get("start") not in (None, ""):
             start = int(body["start"])
         else:
