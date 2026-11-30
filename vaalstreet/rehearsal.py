@@ -4,8 +4,8 @@ You pick a past league and a starting hour. Every page then shows what the desk 
 have shown at that hour, built only from data published up to it, and the clock moves
 forward one hour per step: by hand, or at a chosen speed (game hours per real minute).
 
-The time bound sits on the database connection (`db.connect(until=hour)`), so the desk,
-the league analytics and backtests all see the archive as it stood then, including which
+The time bound sits on the database connection (`db.connect(until=hour)`), so the desk
+and the league analytics see the archive as it stood then, including which
 leagues had ended. A new connection is opened when the hour changes; it reads the same
 Parquet files, so the server's real sync can keep running beside it.
 

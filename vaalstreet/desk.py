@@ -59,7 +59,7 @@ GOLD_WEIGHTS = (0.0, *(10 ** (k / 2) for k in range(-6, 7)), math.inf)
 # offered: its levels were read off the last SWING_WINDOW hours, and over those hours its share of what
 # traded there would not have made a single lot, so nothing says the order ever fills.
 LOT_WINDOW = SWING_WINDOW
-# A flip order states the smallest whole-number ratio within this of its level, as backtests do.
+# A flip order states the smallest whole-number ratio within this of its level.
 RATIO_TOLERANCE = pricing.LOT_TOLERANCE
 MAX_SWAPS = 4  # longest round trip `loops` walks; the number of paths grows quickly past this
 
@@ -978,9 +978,9 @@ class Desk:
     def replay(self, share: float = 0.1, days: int = REPLAY_DAYS) -> dict[tuple[str, str, float], dict]:
         """How each kind of plan, at each patience level, would have done on each item over the last `days` days.
 
-        The flip rule is replayed through the backtest simulator with the same stake on every item,
-        visiting every four hours, with orders waiting behind the stock already on offer (the
-        simulator's default "queue" fill model), at the same patience (`reach`) a plan on the board uses. Returns
+        The flip rule is replayed through the simulator in `backtest.py` with the same stake on every
+        item, visiting every four hours, with orders waiting behind the stock already on offer, at
+        the same patience (`reach`) a plan on the board uses. Returns
         {(kind, item id, reach): entry}. An entry holds:
 
         - `return`: profit as a share of the stake, unsold inventory marked at fair value;
