@@ -1008,7 +1008,7 @@ const both = (c, d, f = signedIn) => state.unit === 'divine' ? [f(d, 'divine'), 
 const lineCount = n => `${n} line${n === 1 ? '' : 's'}`;
 const staleList = (stale, max = 40) => stale.slice(0, max).map(r => `${esc(r.name)} <span class="dim">(${itemCount(r.units)})</span>`).join(', ') + (stale.length > max ? ` and ${stale.length - max} more` : '');
 const STASH_EMPTY = `<div class="note" style="margin:0"><b>Your stash list is empty.</b> Fill it in any of three ways:
-  <br>· <b>In game:</b> start the screen check with the stack check writing to your stash list (<code>screen --stash</code>, or <code>app --stash</code> for the app), hover a stack and press Ctrl+C. Each copy sets that item’s line.
+  <br>· <b>In game:</b> turn on the stack check writing to your stash list (in the app, tick “Also write each copied stack to my stash list” under Screen check; from the command line, <code>screen --stash</code>), hover a stack and press Ctrl+C. Each copy sets that item’s line.
   <br>· <b>Paste a list:</b> “Paste a list…” below reads one item per line, typed or from a spreadsheet or a CSV file.
   <br>· <b>Type a line:</b> pick the item, enter how many you hold, press Set.</div>`;
 
@@ -1039,6 +1039,8 @@ async function viewStash(main) {
   // 2. The stash list and its count round.
   const sp = panel('Your stash', 'c12', exportLink('stash'));
   const roundBox = document.createElement('div'); roundBox.className = 'body stround';
+  // Only the tally is redrawn; the snapshot form beside it stays in place, so a note being typed keeps its focus.
+  const tallyEl = document.createElement('div');
   const snapForm = document.createElement('form'); snapForm.className = 'bar'; snapForm.autocomplete = 'off'; snapForm.style.margin = '10px 0 0';
   snapForm.innerHTML = `<label class="f">Snapshot note<input type="text" name="note" maxlength="200" placeholder="optional, such as “before mapping”" style="width:230px"></label>
     <button class="btn primary" data-snap>Take a snapshot</button><span class="muted small" data-hint style="padding-bottom:7px"></span>`;
@@ -1059,7 +1061,7 @@ async function viewStash(main) {
       <div id="stread"></div></form>`;
   const tableHost = document.createElement('div');
   sp.append(roundBox, formBox, tableHost, sellPlan());
-  roundBox.after(ask); roundBox.append(snapForm);
+  roundBox.after(ask); roundBox.append(tallyEl, snapForm);
   const setForm = $('[data-set]', formBox);
   let only = stored('stashOnlyStale', '0') === '1', asking = null;  // asking: null, 'snapshot' or 'remove'
 
@@ -1075,11 +1077,9 @@ async function viewStash(main) {
           <label class="f" style="flex-direction:row;align-items:center;gap:6px" title="Show only the lines still to count"><input type="checkbox" data-only ${only ? 'checked' : ''}> Only not recounted</label>
           <button type="button" class="btn" data-rest="unchanged" title="Mark every line not recounted as counted, at the units it holds">The rest are unchanged</button>
           <button type="button" class="btn ghost" data-rest="remove" title="Remove every line not recounted from the list: for what you sold or used up">Remove the rest…</button></div>` : ''}</div>`;
-    const keep = [...roundBox.children].filter(el => el === snapForm);
-    roundBox.innerHTML = head; roundBox.append(...keep);
+    tallyEl.innerHTML = head + (r.paused ? '<p class="note" style="margin:10px 0 0">Snapshots pause while you practise: this is the practice stash. They are back when you stop.</p>' : '');
     snapForm.style.display = r.paused || (!r.lines && !d.last) ? 'none' : '';  // .bar sets display, which beats hidden
     $('[data-hint]', snapForm).textContent = r.paused ? '' : n ? `${lineCount(n)} not recounted: you will be asked what to do with them.` : r.since == null ? 'Your first snapshot: every line as it is.' : '';
-    if (r.paused) roundBox.insertAdjacentHTML('beforeend', '<p class="note" style="margin:10px 0 0">Snapshots pause while you practise: this is the practice stash. They are back when you stop.</p>');
   };
 
   const drawAsk = () => {
@@ -1374,7 +1374,7 @@ function stashCountPanel() {
   const draw = r => {
     $('[data-sum]', p).textContent = r.lines ? `${r.counted} of ${r.lines} counted` : '';
     const n = r.not_recounted, done = r.lines ? Math.round(r.counted / r.lines * 100) : 0;
-    if (!r.lines) { body.innerHTML = '<p class="muted" style="margin:0">Your stash list is empty. Start the screen check with <code>--stash</code> and press Ctrl+C over a stack in game.</p>'; return; }
+    if (!r.lines) { body.innerHTML = '<p class="muted" style="margin:0">Your stash list is empty. Tick “Also write each copied stack to my stash list” under Screen check (or start it with <code>--stash</code>), then press Ctrl+C over a stack in game.</p>'; return; }
     const meter = r.since == null ? '' : `<div class="tallybar" title="${done}% counted since your last snapshot"><i style="width:${done}%"></i></div>`;
     const next = n ? `<div style="margin-top:6px"><span class="gold">${n} not recounted.</span> <span class="muted">Next:</span> ${staleList(r.stale, 5)}</div>
         <p class="muted" style="margin:6px 0 0">Copy them in game, or decide on the desk’s Stash page what to do with them before a snapshot.</p>` : '';
@@ -1904,13 +1904,13 @@ const TOUR = [
     <p>Mark ✓ or ✗ once you tried one in game, and add your own recipes and vendor prices at the bottom.</p>` },
   { page: 'ledger', title: 'Ledger', body: `<p>Record the orders you post and the trades you make, with the Gold they cost, in one form: type a price each or the two amounts of the order. This is what makes the desk yours:</p>
     <ul><li>It learns each item’s Gold fee from your records.</li><li>It tells you when an order should be re-priced, cancelled or collected.</li></ul><p>Orders still to deal with stay on top. “Show all” opens the finished orders and every trade; fix a trade with ✎. Recording a trade never changes your stash: that is the next page.</p>` },
-  { page: 'stash', title: 'Stash', body: `<p>What your stash is worth now and over time. Fill the list by copying stacks in game (Ctrl+C with the stack check’s <code>--stash</code>), pasting a list, or typing a line.</p>
+  { page: 'stash', title: 'Stash', body: `<p>What your stash is worth now and over time. Fill the list by copying stacks in game (Ctrl+C, with “Also write each copied stack to my stash list” ticked under Screen check, or <code>--stash</code>), pasting a list, or typing a line.</p>
     <ul><li>After a snapshot, every line waits to be counted again: copy it, or answer “Still right” or “Gone”. The tally says how many are left.</li>
     <li>Take a snapshot when you have counted. The chart shows your worth and what you gained per hour, in Chaos and in Divines, between snapshots.</li></ul>` },
   { page: 'league', title: 'Planning and practice', body: `<ul><li><b>League start</b> (this page): what past leagues did from today’s league day, and when Divines were cheapest. You can also <b>rehearse a past league</b> here, hour by hour, without touching your real ledger.</li></ul>` },
   { title: 'While you play', body: `<ul><li><kbd>H</kbd> opens the hideout window: what the screen check read, the stash count, your orders, top flips and your watchlist in a small window that stays on top in Chrome, Edge and the Windows app. Run the game in windowed or borderless mode to see it over the game.</li>
     <li>With the screen check running, <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>F10</kbd> in game reads the order you are posting and records it in the Ledger. The desk passes no judgement on an order: check it against the live order book in game.</li>
-    <li>With <code>--stash</code>, <kbd>Ctrl</kbd>+<kbd>C</kbd> over a stack writes its count to your stash list; the hideout window’s “Stash count” shows what is left to count.</li>
+    <li>With the stack check writing to your stash list, <kbd>Ctrl</kbd>+<kbd>C</kbd> over a stack writes its count there; the hideout window’s “Stash count” shows what is left to count.</li>
     <li>A price in mind but the exchange wants whole numbers? Type it as the price each in the Ledger’s record form, or open the ratio helper under it, and the desk gives the ratio to type.</li>
     <li><kbd>?</kbd> brings this tour back.</li></ul>` },
 ];
