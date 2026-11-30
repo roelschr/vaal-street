@@ -107,7 +107,7 @@ def test_a_stash_line_remembers_when_it_was_last_counted(tmp_path):
 
 def test_api_stash_says_how_long_ago_each_line_was_counted(archive_root, tmp_path):
     """The age is by the ledger's clock, so it is right in a rehearsal too. Known answers: lines set 3 hours
-    and 10 minutes before "now". Ledger positions are not counted lines, so they carry no age."""
+    and 10 minutes before "now". Recording a trade never changes the stash."""
     from vaalstreet.server import App
 
     now = [1_000_000]
@@ -118,7 +118,9 @@ def test_api_stash_says_how_long_ago_each_line_was_counted(archive_root, tmp_pat
     rows = {row["id"]: row["counted_ago"] for row in app.api_stash({"league": NEW})["rows"]}
     assert rows == {ITEM: 3 * 3600, CARD: 600}
     app.ledger.add_trade(NEW, ITEM, "buy", 10, 9.0)
-    assert all("counted_ago" not in row for row in app.api_stash({"league": NEW, "source": "ledger"})["rows"])
+    after = app.api_stash({"league": NEW})
+    assert {row["id"]: row["units"] for row in after["rows"]} == {ITEM: 100, CARD: 6}
+    assert {row["id"]: row["counted_ago"] for row in after["rows"]} == rows
 
 
 def test_api_stash(server):
@@ -129,9 +131,9 @@ def test_api_stash(server):
     assert call(f"{server}/api/stash", {"item": "Nope", "units": 1})[0] == 404
     assert call(f"{server}/api/stash", {"item": ITEM, "units": 0})[1]["rows"] == []
 
+    # A recorded trade is not a stash line: the stash moves only when you set it.
     call(f"{server}/api/trade", {"item": ITEM, "side": "buy", "units": 10, "price": 9})
-    ledger = call(f"{server}/api/stash?source=ledger")[1]
-    assert ledger["source"] == "ledger" and ledger["rows"][0]["units"] == 10
+    assert call(f"{server}/api/stash")[1]["rows"] == []
 
 
 def test_cli_stash(archive_root, tmp_path, monkeypatch, capsys):

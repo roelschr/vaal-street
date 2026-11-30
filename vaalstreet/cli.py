@@ -290,7 +290,7 @@ def _stash_import(args: argparse.Namespace, desk, ledger) -> None:
 
 
 def _stash_plan(args: argparse.Namespace, desk, ledger, holdings: dict[str, float]) -> None:
-    """The sell order to post for each line, as the Stash panel's sell plan shows it."""
+    """The sell order to post for each line, as the Stash page's sell plan shows it."""
     from vaalstreet import check
 
     try:
@@ -311,7 +311,7 @@ def _stash_plan(args: argparse.Namespace, desk, ledger, holdings: dict[str, floa
                      "hours": best.get("hours"),
                      # A line with no order says why in the last column, where a long sentence does not push the table.
                      "note": ("thin market" if best.get("thin") else "") if o else row.get("why", "")})
-    print(f"{desk.league} - selling {'your ledger positions' if args.ledger else 'your stash'}: orders that "
+    print(f"{desk.league} - selling your stash: orders that "
           f"{args.reach:.0%} of the last two days' volume traded at or above (Divine {desk.bridge:.1f}c)")
     _table(rows, [("name", "Item", ""), ("units", "Units", ",.6g"), ("market", "Sell in", ""), ("order", "Order", ""),
                   ("post", "Post", ",.6g"), ("left", "Left over", ",.6g"), ("value", "Brings in", ",.0f"),
@@ -339,15 +339,15 @@ def _stash(args: argparse.Namespace) -> None:
         ledger.clear_stash(desk.league)
     elif args.action == "import":
         _stash_import(args, desk, ledger)
-    if args.ledger:
-        holdings = {k: p["units"] for k, p in ledger.positions(desk.league).items() if p["units"] > 1e-9}
-    else:
-        holdings = ledger.stash(desk.league)
+    holdings = ledger.stash(desk.league)
     if args.plan:
         _stash_plan(args, desk, ledger, holdings)
         return
+    from vaalstreet import wealth
+
     out = check.stash_value(desk, holdings)
-    counted, now = ledger.stash_counted(desk.league), ledger.clock()  # when each line was last set
+    state, now = wealth.count_round(ledger, desk.league), ledger.clock()
+    counted = state["updated"]  # when each line was last set
     if not out["rows"]:
         print(f"Nothing held in {desk.league}. Add a line with: stash set \"<item>\" <units>")
         return
@@ -357,10 +357,15 @@ def _stash(args: argparse.Namespace) -> None:
         row["best_text"] = (f"{row['best'].title()} +{row['best_by']:.1%}" if row.get("best_by") is not None
                             else (row.get("best") or "-").title())
         row["thin_text"] = "hard to sell" if row.get("thin") else ""
-        age = None if args.ledger or row["id"] not in counted else max(0, now - counted[row["id"]])
+        age = None if row["id"] not in counted else max(0, now - counted[row["id"]])
         row["counted_text"] = ("" if age is None else f"{max(1, round(age / 60))} min ago" if age < 5400
                                else f"{round(age / 3600)} h ago" if age < 172800 else f"{round(age / 86400)} d ago")
-    print(f"{desk.league} - {'ledger positions' if args.ledger else 'your stash'} at fair value (Divine {desk.bridge:.1f}c)")
+        if row["id"] in state["stale"]:
+            row["counted_text"] += ", not recounted"
+    print(f"{desk.league} - your stash at fair value (Divine {desk.bridge:.1f}c)")
+    if state["since"] is not None:
+        print(f"Counted since your last snapshot: {state['counted']} of {state['lines']} lines. "
+              f"{len(state['stale'])} not recounted.")
     _table(out["rows"], [("name", "Item", ""), ("units", "Units", ",.6g"), ("counted_text", "Counted", ""),
                          ("value", "Value", ",.0f"),
                          ("low", "Low", ",.0f"), ("high", "High", ",.0f"), ("chaos_price", "Chaos mkt", ",.4g"),
@@ -869,7 +874,6 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--yes", action="store_true", help="import: write the lines; without it they are only shown")
     p.add_argument("--replace", action="store_true",
                    help="import: also remove the lines the file does not name, so the stash becomes exactly the file")
-    p.add_argument("--ledger", action="store_true", help="value the positions your recorded trades add up to instead")
     p.add_argument("--plan", action="store_true",
                    help="say what sell order to post for each line, in which market, and about how long it takes")
     p.add_argument("--reach", type=float, default=0.35, choices=[0.15, 0.25, 0.35, 0.5],
