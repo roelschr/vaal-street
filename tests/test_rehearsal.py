@@ -231,7 +231,7 @@ def test_rehearsal_result_against_holding_divines(archive_root, tmp_path):
     """Buy 100 orbs at day 1 for 10 Chaos each; a day later the orb's fair value is about 10 (it only
     swings 5% around 10 in New) and the Divine went from 106 to 112 Chaos: holding 1000 Chaos of
     Divines made 1000 * (112 / 106 - 1) = 56.6."""
-    from vaalstreet.desk import Desk, session_plan
+    from vaalstreet.desk import Desk
 
     first = _hour(NEW, 0)
     practice = Rehearsal(archive_root, NEW, first, _hour(NEW, NEW_HOURS - 1), _hour(NEW, 24),
