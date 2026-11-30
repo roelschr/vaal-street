@@ -67,6 +67,8 @@ Match the code around you. Modules open with a docstring that explains the model
 
 The UI's colours are tokens in `vaalstreet/web/style.css`. Chart code reads them through `css()` in `chart.js` and appends an alpha to some of them, so keep them six-digit hex. Next to a number, green means a gain and red a loss or an error. Gold is the accent, Vaal red is decoration only, and practice mode keeps its violet so that it never looks like the live market. Amounts written into the page go through `money()`, `CUR`, `curWord()` and `marketTag()` in `app.js`, which show the Chaos and Divine orbs once their icons load and keep the letter or word underneath; canvas charts, toasts, `title` text and the practice banner stay plain text.
 
+A page shows by default only what changes a decision now: numbers, controls, warnings and states, such as "3 items have no price", "Gold unknown" or "snapshots pause while you practise". Explanations of what a table is, how a number is made and what its caveats are go behind the ⓘ next to the page's or the panel's title, through `about()` in `app.js` (`pageHead()` and `panel()` take the text), and a form field's hint goes in its `title`. Every table fits a 1600 px wide window without horizontal scrolling: move secondary figures into `title` text or a second line in the cell rather than shrinking fonts.
+
 User-facing text is written for a player and junior trader, in plain words. This covers UI labels, CLI help and the README. For example, write "the Divine market pays 16% more", not a term from the code such as "the b-leg premium".
 
 When a change affects what the user sees or how a number is computed, update the README in the same change. The README is the one place that describes the models.
