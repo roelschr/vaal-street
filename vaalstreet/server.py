@@ -818,7 +818,8 @@ class App:
         state = wealth.count_round(self.ledger, league)
         held = self.ledger.stash(league)
         newest = max(state["updated"].values(), default=0)
-        state["key"] = f"{state['snapshot']}:{len(held)}:{newest}:{sum(held.values()):.6g}"
+        stamps = sum(state["updated"].values())  # moves when a line is counted again at the units it held
+        state["key"] = f"{state['snapshot']}:{len(held)}:{state['counted']}:{newest}:{stamps}:{sum(held.values()):.6g}"
         state["paused"] = self.rehearsal is not None
         return state
 
