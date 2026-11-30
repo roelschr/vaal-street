@@ -296,6 +296,14 @@ body.hideout .hobar select{font-size:12px;padding:2px 4px}
 body.hideout .hoo{padding:6px 0;border-bottom:1px solid var(--line)}
 body.hideout .hoo:first-child{padding-top:0}
 body.hideout .hoo:last-of-type{border-bottom:0}
+/* the Stash page: the count round's tally and meter, the question a snapshot asks, the comparison */
+.tally{line-height:1.6}
+.tallybar{height:6px;margin-top:6px;max-width:520px;background:#0d0b08;border:1px solid var(--line2);border-radius:2px;overflow:hidden}
+.tallybar i{display:block;height:100%;background:var(--accent)}
+.ask{margin:0 14px 12px;padding:10px 12px;border:1px solid var(--line2);border-left:2px solid var(--gold);background:var(--panel2)}
+.stacts{display:inline-flex;gap:4px;white-space:nowrap}
+h3.sub3{margin:14px 0 6px;font-size:12px;color:var(--muted);font-weight:600;letter-spacing:.02em}
+.wchg{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,560px),1fr));gap:14px}
 ::-webkit-scrollbar{width:10px;height:10px}::-webkit-scrollbar-track{background:#0b0a08}::-webkit-scrollbar-thumb{background:linear-gradient(90deg,#4a3b27,#3a2e1f);border-radius:2px;border:2px solid var(--bg)}
 ::-webkit-scrollbar-thumb:hover{background:var(--bronze)}
 

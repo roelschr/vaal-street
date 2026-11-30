@@ -1,6 +1,9 @@
 // A small canvas line chart: several series on one y axis, optional volume bars, hover readout.
-// series: [{label, color, x:[], y:[], width, dash, dots, emphasize}]   bars: {x:[], y:[], color}
+// series: [{label, color, x:[], y:[], width, dash, dots, radius (of a dot), emphasize}]   bars: {x:[], y:[], color}
 // band: {label, x:[], lo:[], hi:[], color}, a faint shaded range drawn under the lines (breaks where either side is missing)
+// y2: {format, tickFormat}: a second y axis, on the left, for the series marked `y2: true`, when two series
+// in different units share the time axis. With `zero`, both axes put zero at the same height, so a line
+// above the zero line is a gain on either axis.
 // Colours come from the CSS tokens in style.css, so the charts follow the page's palette.
 export const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
@@ -13,14 +16,15 @@ function niceTicks(lo, hi, count) {
   return out;
 }
 
-export function drawChart(host, { series, bars, band, xType = 'time', yFormat = String, tickFormat, xFormat, log = false, height }) {
+export function drawChart(host, { series, bars, band, xType = 'time', yFormat = String, tickFormat, xFormat, log = false, height, y2 = null, zero = false }) {
   host.classList.add('chart');
   if (height) host.style.height = height + 'px';
   host.innerHTML = '<canvas></canvas><div class="tip"></div>';
   const canvas = host.firstChild, tip = host.lastChild, ctx = canvas.getContext('2d');
-  const pad = { l: 8, r: 62, t: 10, b: 22 };
+  const pad = { l: y2 ? 62 : 8, r: 62, t: 10, b: 22 };
   const live = series.filter(s => s.y.some(v => v != null));
-  const ys = live.flatMap(s => s.y.filter(v => v != null && (!log || v > 0)));
+  const ys = live.filter(s => !(y2 && s.y2)).flatMap(s => s.y.filter(v => v != null && (!log || v > 0)));
+  const zs = y2 ? live.filter(s => s.y2).flatMap(s => s.y.filter(v => v != null)) : [];
   // The band stays inside the axis, so it never runs off the top or bottom.
   if (band && ys.length) ys.push(...[...band.lo, ...band.hi].filter(v => v != null && (!log || v > 0)));
   const xs = live.flatMap(s => s.x);
@@ -29,10 +33,21 @@ export function drawChart(host, { series, bars, band, xType = 'time', yFormat = 
   let x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys.map(tf)), y1 = Math.max(...ys.map(tf));
   if (x0 === x1) x1 = x0 + 1;
   const margin = (y1 - y0 || Math.abs(y1) * 0.1 || 1) * 0.08; y0 -= margin; y1 += margin;
+  let z0 = zs.length ? Math.min(...zs) : 0, z1 = zs.length ? Math.max(...zs) : 1;
+  const zm = (z1 - z0 || Math.abs(z1) * 0.1 || 1) * 0.08; z0 -= zm; z1 += zm;
+  if (zero && !log) {
+    // The share of each axis below zero; both take the larger, and stretch only as far as that needs.
+    y0 = Math.min(y0, 0); y1 = Math.max(y1, 0); z0 = Math.min(z0, 0); z1 = Math.max(z1, 0);
+    const f = Math.max(-y0 / (y1 - y0 || 1), zs.length ? -z0 / (z1 - z0 || 1) : 0);
+    const fit = (lo, hi) => { const k = Math.max(f > 0 ? -lo / f : 0, f < 1 ? hi / (1 - f) : 0) || 1; return [-f * k, (1 - f) * k]; };
+    [y0, y1] = fit(y0, y1); if (zs.length) [z0, z1] = fit(z0, z1);
+  }
   const barMax = bars ? Math.max(...bars.y.map(v => v || 0), 1e-9) : 0;
   let W = 0, H = 0, hover = null;
   const px = x => pad.l + (x - x0) / (x1 - x0) * (W - pad.l - pad.r);
   const py = y => pad.t + (1 - (tf(y) - y0) / (y1 - y0)) * (H - pad.t - pad.b);
+  const pz = y => pad.t + (1 - (y - z0) / (z1 - z0)) * (H - pad.t - pad.b);
+  const at = s => (y2 && s.y2 ? pz : py);
   const timeLabel = t => {
     const d = new Date(t * 1000), span = x1 - x0;
     return span > 4 * 86400 ? d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
@@ -53,6 +68,13 @@ export function drawChart(host, { series, bars, band, xType = 'time', yFormat = 
       const y = py(v); if (y < pad.t - 1 || y > H - pad.b + 1) continue;
       ctx.strokeStyle = grid; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(pad.l, y + .5); ctx.lineTo(W - pad.r, y + .5); ctx.stroke();
       ctx.fillStyle = dim; ctx.textAlign = 'left'; ctx.fillText((tickFormat || yFormat)(v), W - pad.r + 6, y);
+    }
+    if (y2 && zs.length) {
+      ctx.textAlign = 'right';
+      for (const v of niceTicks(z0, z1, 5)) { const y = pz(v); if (y >= pad.t - 1 && y <= H - pad.b + 1) ctx.fillText((y2.tickFormat || y2.format || String)(v), pad.l - 6, y); }
+    }
+    if (zero && !log && y0 < 0 && y1 > 0) {
+      ctx.strokeStyle = css('--line2'); ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(pad.l, py(0) + .5); ctx.lineTo(W - pad.r, py(0) + .5); ctx.stroke();
     }
     ctx.textAlign = 'center'; ctx.fillStyle = dim;
     const nx = Math.max(2, Math.floor((W - pad.l - pad.r) / 110));
@@ -80,8 +102,9 @@ export function drawChart(host, { series, bars, band, xType = 'time', yFormat = 
     for (const s of live) {
       ctx.strokeStyle = ctx.fillStyle = s.color; ctx.lineWidth = s.width || 1.5; ctx.setLineDash(s.dash || []);
       ctx.globalAlpha = s.alpha ?? 1;
+      const py = at(s);
       if (s.dots) {
-        s.x.forEach((x, i) => { const v = s.y[i]; if (v != null && (!log || v > 0)) { ctx.beginPath(); ctx.arc(px(x), py(v), 1.6, 0, 7); ctx.fill(); } });
+        s.x.forEach((x, i) => { const v = s.y[i]; if (v != null && (!log || v > 0)) { ctx.beginPath(); ctx.arc(px(x), py(v), s.radius || 1.6, 0, 7); ctx.fill(); } });
       } else {
         ctx.beginPath(); let pen = false;
         s.x.forEach((x, i) => {
@@ -110,7 +133,7 @@ export function drawChart(host, { series, bars, band, xType = 'time', yFormat = 
     const anchor = live[0], i = nearest(anchor, x);
     if (i < 0) return;
     hover = anchor.x[i];
-    const rows = live.map(s => { const j = nearest(s, hover); return j < 0 || Math.abs(s.x[j] - hover) > (x1 - x0) / 40 ? '' : `<div><i style="display:inline-block;width:8px;height:8px;border-radius:2px;background:${s.color};margin-right:6px"></i>${s.label} <b>${yFormat(s.y[j])}</b></div>`; }).join('');
+    const rows = live.map(s => { const j = nearest(s, hover); return j < 0 || Math.abs(s.x[j] - hover) > (x1 - x0) / 40 ? '' : `<div><i style="display:inline-block;width:8px;height:8px;border-radius:2px;background:${s.color};margin-right:6px"></i>${s.label} <b>${(y2 && s.y2 ? y2.format || yFormat : yFormat)(s.y[j])}</b></div>`; }).join('');
     const b = band ? band.x.indexOf(hover) : -1;
     const range = b >= 0 && band.lo[b] != null && band.hi[b] != null ? `<div class="muted">${band.label || 'Range'} <b>${yFormat(band.lo[b])} – ${yFormat(band.hi[b])}</b></div>` : '';
     tip.innerHTML = `<div class="muted">${xLabel(hover)}</div>${rows}${range}`;
