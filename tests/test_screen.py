@@ -173,6 +173,7 @@ def test_desk_client_records_through_the_real_api(server):
 
 def test_the_removed_endpoints_are_gone(server):
     # The verdict and the event channel are gone: the companion only records and reports.
+    assert call(f"{server}/api/check", {"item": "Test Orb", "market": "chaos", "side": "buy", "ratio": "1:9"})[0] == 404
     assert call(f"{server}/api/event", {"title": "x"})[0] == 404
 
 

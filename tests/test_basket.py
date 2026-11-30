@@ -1,7 +1,7 @@
 """Baskets: a named list of items priced now and over time, against the synthetic archive's known prices.
 
 Known answers in the fixture's New league at its last hour (see tests/conftest.py and the header of
-tests/test_check.py): the test orb's fair value is about 10.52 Chaos, its Chaos market 9.75 and its
+tests/test_stash.py): the test orb's fair value is about 10.52 Chaos, its Chaos market 9.75 and its
 Divine market 10.71 (10% dearer), so a buyer buys it in the Chaos market. A test shard is 2 Chaos and
 trades only for Chaos. A test ember is 4 Chaos in the Chaos market and 5% cheaper, 3.80, in the Divine
 market; its fair value sits near 3.82, closer to the Divine market, which trades ten times the units.
