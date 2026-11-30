@@ -16,6 +16,7 @@ patient orders fill - check the in-game book before committing size.
 from __future__ import annotations
 
 import dataclasses
+import fractions
 import functools
 import inspect
 import json
@@ -61,6 +62,12 @@ LOT_WINDOW = SWING_WINDOW
 # A flip order states the smallest whole-number ratio within this of its level.
 RATIO_TOLERANCE = pricing.LOT_TOLERANCE
 MAX_SWAPS = 4  # longest round trip `loops` walks; the number of paths grows quickly past this
+# A round trip is run in whole lots (`whole_trip`): it starts with a number of lots of its first order and
+# tries up to this many before giving up on the path.
+MAX_TRIP_LOTS = 400
+# The smallest whole trip that ends in a profit can leave a few units over at some step. A trip at most
+# this many times bigger that leaves nothing over is taken instead: it keeps the whole edge the orders state.
+CLEAN_TRIP_FACTOR = 3
 
 
 def _num(x: Any, digits: int = 6) -> float | None:
@@ -277,40 +284,82 @@ class Costs:
         profit = (row["proceeds"] or 0) - (row["cost"] or 0)
         return row | self._fields(gold, profit, row["sets_per_hour"], len(parts), row["profit_per_hour"], sources)
 
-    def loop(self, row: dict, chaos_id: str | None = None) -> dict:
-        """Per unit of the first item: buy it, swap along the path, sell the last item for Chaos.
+    def loop(self, row: dict) -> dict:
+        """Gold for one whole round trip (`row["trip"]`, see `whole_trip`): every exchange order in it.
 
-        Buying the first item wants it. Each swap wants the next item on the path, in the amount the
-        swap brings (a Divine stop is an order like any other). The sale wants the currency of the
-        market the trip sells in (`sell_market`): Chaos, or the Divines those Chaos are worth at
-        `divine_price` when the dearer market, the one the trip's profit counts on, is the Divine one.
-        A swap with a
-        vendor (a price you entered) is not an exchange order and costs no Gold, and Chaos handed to
-        a vendor never had to be bought.
+        Each step of the trip is one order, and it wants what the step gets: buying the first item
+        wants that many of it, each swap wants the units of the next item it brings (a Divine stop is
+        two orders like any other: one wants the Divines, the next the item bought with them), and
+        the sale wants the Chaos, or the Divines, it brings. A step with a vendor (a price you
+        entered) is not an exchange order and costs no Gold, and a trip that starts with Chaos has no
+        order to buy them. Per 1,000 Gold is the trip's profit over this Gold, so it counts the
+        whole-number orders and the leftovers, as the profit does.
         """
-        chaos_id = chaos_id or self.ref
-        units, parts = 1.0, []
-        via = row.get("via") or ["swap"] * len(row["rates"])
-        first = row["path"][0]["id"]
-        if first != chaos_id:
-            parts.append(self.order(first, 1.0))  # the first item is bought on the exchange
-        for k, rate in enumerate(row["rates"]):
-            units *= rate or 0
-            if via[k] != "vendor":
-                parts.append(self.order(row["path"][k + 1]["id"], units))
-        profit = (row["buy"] or 0) * (row["edge"] or 0)  # per unit of the first item
-        proceeds = (row["buy"] or 0) * (1 + (row["edge"] or 0))  # the last item, sold, in Chaos
-        if row.get("sell_market") == "divine" and row.get("divine_price"):
-            parts.append(self.order(self.bridge, proceeds / row["divine_price"]))
-        else:
-            parts.append(self.order(chaos_id, proceeds))
+        steps = row["trip"]["steps"]
+        parts = [self.order(s["get_id"], s["get"]) for s in steps if s["kind"] != "vendor"]
         gold, sources = self._sum(parts)
-        per_day = row.get("profit_per_day")
-        passes = per_day / profit / DAY if profit > 0 and per_day is not None else None
-        out = self._fields(gold, profit, passes, len(parts),
+        profit, per_day = row["profit_per_trip"], row.get("profit_per_day")
+        trips = per_day / profit / DAY if profit and profit > 0 and per_day is not None else None
+        out = self._fields(gold, profit, trips, len(parts),
                            per_day / DAY if per_day is not None else None, sources)
         out["gold_per_day"] = _num(out["gold_per_hour"] * DAY, 4) if out["gold_per_hour"] is not None else None
         return row | out
+
+
+def whole_trip(steps: list[dict], worth: dict[str, float], cap: float = math.inf,
+               max_lots: int = MAX_TRIP_LOTS) -> dict | None:
+    """The smallest round trip a player can really post, in whole lots, or None.
+
+    `steps` are the trip's orders in turn, each {"kind", "give_id", "get_id", "give_n", "get_n", ...}:
+    one lot gives `give_n` of one thing and gets `get_n` of the next ("29 Chaos for 3 Test Orbs",
+    "14 Test Orbs for 1 Divine"). The first step gives Chaos or Divines and the last gets them;
+    `worth` prices those two in Chaos.
+
+    A trip starts with `lots` lots of the first step. At every later step only whole lots trade, and
+    what does not make a lot stays behind as a leftover, counted as worth nothing. A size is runnable
+    when every step trades at least one lot. The trip taken is the smallest runnable size that ends in
+    a profit; if a size at most `CLEAN_TRIP_FACTOR` times bigger leaves nothing over (and so keeps the
+    whole edge the orders state), that one is taken instead. Sizes whose start costs more than `cap`
+    Chaos (what the thinnest step traded in a day) are not tried, nor sizes past `max_lots`.
+    """
+    first, last = steps[0], steps[-1]
+    start_unit, end_unit = worth[first["give_id"]], worth[last["get_id"]]
+
+    def run(lots: int) -> tuple[list[int], list[int], int] | None:
+        held, done, left = lots * first["give_n"], [], []
+        for s in steps:
+            n = held // s["give_n"]
+            if n < 1:
+                return None
+            done.append(n)
+            left.append(held - n * s["give_n"])
+            held = n * s["get_n"]
+        return done, left, held
+
+    chosen = smallest = None
+    for lots in range(1, max_lots + 1):
+        if lots * first["give_n"] * start_unit > cap or (smallest and lots > CLEAN_TRIP_FACTOR * smallest):
+            break
+        ran = run(lots)
+        if ran is None or ran[2] * end_unit - lots * first["give_n"] * start_unit <= 0:
+            continue
+        smallest = smallest or lots
+        chosen = chosen or lots
+        if not any(ran[1]):
+            chosen = lots
+            break
+    if chosen is None:
+        return None
+    done, left, held = run(chosen)
+    start, proceeds = chosen * first["give_n"] * start_unit, held * end_unit
+    out_steps, leftovers = [], []
+    for s, n, rest in zip(steps, done, left):
+        out_steps.append(s | {"lots": n, "give": n * s["give_n"], "get": n * s["get_n"]})
+        if rest:
+            leftovers.append({"id": s["give_id"], "name": s.get("give_name"), "units": rest})
+    return {"lots": chosen, "steps": out_steps, "leftovers": leftovers,
+            "start_chaos": start, "start_units": chosen * first["give_n"],
+            "proceeds_chaos": proceeds, "profit": proceeds - start}
 
 
 def cycle_hours(plan: dict) -> float:
@@ -1181,7 +1230,6 @@ class Desk:
             "fixed_id": recipe.get("id"), "note": recipe.get("note", ""),
         }
 
-    @_memo
     def loops(self, min_edge: float = 0.03, min_value: float = 200.0, chaos_only: bool = False,
               share: float = 0.1, swaps: int = 3, fixed: list[dict] | None = None,
               costs: Costs | None = None) -> list[dict]:
@@ -1189,9 +1237,27 @@ class Desk:
 
         Each swap uses that market's typical traded rate over the last day; entry is the cheaper of
         an item's own markets and exit the dearer (with `chaos_only`, both are the Chaos market,
-        for purses too small to deal in Divines). `edge` is what comes back per unit put in.
-        Side markets are thin, so `value_24h` - what actually went through the thinnest swap - matters
-        as much as the edge, and `resting_value` says whether orders are waiting there to be taken now.
+        for purses too small to deal in Divines). `edge` is what comes back per unit put in at those
+        rates, as if fractions could be pushed through every step; `rates`, `buy` and `sell` are the
+        same theoretical figures. Side markets are thin, so `value_24h` - what actually went through
+        the thinnest step - matters as much as the edge, and `resting_value` says whether orders are
+        waiting there to be taken now.
+
+        The trip itself is whole (`trip`, see `whole_trip`): every step is a whole-number order, cut
+        as flips cut theirs (the smallest ratio within `RATIO_TOLERANCE`, `pricing.lot_ratio`), and a
+        vendor step is the price you entered. The trip is the smallest number of lots of the first
+        order that a player can push through every step and that ends in a profit, leftovers counted
+        as lost. `start_chaos` is what that first order costs (Divines at the hour's Divine price when
+        the trip buys in the Divine market), `profit_per_trip` what the sale brings back less that, and
+        `whole_edge` the two's ratio - the edge after whole-number rounding. A path whose edge clears
+        `min_edge` but that has no profitable whole trip within `MAX_TRIP_LOTS` lots, or whose
+        smallest one costs more than its thinnest step traded in a day, is not listed;
+        `loops_not_whole` counts those. So `min_edge` below zero lists no losing trip: a trip must
+        end in a profit whatever the minimum.
+
+        Estimated profit (`profit_per_day`, `profit_per_hour`) assumes you take `share` of what went
+        through the thinnest step in the last day, at `whole_edge`, as many trips as that makes,
+        fractions of a trip included: it is a rate, not a promise that one trip fills within the hour.
 
         Paths have up to `swaps` swaps (at most MAX_SWAPS). Two more kinds of swap join them:
 
@@ -1208,17 +1274,31 @@ class Desk:
         Paths through Divine are cut down to the best one per item you start with and per item you buy
         with the Divines, after sorting.
         """
+        # The walk is remembered without the Gold fees: they price a trip, they do not choose it.
+        return [(costs or Costs()).loop(row)
+                for row in self._loop_rows(min_edge, min_value, chaos_only, share, swaps, fixed) if row["trip"]]
+
+    def loops_not_whole(self, min_edge: float = 0.03, min_value: float = 200.0, chaos_only: bool = False,
+                        share: float = 0.1, swaps: int = 3, fixed: list[dict] | None = None) -> int:
+        """How many paths `loops` leaves out because no whole trip of them pays (see `loops`)."""
+        return sum(not row["trip"] for row in self._loop_rows(min_edge, min_value, chaos_only, share, swaps, fixed))
+
+    @_memo
+    def _loop_rows(self, min_edge: float = 0.03, min_value: float = 200.0, chaos_only: bool = False,
+                   share: float = 0.1, swaps: int = 3, fixed: list[dict] | None = None) -> list[dict]:
+        """Every path `loops` walks, listed or not: a row with `trip` None has no profitable whole trip."""
         swaps = max(1, min(int(swaps), MAX_SWAPS))
         r, b = self.legs["r"], self.legs["b"]
         index = self.panel._by_id
         ref, divine = ANCHORS[self.realm]
-        quotes: dict[tuple[str, bool], tuple[float, float, float, float] | None] = {}
+        quotes: dict[tuple[str, bool], tuple | None] = {}
 
-        def quote(item_id: str, chaos_here: bool = False) -> tuple[float, float, float, float] | None:
-            """(entry cost, exit proceeds) for one unit, in reference currency, and the value the market
-            you would buy in and the one you would sell in traded over the last day."""
+        def quote(item_id: str, chaos_here: bool = False) -> tuple | None:
+            """(entry cost, exit proceeds) for one unit, in reference currency, the value the market
+            you would buy in and the one you would sell in traded over the last day, and whether the
+            sale and the purchase are in the Divine market."""
             if item_id == ref:
-                return (1.0, 1.0, math.inf, math.inf)
+                return (1.0, 1.0, math.inf, math.inf, False, False)
             key = (item_id, chaos_here)
             if key not in quotes:
                 i = index.get(item_id)
@@ -1226,17 +1306,19 @@ class Desk:
                 options = [(float(leg.fair[-1, i]), float(leg.flow[i]) * DAY * float(leg.fair[-1, i]), leg is b)
                            for leg in legs if i is not None and self._quotable(leg, i)]
                 if options:
-                    (buy, buy_value, _), (sell, sell_value, for_divines) = min(options), max(options)
-                    # The fifth says whether the sale is in the Divine market: it sets the sale's Gold.
-                    quotes[key] = (buy, sell, buy_value, sell_value, for_divines)
+                    (buy, buy_value, buys_divines), (sell, sell_value, for_divines) = min(options), max(options)
+                    # The last two say which market the sale and the purchase are in: they set their
+                    # orders' currency and the sale's Gold.
+                    quotes[key] = (buy, sell, buy_value, sell_value, for_divines, buys_divines)
                 else:
                     quotes[key] = None
             return quotes[key]
 
         # An edge is (item received, units received per unit given, value traded in a day, hours active,
         # value of the received item resting on offer in the latest hour - what a swap could take at once,
-        # what kind of swap it is, and the recipe key of a vendor price). A swap thinner than `min_value`
-        # cannot carry a path, so it is left out before the walk.
+        # what kind of swap it is, the recipe key of a vendor price, and a vendor price's own whole lot:
+        # units given, units received). A swap thinner than `min_value` cannot carry a path, so it is
+        # left out before the walk.
         edges: dict[str, list[tuple]] = {}
         for m in self.cross:  # both directions of every side market
             pa, pb = self.fair(m["item"]), self.fair(m["quote"])
@@ -1246,9 +1328,9 @@ class Desk:
             if value < min_value or _out_of_line(m["rate"] * pb / pa):
                 continue
             edges.setdefault(m["item"], []).append(
-                (m["quote"], m["rate"], value, m["hours"], float(m.get("quote_resting") or 0) * pb, "swap", None))
+                (m["quote"], m["rate"], value, m["hours"], float(m.get("quote_resting") or 0) * pb, "swap", None, None))
             edges.setdefault(m["quote"], []).append(
-                (m["item"], 1 / m["rate"], value, m["hours"], float(m.get("item_resting") or 0) * pa, "swap", None))
+                (m["item"], 1 / m["rate"], value, m["hours"], float(m.get("item_resting") or 0) * pa, "swap", None, None))
         if not chaos_only:
             for i, item_id in enumerate(self.panel.items):
                 if item_id in (ref, divine) or not (self._quotable(b, i) and self._quotable(r, i)):
@@ -1261,19 +1343,53 @@ class Desk:
                 # Rates are in Divines, so a pair of Divine swaps comes to the ratio of the two Divine
                 # markets and the Divine price itself cancels.
                 edges.setdefault(item_id, []).append(
-                    (divine, price / self.bridge, value, hours, float(np.nan_to_num(b.bid_value[i])), "divine", None))
+                    (divine, price / self.bridge, value, hours, float(np.nan_to_num(b.bid_value[i])), "divine", None, None))
                 edges.setdefault(divine, []).append(
-                    (item_id, self.bridge / price, value, hours, float(np.nan_to_num(b.ask_units[i])) * price, "divine", None))
+                    (item_id, self.bridge / price, value, hours, float(np.nan_to_num(b.ask_units[i])) * price, "divine", None, None))
         for v in fixed or []:
             if v["kind"] == "vendor" and len(v["inputs"]) == 1:
                 pay, units = v["inputs"][0]
+                # The vendor's own price is the lot; a count typed with decimals is scaled to whole units.
+                lot = fractions.Fraction(str(float(units))) / fractions.Fraction(str(float(v["gives"])))
+                lot = lot.limit_denominator(1000)
                 edges.setdefault(pay, []).append(
                     (v["output"], float(v["gives"]) / float(units), math.inf, DAY, math.inf, "vendor",
-                     fixed_key("vendor", v["inputs"], v["output"], v["gives"])))
+                     fixed_key("vendor", v["inputs"], v["output"], v["gives"]), (lot.numerator, lot.denominator)))
 
         out = []
+        worth = {ref: 1.0, divine: self.bridge}
 
-        def emit(path: list[str], rates: list[float], hows: list[str], keys: list[str],
+        def order_step(kind: str, give: str, get: str, price: float, market: str | None) -> dict:
+            """One whole-number order: `price` is units of `give` per unit of `get`."""
+            give_n, get_n = pricing.lot_ratio(price, RATIO_TOLERANCE)
+            return {"kind": kind, "give_id": give, "give_name": self._name(give), "give_n": give_n,
+                    "get_id": get, "get_name": self._name(get), "get_n": get_n, "market": market}
+
+        def trip_steps(path: list[str], rates: list[float], hows: list[str], lots: list, start, end) -> list[dict]:
+            """The orders of a path, in turn: buy the first item, each swap, sell the last."""
+            steps = []
+            if path[0] != ref:
+                market = "divine" if start[5] else "chaos"
+                cur = divine if start[5] else ref
+                steps.append(order_step("buy", cur, path[0], start[0] / worth[cur], market))
+            for k, rate in enumerate(rates):
+                if hows[k] == "vendor":
+                    steps.append({"kind": "vendor", "give_id": path[k], "give_name": self._name(path[k]),
+                                  "give_n": lots[k][0], "get_id": path[k + 1], "get_name": self._name(path[k + 1]),
+                                  "get_n": lots[k][1], "market": None})
+                else:
+                    steps.append(order_step(hows[k], path[k], path[k + 1], 1 / rate,
+                                            "divine" if hows[k] == "divine" else None))
+            if path[-1] != ref:
+                market = "divine" if end[4] else "chaos"
+                cur = divine if end[4] else ref
+                # A sale gives items for currency: cut it as the currency's price per item, then turn it round.
+                sale = order_step("sell", cur, path[-1], end[1] / worth[cur], market)
+                steps.append(sale | {"give_id": sale["get_id"], "give_name": sale["get_name"], "give_n": sale["get_n"],
+                                     "get_id": sale["give_id"], "get_name": sale["give_name"], "get_n": sale["give_n"]})
+            return steps
+
+        def emit(path: list[str], rates: list[float], hows: list[str], keys: list[str], lots: list,
                  value: float, hours: int, resting: float) -> None:
             start, end = quote(path[0], hows[0] == "divine"), quote(path[-1], hows[-1] == "divine")
             if not start or not end:
@@ -1299,31 +1415,43 @@ class Desk:
                 cut = math.prod(rates[: k - 1]) * before[1] / first[0] - 1
                 if edge <= cut + 1e-9:
                     return
-            give, get = pricing.nice_ratio(1 / rates[0], max_units=200)  # first swap: `give` of A for `get` of B
-            out.append({
+            trip = whole_trip(trip_steps(path, rates, hows, lots, start, end), worth, cap=value)
+            row = {
                 "path": [{"id": item_id, "name": self._name(item_id)} for item_id in path],
                 "rates": [_num(rate) for rate in rates],
                 "buy": _num(start[0]), "sell": _num(end[1]), "edge": _num(edge, 4),
-                # The market the last item is sold in, and the Divine's price there: a sale for Divines
-                # pays Gold per Divine asked for, not per Chaos (`Costs.loop`).
-                "sell_market": "divine" if len(end) > 4 and end[4] else "chaos", "divine_price": _num(self.fair(divine)),
-                "first_swap": {"give": give, "get": get},
-                "lot_cost": _num(give * start[0], 4),
+                # The markets the first item is bought in and the last item sold in, and the Divine's price.
+                "buy_market": "divine" if start[5] else "chaos",
+                "sell_market": "divine" if end[4] else "chaos", "divine_price": _num(self.bridge),
                 "value_24h": _num(value), "hours": int(hours),
                 # Orders already waiting on the other side of the thinnest swap, at the latest hour's low point.
                 "resting_value": _num(resting, 4),
-                # If you took `share` of what went through the thinnest swap at these rates.
-                "profit_per_day": _num(share * value * edge, 4),
-                "profit_per_hour": _num(share * value * edge / DAY, 4),  # the unit flips and conversions use
                 "swaps": len(rates), "via": list(hows),
                 "recipe_key": recipe_key("loop", path), "vendor_keys": [k for k in keys if k],
-            })
+                "trip": None, "profit_per_day": None, "profit_per_hour": None,
+            }
+            if trip:
+                whole_edge = trip["profit"] / trip["start_chaos"]
+                for leftover in trip["leftovers"]:
+                    leftover["worth"] = _num(leftover["units"] * (self.fair(leftover["id"]) or math.nan), 4)
+                row.update({
+                    "trip": trip | {"start_chaos": _num(trip["start_chaos"], 6),
+                                    "proceeds_chaos": _num(trip["proceeds_chaos"], 6), "profit": _num(trip["profit"], 6)},
+                    "start_chaos": _num(trip["start_chaos"], 6),
+                    # What the first order pays, in the currency it pays: Chaos, or Divines.
+                    "start_units": trip["start_units"], "start_currency": "Divine" if trip["steps"][0]["give_id"] == divine else "Chaos",
+                    "profit_per_trip": _num(trip["profit"], 6), "whole_edge": _num(whole_edge, 4),
+                    # If you took `share` of what went through the thinnest step, at the edge whole trips keep.
+                    "profit_per_day": _num(share * value * whole_edge, 4),
+                    "profit_per_hour": _num(share * value * whole_edge / DAY, 4),  # the unit flips and conversions use
+                })
+            out.append(row)
 
-        def walk(path, rates, hows, keys, value, hours, resting) -> None:
-            for to, rate, v, h, rest, how, key in edges.get(path[-1], ()):
+        def walk(path, rates, hows, keys, lots, value, hours, resting) -> None:
+            for to, rate, v, h, rest, how, key, lot in edges.get(path[-1], ()):
                 if to in path or (how == "divine" and path[0] == divine):
                     continue
-                step = (path + [to], rates + [rate], hows + [how], keys + [key],
+                step = (path + [to], rates + [rate], hows + [how], keys + [key], lots + [lot],
                         min(value, v), min(hours, h), min(resting, rest))
                 if not (how == "divine" and to == divine):  # Divine is never where a path ends
                     emit(*step)
@@ -1331,8 +1459,9 @@ class Desk:
                     walk(*step)
 
         for start in list(edges):
-            walk([start], [], [], [], math.inf, DAY, math.inf)
-        out.sort(key=lambda row: -(row["profit_per_day"] or 0))
+            walk([start], [], [], [], [], math.inf, DAY, math.inf)
+        # Trips that pay in whole lots first, by what they earn; then the paths that do not.
+        out.sort(key=lambda row: (row["trip"] is None, -(row["profit_per_day"] or 0)))
         # Divine markets are deep, and one item that is cheap through Divines pairs with every item
         # that is dear through them, so Divine paths would crowd out everything else. Keep the best
         # one per item you start with and per item you buy with the Divines.
@@ -1346,7 +1475,7 @@ class Desk:
                     continue
                 seen.update((start, bought))
             kept.append(row)
-        return [(costs or Costs()).loop(row, ref) for row in kept]
+        return kept
 
     def triangles(self, min_value: float = 500.0) -> list[dict]:
         """Item-vs-item markets whose traded rate disagrees with the two items' own prices."""

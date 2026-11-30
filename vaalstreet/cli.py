@@ -14,7 +14,7 @@ import time
 
 from vaalstreet import archive, items
 from vaalstreet.db import connect, has_data
-from vaalstreet.ingest import ingest
+from vaalstreet.ingest import ANCHORS, ingest
 from vaalstreet.paths import REALMS, data_dir
 
 HOUR = 3600
@@ -440,14 +440,46 @@ def _arb(args: argparse.Namespace) -> None:
         for note in notes:
             print(f"  {note}")
 
-    loops = desk.loops(share=args.share, swaps=args.swaps, fixed=fixed)
+    from vaalstreet import fees
+
+    costs = ledger.costs(desk.league, fees.by_item(data_dir(), "poe1"))
+    loops = desk.loops(share=args.share, swaps=args.swaps, fixed=fixed, costs=costs)
     for r in loops:
         r["route"] = " -> ".join(step["name"] for step in r["path"])
+        r["start"] = (f"{r['start_units']} Divine{'s' if r['start_units'] != 1 else ''}"
+                      if r["start_currency"] == "Divine" else f"{r['start_chaos']:,.0f} c")
         r["checked"] = check(r)
-    print(f"\nRound trips of up to {args.swaps} swaps")
-    _table(loops, [("route", "Route", ""), ("edge", "Edge", ".1%"), ("value_24h", "Thinnest swap/day", ",.0f"),
-                   ("resting_value", "Resting now", ",.0f"), ("profit_per_hour", "c/hour", ",.1f"),
+    print(f"\nRound trips of up to {args.swaps} swaps, each as its smallest whole trip "
+          f"(leftovers count as lost)")
+    _table(loops, [("route", "Route", ""), ("start", "To start", ""), ("gold", "Gold", ",.0f"),
+                   ("profit_per_trip", "Profit/trip", ",.1f"), ("whole_edge", "Edge", ".1%"),
+                   ("profit_per_hour", "c/hour", ",.1f"), ("chaos_per_1000_gold", "c/1000 Gold", ",.1f"),
+                   ("value_24h", "Thinnest/day", ",.0f"), ("resting_value", "Resting now", ",.0f"),
                    ("checked", "In game", "")], args.rows)
+    for r in loops[: min(args.rows, 5)]:
+        print(f"  {r['route']}: {trip_text(r['trip'])}")
+    skipped = desk.loops_not_whole(share=args.share, swaps=args.swaps, fixed=fixed)
+    if skipped:
+        print(f"  {skipped} more path{'s' if skipped != 1 else ''} pay only on paper: no whole trip of "
+              f"{'them' if skipped != 1 else 'it'} ends in a profit, or it is bigger than its market trades in a day.")
+
+
+def trip_text(trip: dict) -> str:
+    """A whole round trip as steps a player can follow: "1. Buy 42 Test Shard for 84 Chaos Orb. 2. ..."."""
+    words = []
+    for k, s in enumerate(trip["steps"], 1):
+        give, get = f"{s['give']:g} {s['give_name']}", f"{s['get']:g} {s['get_name']}"
+        # Half of a Divine stop is a sale for Divines or a purchase with them, in the item's Divine market.
+        if s["kind"] == "buy" or (s["kind"] == "divine" and s["give_id"] == ANCHORS["poe1"][1]):
+            words.append(f"{k}. Buy {get} for {give}.")
+        elif s["kind"] in ("sell", "divine"):
+            words.append(f"{k}. Sell {give} for {get}.")
+        elif s["kind"] == "vendor":
+            words.append(f"{k}. Buy {get} from the vendor for {give}.")
+        else:
+            words.append(f"{k}. Swap {give} for {get}.")
+    left = ", ".join(f"{x['units']:g} {x['name']}" for x in trip["leftovers"]) or "none"
+    return " ".join(words) + f" Left over: {left}."
 
 
 def _outside_rows(desk, ledger, share: float) -> list[dict]:

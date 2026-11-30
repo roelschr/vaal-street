@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from conftest import ITEM, NEW
-from vaalstreet.desk import Costs, Desk, session_plan
+from vaalstreet.desk import Costs, Desk, session_plan, whole_trip
 from vaalstreet.ingest import CHAOS, DIVINE
 
 
@@ -96,17 +96,15 @@ def test_conversion_and_round_trip_gold(desk):
     assert all(r["gold"] is None for r in desk.conversions())
 
     loops = desk.loops(costs=one)
-    assert loops
-    trip = loops[0]
-    # Per unit of the first item: buy it (1), then each swap wants what it brings, and the sale
-    # wants the Chaos the trip ends with, or the Divines those are worth when it sells for Divines.
-    expected, units = 1.0, 1.0
-    for rate in trip["rates"]:
-        units *= rate
-        expected += units
-    proceeds = trip["buy"] * (1 + trip["edge"])
-    expected += proceeds / trip["divine_price"] if trip["sell_market"] == "divine" else proceeds
-    assert trip["gold"] == pytest.approx(expected, rel=1e-3) and trip["orders"] == len(trip["path"]) + 1
+    trip = next(r for r in loops if r["via"] == ["divine", "divine"])
+    # The whole trip of test_models' Divine stop: buy 42 orbs, sell them for 3 Divines, buy 117 embers with
+    # those and sell the embers for 468 Chaos. At 1 Gold for anything wanted: 42 + 3 + 117 + 468 = 630 Gold
+    # in four orders, for a profit of 468 - 406 = 62 Chaos.
+    assert [s["get"] for s in trip["trip"]["steps"]] == [42, 3, 117, 468]
+    assert trip["gold"] == 630 and trip["orders"] == 4 and trip["profit_per_trip"] == 62
+    assert trip["chaos_per_1000_gold"] == pytest.approx(1000 * 62 / 630, rel=1e-3)
+    # Gold an hour: the trips an hour that Est. / hour assumes, times the Gold of one.
+    assert trip["gold_per_hour"] == pytest.approx(630 * trip["profit_per_hour"] / 62, rel=1e-3)
     first = trip["path"][0]["id"]
     partial = desk.loops(costs=Costs({first: {"gold_per_unit": 1.0, "trades": 1}}))
     same = next(r for r in partial if r["path"] == trip["path"])
@@ -208,11 +206,28 @@ def test_under_a_gold_budget_a_stake_is_no_bigger_than_its_market_turns_over():
 def test_a_trip_or_recipe_that_ends_in_divines_pays_the_divine_fee():
     # Known fees: 10 Gold an item, half a Gold a Chaos, 50 a Divine.
     costs = Costs(table={"a": 10.0, "b": 10.0, CHAOS: 0.5, DIVINE: 50.0})
-    trip = {"path": [{"id": "a"}, {"id": "b"}], "rates": [2.0], "buy": 100.0, "edge": 0.2, "profit_per_day": 240.0}
-    # Buy one "a" (10), swap it for two "b" (20), sell them for 120 Chaos: 60 Gold when asked for in Chaos.
-    assert costs.loop(trip | {"sell_market": "chaos", "divine_price": 150.0})["gold"] == pytest.approx(90)
-    # The same 120 Chaos asked for as 0.8 Divines at 150 Chaos a Divine: 0.8 x 50 = 40 Gold.
-    assert costs.loop(trip | {"sell_market": "divine", "divine_price": 150.0})["gold"] == pytest.approx(70)
+    worth = {CHAOS: 1.0, DIVINE: 150.0}
+
+    def step(kind, give, give_n, get, get_n):
+        return {"kind": kind, "give_id": give, "give_n": give_n, "get_id": get, "get_n": get_n}
+
+    # Buy "a" at "5 Chaos for 1", swap "1 a for 2 b", sell "1 b for 3 Chaos": one lot of each is a trip,
+    # 5 Chaos in and 6 back. Gold: the purchase wants 1 a (10), the swap 2 b (20), the sale 6 Chaos (3).
+    steps = [step("buy", CHAOS, 5, "a", 1), step("swap", "a", 1, "b", 2), step("sell", "b", 1, CHAOS, 3)]
+    trip = whole_trip(steps, worth)
+    assert (trip["lots"], trip["start_chaos"], trip["profit"]) == (1, 5, 1)
+    row = costs.loop({"trip": trip, "profit_per_trip": 1.0, "profit_per_day": 24.0})
+    assert row["gold"] == 33 and row["orders"] == 3 and row["chaos_per_1000_gold"] == pytest.approx(1000 / 33, rel=1e-3)
+    assert row["gold_per_hour"] == pytest.approx(33), "one trip an hour"
+    # Sold for Divines instead, "50 b for 1 Divine": 25 lots to start (125 Chaos, 25 a, 50 b) for one Divine
+    # worth 150. The sale asks for 1 Divine, 50 Gold, where 150 Chaos would have cost 75.
+    steps[-1] = step("sell", "b", 50, DIVINE, 1)
+    trip = whole_trip(steps, worth)
+    assert (trip["lots"], trip["start_chaos"], trip["profit"]) == (25, 125, 25)
+    assert costs.loop({"trip": trip, "profit_per_trip": 25.0, "profit_per_day": 25.0})["gold"] == 250 + 500 + 50
+    # A vendor step is not an exchange order: a vendor selling "a" for 5 Chaos instead of the purchase.
+    steps[0] = step("vendor", CHAOS, 5, "a", 1)
+    assert costs.loop({"trip": whole_trip(steps, worth), "profit_per_trip": 25.0, "profit_per_day": 25.0})["gold"] == 500 + 50
     # A recipe that gives a Divine Orb: the inputs are bought (3 x 10) and nothing is sold.
     row = {"id": "a", "need": 3, "reward_id": DIVINE, "proceeds": 150.0, "cost": 120.0, "sets_per_hour": 1.0,
            "profit_per_hour": 30.0}
@@ -250,16 +265,18 @@ def test_gold_for_vendor_swaps_divine_stops_and_your_recipes(desk):
     costs = Costs(fees)
     # A made-up vendor sells an orb for 5 Chaos: no order to buy the Chaos, none for the vendor, one
     # to sell the orb, which wants Chaos. Per Chaos handed over: 0.5 Gold for each Chaos the sale brings.
+    # The orb sells in its Chaos market as "3 for 29 Chaos", so the trip is 15 Chaos for three orbs, sold for
+    # 29: 0.5 x 29 = 14.5 Gold, for a profit of 14.
     vendor = [{"kind": "vendor", "inputs": [(CHAOS, 5)], "output": ITEM, "gives": 1}]
     row = next(r for r in desk.loops(min_value=10, chaos_only=True, fixed=vendor, costs=costs) if r["via"] == ["vendor"])
-    assert row["gold"] == pytest.approx(0.5 * row["buy"] * (1 + row["edge"]), rel=1e-3)
+    assert [(s["kind"], s["give"], s["get"]) for s in row["trip"]["steps"]] == [("vendor", 15, 3), ("sell", 3, 29)]
+    assert row["gold"] == 14.5 and row["profit_per_trip"] == 14 and row["start_chaos"] == 15
     assert row["orders"] == 1 and [s["id"] for s in row["gold_sources"]] == [CHAOS]
 
-    # Orb -> Divine -> ember, per orb: buy the orb (10), ask Divines for it (50 x Divines per orb), ask
-    # embers for the Divines (3 x embers per orb), sell the embers (0.5 x the Chaos they bring). Four orders.
+    # Orb -> Divine -> ember as one whole trip (see test_models): buy 42 orbs (10 each), ask 3 Divines for them
+    # (50 each), ask 117 embers for the Divines (3 each), sell the embers for 468 Chaos (0.5 each). Four orders.
     row = next(r for r in desk.loops(min_value=10, costs=costs) if "divine" in r["via"])
-    divines, embers = row["rates"][0], row["rates"][0] * row["rates"][1]
-    assert row["gold"] == pytest.approx(10 + 50 * divines + 3 * embers + 0.5 * row["buy"] * (1 + row["edge"]), rel=1e-3)
+    assert row["gold"] == pytest.approx(42 * 10 + 3 * 50 + 117 * 3 + 468 * 0.5)
     assert row["orders"] == 4 and row["gold_per_day"] is not None
 
     # Your recipe: 2 cards + 1 shard + 4 Chaos make 1 orb. Gold = 2 x 1 + 1 x 2 (no order for Chaos),
