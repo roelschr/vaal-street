@@ -73,7 +73,8 @@ def take(ledger: Ledger, desk: Desk, kind: str = "auto", note: str = "") -> int 
         bridge=bridge, stash_value=pictures["stash"][1], positions_value=pictures["positions"][1],
         stash_unpriced=pictures["stash"][2], positions_unpriced=pictures["positions"][2],
         realized=_num(sum(p["realized"] for p in positions.values())),
-        loot=_num(sum(p["loot"] for p in positions.values())), note=note)
+        # Stored in the snapshot's `loot` column: what units sold beyond the holdings brought in.
+        loot=_num(sum(p["unbought"] for p in positions.values())), note=note)
 
 
 def _prices(snapshot: dict) -> dict[str, float | None]:

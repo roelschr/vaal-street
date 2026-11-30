@@ -1,6 +1,6 @@
 """Your records as CSV files, for a spreadsheet.
 
-The ledger's tables (trades, positions, orders, items you made, and the stash) can be saved as
+The ledger's tables (trades, orders and the stash) can be saved as
 CSV from the Ledger page or with `vaalstreet export`. The rows come from what the page's own API
 answers (`App.export`), so a number in the file is the number on the page. This module only
 writes them: it is a file on your machine, and nothing is uploaded.
@@ -18,15 +18,12 @@ import io
 import re
 from datetime import datetime, timezone
 
-KINDS = ("trades", "positions", "orders", "made", "stash")
+KINDS = ("trades", "orders", "stash")
 HEADERS = {
     "trades": ["Time (UTC)", "Unix time", "Item", "Item id", "Side", "Units", "Price each (Chaos)", "Gold", "Note",
-               "Order id", "Units with no recorded cost"],
-    "positions": ["Item", "Item id", "Units", "Average cost (Chaos)", "Fair value now (Chaos)", "Value (Chaos)",
-                  "Unrealised (Chaos)", "Realised (Chaos)", "Of which loot (Chaos)"],
+               "Order id"],
     "orders": ["Created (UTC)", "Item", "Item id", "Side", "Market", "Ratio items", "Ratio currency", "Units", "Filled",
                "Gold", "Status"],
-    "made": ["Time (UTC)", "Used", "Got", "Note"],
     "stash": ["Item", "Item id", "Units", "Last counted (UTC)", "Worth (Chaos)", "Low (Chaos)", "High (Chaos)",
               "Chaos-market value (Chaos)", "Divine-market value (Chaos)", "Better market"],
 }

@@ -48,7 +48,7 @@ def league_hours(con: duckdb.DuckDBPyConnection, league: str) -> tuple[int, int]
 class PracticeLedger:
     """The ledger the server uses during a rehearsal: practice activity in one file, game facts in the other.
 
-    Trades, items you made, orders, fills and the stash are practice: they go to
+    Trades, orders, fills and the stash are practice: they go to
     `rehearsal.sqlite`. Your settings, the Gold fees your real trades taught the desk, your own recipes and
     vendor prices, recipe checks, the watchlist, your baskets and the screen check's corrections are facts about the
     game and about you, not practice: they are read from the real ledger, and a change to them made during a
@@ -57,7 +57,7 @@ class PracticeLedger:
 
     FACTS = frozenset({
         "get", "set", "settings", "costs", "gold_fees", "fixed_conversions", "add_fixed", "delete_fixed",
-        "recipe_checks", "check_recipe", "delete_recipe_check", "watchlist", "watch",
+        "recipe_checks", "check_recipe", "delete_recipe_check", "clear_recipe_check", "watchlist", "watch",
         "baskets", "add_basket", "delete_basket",
         "screen_corrections", "set_screen_correction", "delete_screen_correction",
     })
@@ -182,8 +182,8 @@ class Rehearsal:
         unpriced = []
         for item_id, p in self.ledger.positions(self.league).items():
             # A practice sale of units never bought in practice is not a result: nothing is looted here.
-            realized += p["realized"] - p["loot"]
-            unbought += p["loot"]
+            realized += p["realized"] - p["unbought"]
+            unbought += p["unbought"]
             cost += p["cost"]
             mark = desk.fair(item_id)
             if mark is None:
