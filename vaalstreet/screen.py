@@ -269,7 +269,7 @@ def parse_screen(text: str | Iterable[str], names: Iterable[str],
 
     ratio_at = _label(lines, "marketratio")
     search = lines[ratio_at:] if ratio_at is not None else lines
-    # The offer to judge is the player's own: the amounts typed either side of the ratio on the names'
+    # The offer read is the player's own: the amounts typed either side of the ratio on the names'
     # row, else that row's ratio (the market's suggestion until the player types). Only when neither
     # is read does the market's ratio at the top of the window count.
     want_amount, have_amount = _row_amounts(lines, want_k, have_k)
@@ -314,7 +314,7 @@ def parse_screen(text: str | Iterable[str], names: Iterable[str],
     elif want_cur:
         item, market, side = have, want_cur, "sell"
     else:
-        raise ScreenError(f"Neither side is Chaos or Divine ({want} for {have}); the desk only judges offers "
+        raise ScreenError(f"Neither side is Chaos or Divine ({want} for {have}); the desk only records orders "
                           "priced in Chaos or Divine.")
     item_side, money_side = (want_units, have_units) if side == "buy" else (have_units, want_units)
     ratio = f"{item_side:g}:{money_side:g}"

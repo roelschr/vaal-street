@@ -84,7 +84,7 @@ TYPED = ["MARKETRATIO", "IWANT", "1:3.42", "I HAVE", "Kir", "a", "Hel", "Stacked
 DECK = ["Stacked Deck"]
 
 
-def test_typed_amounts_are_the_offer_judged_and_the_gold_is_read():
+def test_typed_amounts_are_the_offer_read_and_the_gold_is_read():
     r = screen.parse_screen(TYPED, DECK)
     # Known answer: your own order, 13 for 43, not the market's 1 : 3.42.
     assert (r.item, r.side, r.item_units, r.currency_units) == ("Stacked Deck", "buy", 13, 43)
@@ -165,7 +165,7 @@ def test_no_stock_says_so_and_amounts_still_read():
 
 
 def test_amounts_that_do_not_give_the_shown_ratio_are_not_amounts():
-    # "11" read for "1": 11 for 43 is not 1 : 3.31, so no amounts, and the row's own ratio is judged.
+    # "11" read for "1": 11 for 43 is not 1 : 3.31, so no amounts, and the row's own ratio is read.
     lines = [("11" if ln == "13" else ln) for ln in TYPED]
     r = screen.parse_screen(lines, DECK)
     assert (r.want_amount, r.have_amount) == (None, None) and (r.item_units, r.currency_units) == (1, 3.31)

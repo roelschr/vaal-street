@@ -2,8 +2,8 @@
 
 `vaalstreet report` writes a self-contained HTML file that a player can read
 without the desk, and that the user may publish wherever they like. The page is
-built for sharing, so it holds only market data: no ledger, stash, watchlist or
-alerts, no item icons or other GGG assets, no fonts or scripts from elsewhere.
+built for sharing, so it holds only market data: no ledger, stash or watchlist,
+no item icons or other GGG assets, no fonts or scripts from elsewhere.
 Its only links are the project and the data credits. The command writes a local
 folder and never uploads anything.
 
