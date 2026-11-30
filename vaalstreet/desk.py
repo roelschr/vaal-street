@@ -319,8 +319,9 @@ def whole_trip(steps: list[dict], worth: dict[str, float], cap: float = math.inf
     what does not make a lot stays behind as a leftover, counted as worth nothing. A size is runnable
     when every step trades at least one lot. The trip taken is the smallest runnable size that ends in
     a profit; if a size at most `CLEAN_TRIP_FACTOR` times bigger leaves nothing over (and so keeps the
-    whole edge the orders state), that one is taken instead. Sizes whose start costs more than `cap`
-    Chaos (what the thinnest step traded in a day) are not tried, nor sizes past `max_lots`.
+    whole edge the orders state), that one is taken instead, and the smallest one that pays is kept
+    beside it as `smaller`. Sizes whose start costs more than `cap` Chaos (what the thinnest step
+    traded in a day) are not tried, nor sizes past `max_lots`.
     """
     first, last = steps[0], steps[-1]
     start_unit, end_unit = worth[first["give_id"]], worth[last["get_id"]]
@@ -336,6 +337,9 @@ def whole_trip(steps: list[dict], worth: dict[str, float], cap: float = math.inf
             held = n * s["get_n"]
         return done, left, held
 
+    # Leftovers only lose, so a trip can never beat what its orders state with nothing left over.
+    if math.prod(s["get_n"] for s in steps) * end_unit <= math.prod(s["give_n"] for s in steps) * start_unit:
+        return None
     chosen = smallest = None
     for lots in range(1, max_lots + 1):
         if lots * first["give_n"] * start_unit > cap or (smallest and lots > CLEAN_TRIP_FACTOR * smallest):
@@ -350,16 +354,22 @@ def whole_trip(steps: list[dict], worth: dict[str, float], cap: float = math.inf
             break
     if chosen is None:
         return None
-    done, left, held = run(chosen)
-    start, proceeds = chosen * first["give_n"] * start_unit, held * end_unit
-    out_steps, leftovers = [], []
-    for s, n, rest in zip(steps, done, left):
-        out_steps.append(s | {"lots": n, "give": n * s["give_n"], "get": n * s["get_n"]})
-        if rest:
-            leftovers.append({"id": s["give_id"], "name": s.get("give_name"), "units": rest})
-    return {"lots": chosen, "steps": out_steps, "leftovers": leftovers,
-            "start_chaos": start, "start_units": chosen * first["give_n"],
-            "proceeds_chaos": proceeds, "profit": proceeds - start}
+
+    def trip(lots: int) -> dict:
+        done, left, held = run(lots)
+        start, proceeds = lots * first["give_n"] * start_unit, held * end_unit
+        out_steps, leftovers = [], []
+        for s, n, rest in zip(steps, done, left):
+            out_steps.append(s | {"lots": n, "give": n * s["give_n"], "get": n * s["get_n"]})
+            if rest:
+                leftovers.append({"id": s["give_id"], "name": s.get("give_name"), "units": rest})
+        return {"lots": lots, "steps": out_steps, "leftovers": leftovers,
+                "start_chaos": start, "start_units": lots * first["give_n"],
+                "proceeds_chaos": proceeds, "profit": proceeds - start}
+
+    # The smallest trip that pays rides along when a bigger one with nothing over was preferred: a purse
+    # too small for the bigger trip can still run it (`smaller`).
+    return trip(chosen) | {"smaller": trip(smallest) if smallest != chosen else None}
 
 
 def cycle_hours(plan: dict) -> float:
@@ -1249,7 +1259,9 @@ class Desk:
         order that a player can push through every step and that ends in a profit, leftovers counted
         as lost. `start_chaos` is what that first order costs (Divines at the hour's Divine price when
         the trip buys in the Divine market), `profit_per_trip` what the sale brings back less that, and
-        `whole_edge` the two's ratio - the edge after whole-number rounding. A path whose edge clears
+        `whole_edge` the two's ratio - the edge after whole-number rounding. When a bigger trip that leaves
+        nothing over was preferred to the smallest one that pays, `smaller` is the same row with that
+        smallest trip, for a purse the bigger one does not fit. A path whose edge clears
         `min_edge` but that has no profitable whole trip within `MAX_TRIP_LOTS` lots, or whose
         smallest one costs more than its thinnest step traded in a day, is not listed;
         `loops_not_whole` counts those. So `min_edge` below zero lists no losing trip: a trip must
@@ -1275,7 +1287,8 @@ class Desk:
         with the Divines, after sorting.
         """
         # The walk is remembered without the Gold fees: they price a trip, they do not choose it.
-        return [(costs or Costs()).loop(row)
+        costs = costs or Costs()
+        return [costs.loop(row) | {"smaller": costs.loop(row["smaller"]) if row["smaller"] else None}
                 for row in self._loop_rows(min_edge, min_value, chaos_only, share, swaps, fixed) if row["trip"]]
 
     def loops_not_whole(self, min_edge: float = 0.03, min_value: float = 200.0, chaos_only: bool = False,
@@ -1349,19 +1362,27 @@ class Desk:
         for v in fixed or []:
             if v["kind"] == "vendor" and len(v["inputs"]) == 1:
                 pay, units = v["inputs"][0]
-                # The vendor's own price is the lot; a count typed with decimals is scaled to whole units.
-                lot = fractions.Fraction(str(float(units))) / fractions.Fraction(str(float(v["gives"])))
-                lot = lot.limit_denominator(1000)
+                # The vendor's own price is the lot, as entered: "10 Chaos for 2" is not "5 for 1" at a vendor
+                # that sells only pairs. A count typed with decimals is scaled to whole units.
+                if float(units).is_integer() and float(v["gives"]).is_integer():
+                    lot = (int(units), int(v["gives"]))
+                else:
+                    ratio = (fractions.Fraction(str(float(units))) / fractions.Fraction(str(float(v["gives"])))).limit_denominator(1000)
+                    lot = (ratio.numerator, ratio.denominator)
                 edges.setdefault(pay, []).append(
                     (v["output"], float(v["gives"]) / float(units), math.inf, DAY, math.inf, "vendor",
-                     fixed_key("vendor", v["inputs"], v["output"], v["gives"]), (lot.numerator, lot.denominator)))
+                     fixed_key("vendor", v["inputs"], v["output"], v["gives"]), lot))
 
         out = []
         worth = {ref: 1.0, divine: self.bridge}
 
+        ratios: dict[float, tuple[int, int]] = {}  # the same step recurs on many paths
+
         def order_step(kind: str, give: str, get: str, price: float, market: str | None) -> dict:
             """One whole-number order: `price` is units of `give` per unit of `get`."""
-            give_n, get_n = pricing.lot_ratio(price, RATIO_TOLERANCE)
+            if price not in ratios:
+                ratios[price] = pricing.lot_ratio(price, RATIO_TOLERANCE)
+            give_n, get_n = ratios[price]
             return {"kind": kind, "give_id": give, "give_name": self._name(give), "give_n": give_n,
                     "get_id": get, "get_name": self._name(get), "get_n": get_n, "market": market}
 
@@ -1388,6 +1409,24 @@ class Desk:
                 steps.append(sale | {"give_id": sale["get_id"], "give_name": sale["get_name"], "give_n": sale["get_n"],
                                      "get_id": sale["give_id"], "get_name": sale["give_name"], "get_n": sale["give_n"]})
             return steps
+
+        def trip_fields(trip: dict, taken_per_day: float) -> dict:
+            """A row's fields for one whole trip; `taken_per_day` is your share of the thinnest step, in Chaos."""
+            whole_edge = trip["profit"] / trip["start_chaos"]
+            for leftover in trip["leftovers"]:
+                leftover["worth"] = _num(leftover["units"] * (self.fair(leftover["id"]) or math.nan), 4)
+            return {
+                "trip": trip | {"start_chaos": _num(trip["start_chaos"], 6),
+                                "proceeds_chaos": _num(trip["proceeds_chaos"], 6), "profit": _num(trip["profit"], 6)},
+                "start_chaos": _num(trip["start_chaos"], 6),
+                # What the first order pays, in the currency it pays: Chaos, or Divines.
+                "start_units": trip["start_units"],
+                "start_currency": "Divine" if trip["steps"][0]["give_id"] == divine else "Chaos",
+                "profit_per_trip": _num(trip["profit"], 6), "whole_edge": _num(whole_edge, 4),
+                # If you took `share` of what went through the thinnest step, at the edge whole trips keep.
+                "profit_per_day": _num(taken_per_day * whole_edge, 4),
+                "profit_per_hour": _num(taken_per_day * whole_edge / DAY, 4),  # the unit flips and conversions use
+            }
 
         def emit(path: list[str], rates: list[float], hows: list[str], keys: list[str], lots: list,
                  value: float, hours: int, resting: float) -> None:
@@ -1428,23 +1467,14 @@ class Desk:
                 "resting_value": _num(resting, 4),
                 "swaps": len(rates), "via": list(hows),
                 "recipe_key": recipe_key("loop", path), "vendor_keys": [k for k in keys if k],
-                "trip": None, "profit_per_day": None, "profit_per_hour": None,
+                "trip": None, "smaller": None, "profit_per_day": None, "profit_per_hour": None,
             }
             if trip:
-                whole_edge = trip["profit"] / trip["start_chaos"]
-                for leftover in trip["leftovers"]:
-                    leftover["worth"] = _num(leftover["units"] * (self.fair(leftover["id"]) or math.nan), 4)
-                row.update({
-                    "trip": trip | {"start_chaos": _num(trip["start_chaos"], 6),
-                                    "proceeds_chaos": _num(trip["proceeds_chaos"], 6), "profit": _num(trip["profit"], 6)},
-                    "start_chaos": _num(trip["start_chaos"], 6),
-                    # What the first order pays, in the currency it pays: Chaos, or Divines.
-                    "start_units": trip["start_units"], "start_currency": "Divine" if trip["steps"][0]["give_id"] == divine else "Chaos",
-                    "profit_per_trip": _num(trip["profit"], 6), "whole_edge": _num(whole_edge, 4),
-                    # If you took `share` of what went through the thinnest step, at the edge whole trips keep.
-                    "profit_per_day": _num(share * value * whole_edge, 4),
-                    "profit_per_hour": _num(share * value * whole_edge / DAY, 4),  # the unit flips and conversions use
-                })
+                smaller = trip.pop("smaller")
+                row.update(trip_fields(trip, share * value))
+                # The smallest trip that pays, when a bigger one that leaves nothing over was preferred: the
+                # same row with that trip, for a purse the bigger one does not fit (`smaller`).
+                row["smaller"] = (row | trip_fields(smaller, share * value)) if smaller else None
             out.append(row)
 
         def walk(path, rates, hows, keys, lots, value, hours, resting) -> None:
