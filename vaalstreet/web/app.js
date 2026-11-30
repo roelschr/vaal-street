@@ -1291,17 +1291,24 @@ async function viewLedger(main) {
   };
   // A price each becomes the whole-number ratio the exchange takes, by the server's rounding (/api/ratio), the
   // same that flip plans post with. Two amounts become a price each. The field being typed in is never touched.
+  // Until the answer is in, the amounts are empty, so Record cannot write the ratio of an earlier price.
+  const clearAmounts = () => { f.iu.value = ''; f.cu.value = ''; };
   const fromPrice = async () => {
     const price = f.price.value.trim(), id = ++asked;
-    if (!(+price > 0)) { if (last === 'price') { f.iu.value = ''; f.cu.value = ''; } explain(); return; }
+    if (!(+price > 0)) { if (last === 'price') clearAmounts(); explain(); return; }
     try {
       const r = await api(`/api/ratio?${new URLSearchParams({ price, currency: market })}`);
       if (id !== asked || last !== 'price') return;
       f.iu.value = r.ratio ? r.ratio.item_units : ''; f.cu.value = r.ratio ? r.ratio.currency_units : '';
       explain();
+      if (kind !== 'order') return;  // a trade keeps the price as typed and needs no whole-number ratio
       if (!r.ratio) sum.innerHTML = `<span class="down">${esc(r.note || 'No whole-number ratio near that price.')}</span>`;
       else if (Math.abs(r.ratio.error) >= 0.0005) sum.insertAdjacentHTML('beforeend', ` <span class="muted">The nearest ratio is ${(Math.abs(r.ratio.error) * 100).toFixed(1)}% ${r.ratio.error > 0 ? 'over' : 'under'} your price; change the amounts if you posted another.</span>`);
-    } catch (err) { if (id === asked) sum.innerHTML = `<span class="down">${esc(err.message)}</span>`; }
+    } catch (err) {
+      if (id !== asked || last !== 'price') return;
+      clearAmounts(); explain();
+      if (kind === 'order') sum.innerHTML = `<span class="down">${esc(err.message)}</span>`;
+    }
   };
   const fromAmounts = () => {
     const iu = +f.iu.value, cu = +f.cu.value;
@@ -1310,7 +1317,7 @@ async function viewLedger(main) {
   };
   form.addEventListener('input', e => {
     const n = e.target.name;
-    if (n === 'price') { last = 'price'; clearTimeout(timer); timer = setTimeout(fromPrice, 250); explain(); }
+    if (n === 'price') { last = 'price'; ++asked; clearAmounts(); clearTimeout(timer); timer = setTimeout(fromPrice, 250); explain(); }
     else if (n === 'iu' || n === 'cu') { last = 'amounts'; ++asked; fromAmounts(); }
     else explain();
   });
@@ -1323,8 +1330,9 @@ async function viewLedger(main) {
   $('#rside', main).onclick = e => { const s = e.target.dataset.s; if (s && !e.target.disabled) { side = s; draw(); } };
   $('#rmkt', main).onclick = e => {
     const m = e.target.dataset.m; if (!m || editing) return;
-    market = m; f.price.placeholder = ''; draw();
-    if (last === 'price') fromPrice();  // the same number is a different price in the other currency
+    market = m; f.price.placeholder = '';
+    if (last === 'price') { clearAmounts(); fromPrice(); }  // the same number is a different price in the other currency
+    draw();
   };
   // A ratio chosen in the helper fills the two amounts and the market; the item, side and count stay yours.
   ratioHelper($('#rform .rh', main), r => {
