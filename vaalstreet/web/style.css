@@ -195,6 +195,9 @@ td .item>div{white-space:normal}
 .tw.dense th,.tw.dense td{padding-left:7px;padding-right:7px}
 /* A cell of words beside the figures, such as the other market's offer, wraps rather than widen its table. */
 .wrapcell{white-space:normal;min-width:13em}
+/* A short warning in a figure's cell ("Gold unknown") may take two lines rather than widen its column. */
+td .cellnote{white-space:normal;min-width:5em}
+td span.cellnote{display:inline-block;max-width:12em}
 /* round trips: the path wraps between items, and a row's whole trip unfolds under it */
 .tpath{white-space:normal;max-width:380px;line-height:1.75}
 tr.tripx td{white-space:normal;background:var(--panel2);padding:8px 14px 10px 34px}
