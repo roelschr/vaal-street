@@ -1238,7 +1238,7 @@ function wealthPanel(snaps) {
   const versus = held(last) == null || last.value == null ? null : inUnit(last.value - held(last), last.bridge);
   const signed = v => signedIn(v, div ? 'divine' : 'chaos');
   const marked = shown.filter(r => r.not_recounted > 0);
-  const rated = shown.filter(r => r.per_hour != null || r.per_hour_divine != null);
+  const rateKey = div ? 'per_hour_divine' : 'per_hour', rated = shown.filter(r => r[rateKey] != null);
   out.innerHTML = `<div class="kpis" style="margin-bottom:10px">
       <div class="kpi"><span>Worth at the last snapshot</span><b>${atHour(last.value, last.bridge)}</b></div>
       <div class="kpi" title="From the first snapshot in this range to the last, each valued at its own hour"><span>Change</span><b>${signed(change)}</b></div>
@@ -1247,8 +1247,7 @@ function wealthPanel(snaps) {
     <h3 class="sub3">Worth</h3>
     <div class="legend"><span><i style="background:var(--fair)"></i>Your worth</span><span><i style="background:var(--divine)"></i>Had you held Divines instead</span>${marked.length ? '<span><i style="background:var(--gold);height:7px;width:7px;border-radius:50%"></i>Lines carried over not recounted</span>' : ''}</div>
     <div id="wchart"></div>
-    <h3 class="sub3" title="Between each snapshot and the one before: the change in worth over the hours between them. In Divines each end is turned at its own Divine price, so the Divine line can fall while the Chaos line rises">Gained per hour, between snapshots</h3>
-    <div class="legend"><span><i style="background:var(--chaos)"></i>Chaos per hour (right axis)</span><span><i style="background:var(--divine);height:2px"></i>Divine per hour, dashed (left axis)</span></div>
+    <h3 class="sub3" title="Between each snapshot and the one before: the change in worth over the hours between them, green for a gain and red for a loss. ${div ? 'In Divines each end is turned at its own Divine price, so it can show a loss where the Chaos rate shows a gain. ' : ''}The top bar switches between Chaos and Divines">Gained per hour, between snapshots, in ${div ? 'Divines' : 'Chaos'}</h3>
     <div id="wrate"></div>
     ${last.unpriced ? `<p class="note">${last.unpriced} item${last.unpriced === 1 ? ' had' : 's had'} no price at the last snapshot and ${last.unpriced === 1 ? 'is' : 'are'} not counted.</p>` : ''}
     <h3 class="sub3" style="margin-top:14px">Snapshots <span class="muted small" style="font-weight:400">tick two to see what changed between them</span></h3>`;
@@ -1274,14 +1273,11 @@ function wealthPanel(snaps) {
       shown.forEach((r, i) => { const prev = i ? shown[i - 1] : rows[rows.indexOf(r) - 1]; if (!prev) return; x.push(prev.t, r.t); y.push(r[key], r[key]); x.push(r.t); y.push(null); });
       return { x, y };
     };
-    const c = steps('per_hour'), dv = steps('per_hour_divine');
+    // One series, in the top bar's unit, as every other figure on the page; the table keeps both.
+    const st = steps(rateKey), u = div ? 'd/h' : 'c/h';
     drawChart($('#wrate', out), {
-      series: [
-        // Zero sits at one height on both axes; with a steady Divine price the two lines meet, so the Divine
-        // one is dashed over the wider Chaos one and both stay visible.
-        { label: 'Chaos per hour', color: css('--chaos'), x: c.x, y: c.y, width: 3.5 },
-        { label: 'Divine per hour', color: css('--divine'), x: dv.x, y: dv.y, width: 1.5, dash: [6, 4], y2: true },
-      ], yFormat: x => fmt(x) + ' c/h', tickFormat: tick('c/h'), y2: { format: x => fmt(x) + ' d/h', tickFormat: tick('d/h') }, zero: true, height: 200,
+      series: [{ label: div ? 'Divines per hour' : 'Chaos per hour', color: css('--muted'), signs: { up: css('--up'), down: css('--down') }, x: st.x, y: st.y, width: 2.5 }],
+      yFormat: x => fmt(x) + ' ' + u, tickFormat: tick(u), zero: true, height: 200,
     });
   }
   // Two rows ticked make the comparison: the last two shown, unless you tick others.
@@ -1906,7 +1902,7 @@ const TOUR = [
     <ul><li>It learns each item’s Gold fee from your records.</li><li>It tells you when an order should be re-priced, cancelled or collected.</li></ul><p>Orders still to deal with stay on top. “Show all” opens the finished orders and every trade; fix a trade with ✎. Recording a trade never changes your stash: that is the next page.</p>` },
   { page: 'stash', title: 'Stash', body: `<p>What your stash is worth now and over time. Fill the list by copying stacks in game (Ctrl+C, with “Also write each copied stack to my stash list” ticked under Screen check, or <code>--stash</code>), pasting a list, or typing a line.</p>
     <ul><li>After a snapshot, every line waits to be counted again: copy it, or answer “Still right” or “Gone”. The tally says how many are left.</li>
-    <li>Take a snapshot when you have counted. The chart shows your worth and what you gained per hour, in Chaos and in Divines, between snapshots.</li></ul>` },
+    <li>Take a snapshot when you have counted. The charts show your worth and what you gained per hour between snapshots.</li></ul>` },
   { page: 'league', title: 'Planning and practice', body: `<ul><li><b>League start</b> (this page): what past leagues did from today’s league day, and when Divines were cheapest. You can also <b>rehearse a past league</b> here, hour by hour, without touching your real ledger.</li></ul>` },
   { title: 'While you play', body: `<ul><li><kbd>H</kbd> opens the hideout window: what the screen check read, the stash count, your orders, top flips and your watchlist in a small window that stays on top in Chrome, Edge and the Windows app. Run the game in windowed or borderless mode to see it over the game.</li>
     <li>With the screen check running, <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>F10</kbd> in game reads the order you are posting and records it in the Ledger. The desk passes no judgement on an order: check it against the live order book in game.</li>
