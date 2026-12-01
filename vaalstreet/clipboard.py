@@ -1,11 +1,15 @@
-"""Stack check: press the game's own copy key over a stack, and see what it is worth.
+"""Stack check: press the game's own copy key over a stack, and it is counted into your stash list.
 
 Path of Exile copies an item's text to the clipboard when you hover it and press Ctrl+C. For a
 stack, that text names the item and says how many you hold ("Stack Size: 2,448/40"). The companion
-(`vaalstreet screen --stacks`) hears that key press, reads the copied text once, and asks the desk
-what the stack is worth at fair value and in each of its two markets. No typing, and no stash list
-to keep: the question "what is this worth, and where do I sell it" is answered for the stack under
-the cursor.
+(`vaalstreet screen`, and the Windows app) hears that key press, reads the copied text once, and
+writes the stack to the stash list on the desk, so the list fills without typing.
+
+It works while a hideout window of the desk is open, and only then. There is no other switch: a
+switch to find first is why a Ctrl+C once seemed to do nothing, and the hideout window is what a
+player opens for a trading session anyway, and where the stash count shows. The companion asks the
+desk before every read (`DeskClient.stacks_wanted`); the desk knows from the hideout page itself,
+which says so every few seconds and once more when it closes.
 
 GGG's rules for tools that read the clipboard shape the design, as they do for the screen check
 (see docs/data-sources.md):
@@ -16,16 +20,14 @@ GGG's rules for tools that read the clipboard shape the design, as they do for t
   number when the key goes down, waits up to half a second for the number to change, and only then
   reads. The sequence number is a counter of changes; watching it reads nothing of the contents.
   If it does not change, the game copied nothing and the companion reads nothing.
-- Ctrl+C is pressed in every program. A press counts only while the game is the window in front,
-  and anything on the clipboard that is not item text is dropped: never printed, never sent to the
-  desk. Only the item's name and the size of the stack leave this module, to the valuation and to
-  the desk's list of recent readings (`stack_report`), which the page shows so a misread is seen.
-  That report also carries the desk's own answers in words: what the stack is worth and, with
-  `--stash`, what was written to the stash list. Nothing else from the copied text is in it.
+- Ctrl+C is pressed in every program. A press counts only while the game is the window in front
+  and a hideout window is open, and anything on the clipboard that is not item text is dropped: never printed, never sent to the
+  desk. Only the item's name and the size of the stack leave this module, to the valuation, to the
+  stash list, and in the one sentence the desk is told about the press (`stack_report`): "Counted:
+  40 Test Shard.", or what to do when the copy could not be counted. Nothing else from the copied
+  text is in it.
 
-With `--stash` each copied stack is also written to the stash list on the desk, so the list fills
-without typing. One item can sit in several stacks, and the copied text does not say which stack it
-came from. The rule is the owner's: a copy is compared with the copy just before it. The same item
+One item can sit in several stacks, and the copied text does not say which stack it came from. The rule is the owner's: a copy is compared with the copy just before it. The same item
 with a different count is another stack, and adds. The same item with the same count is the same
 stack pressed twice, and changes nothing. Any other copy sets the item's line to the count read.
 "Just before" is also bounded in time (`ROW_SECONDS`): checking one currency again an hour later
@@ -46,7 +48,8 @@ stack copied before the pile is dropped when the pile is copied.
 
 The parser and `handle_copy` are plain functions over an injected clipboard, so the tests run
 without Windows. The Windows calls go through `ctypes` from the standard library and are resolved
-only when the companion starts with `--stacks`.
+only when the companion starts. Off Windows they cannot be, and the companion carries on without
+the stack check (`open_clipboard`).
 """
 
 from __future__ import annotations
@@ -56,7 +59,7 @@ import re
 import time
 from typing import Callable
 
-from vaalstreet.screen import DeskUnreachable, tell_desk
+from vaalstreet.screen import DeskUnreachable, press_report, tell_desk
 
 # The game's copy key. Ctrl+Alt+C, the copy with advanced details, holds the same two keys and
 # copies the same header, so it counts too.
@@ -139,7 +142,7 @@ def _hours(hours: float) -> str:
 
 
 def describe_worth(worth: dict) -> list[str]:
-    """What a stack is worth, in the lines the console and the desk's list of readings show."""
+    """What a stack is worth, in the lines the console shows."""
     if worth.get("value") is None:
         return [worth.get("note") or "The desk has no price for it."]
     bridge = worth.get("bridge")
@@ -196,31 +199,35 @@ class Tally:
         self._last = None
 
 
-def keep(stack: Stack, league: str, desk, tally: Tally, say: Callable[[str], None]) -> str:
-    """Write the copied stack to the stash list by the tally's rule; the words for what happened."""
+def keep(stack: Stack, league: str, desk, tally: Tally, say: Callable[[str], None]) -> tuple[bool, str]:
+    """Write the copied stack to the stash list by the tally's rule: (written, one sentence for the desk).
+
+    The console gets the longer story: what the line held before, and the list's worth after.
+    """
     total, before = tally.plan(stack)
     if total is None:
         tally.done(stack, before)
-        words = (f"Stash unchanged: the same count as the copy before, so the same stack. "
-                 f"{stack.item} stays at {before:,}.")
+        say(f"    Stash unchanged: the same count as the copy before, so the same stack. {stack.item} stays at "
+            f"{before:,}.")
         try:
             # The same units written again: nothing changes but the time the line was last counted.
             desk.set_stash(stack.item, before, league)
         except RuntimeError:
             pass  # the line is right as it stands; only its "last counted" time is a little old
-        say(f"    {words}")
-        return words
+        return True, f"Counted: {stack.item} stays at {before:,}, the same stack as the copy before."
     try:
         out = desk.set_stash(stack.item, total, league)
     except RuntimeError as err:
-        words = f"The stash was not changed: {err}"
-        say(f"    {words}")
-        return words  # the tally has not moved, so copying the stack again tries again
+        say(f"    The stash was not changed: {err}")
+        return False, f"Not counted: {err}"  # the tally has not moved, so copying the stack again tries again
     tally.done(stack, total)
+    practice = " (practice stash)" if out.get("rehearsal") else ""
     if before is not None:
         words = f"Stash: {stack.item} {before:,} + {stack.units:,} = {total:,} (another stack)."
+        short = f"Counted: {stack.item} {before:,} + {stack.units:,} = {total:,}{practice}."
     else:
         words = f"Stash: {stack.item} set to {total:,}."
+        short = f"Counted: {total:,} {stack.item}{practice}."
         was = out.get("was")
         if was is not None and float(was) != total:
             words += f" It replaces the {float(was):,.10g} the list held."
@@ -233,19 +240,17 @@ def keep(stack: Stack, league: str, desk, tally: Tally, say: Callable[[str], Non
     if value is not None:
         say(f"    Your stash list: {len(rows)} line{'s' if len(rows) != 1 else ''}, "
             f"worth {_money(value, out.get('bridge'))}.")
-    return words
+    return True, short
 
 
 # ------------------------------------------------------------------ one press
-def stack_report(stack: Stack, league: str | None, error: str | None = None,
-                 worth: list[str] | None = None, stash: str | None = None) -> dict:
-    """What the desk's list of readings is told about a copy: the name and the count, and the desk's own
-    answers in words, what it is worth (`describe_worth`) and what the stash list did (`keep`).
+def stack_report(ok: bool, message: str, league: str | None = None) -> dict:
+    """What the desk is told about a copy: whether it was counted, and one sentence (`press_report`).
 
-    The copied text itself is never part of it: the clipboard can hold anything.
+    The copied text itself is never part of it: the clipboard can hold anything. A sentence names at
+    most the item and the count read.
     """
-    return {"kind": "stack", "league": league, "item": stack.item, "units": stack.units,
-            "said": stack.describe(), "error": error, "worth": worth or [], "stash": stash}
+    return press_report("stack", ok, message, league)
 
 
 def wait_changed(sequence: Callable[[], int], since: int, timeout: float = WAIT, tick: float = TICK,
@@ -262,33 +267,52 @@ def wait_changed(sequence: Callable[[], int], since: int, timeout: float = WAIT,
     return True
 
 
+def wanted(desk) -> bool:
+    """True if the desk wants copies counted now: a hideout window is open. Anything else is no."""
+    ask = getattr(desk, "stacks_wanted", None)
+    if ask is None:
+        return False
+    try:
+        return ask() is True
+    except Exception:
+        return False
+
+
+NOTHING_COPIED = "Nothing was copied: hover over the stack in game and press Ctrl+C again."
+NOT_AN_ITEM = "That copy is not an item the desk can read. The game must run in English."
+
+
 def handle_copy(clip, since: int, desk, say: Callable[[str], None] = print,
-                tally: Tally | None = None, why: bool = False) -> dict | None:
+                tally: Tally | None = None) -> dict | None:
     """Everything one press of the copy key does: at most one clipboard read, one valuation, one report.
 
     `clip` is the clipboard (`WindowsClipboard`, or a stand-in in tests); `since` is its change
     counter from the moment the key went down. Nothing is read unless the game is in front and the
     clipboard changed after the press. Text that is not an item is dropped without being shown.
-    With a `tally` (`--stash`) the stack is also written to the stash list; without one, nothing is
-    saved on the desk. The desk's list of readings is told what was read and what came of it, once
-    the valuation (and the stash write) is done. With `why` (`--why`, for checking the setup) a press that is ignored because
-    another window is in front says so, with that window's class name; the clipboard is still not read.
+    The stack is written to the stash list by the `tally`'s rule; the companion passes one tally for
+    all its presses, so copies one after another can add up. A Ctrl+C in another window is not a press of this check and is not
+    reported, and neither is one while no hideout window is open: the desk is asked first, and a desk
+    that says no, or cannot be asked, means nothing is read. Every other press in game ends with one
+    report to the desk (`stack_report`): counted, or what to do now.
     """
     if not clip.game_in_front():
-        if why:
-            front = getattr(clip, "front_class", lambda: "")() or "no window"
-            say(f"\nCtrl+C heard, but ignored: the window in front is \"{front}\", not the game "
-                f"(\"{GAME_CLASS}\"). Nothing was read.")
         return None
+    if not wanted(desk):
+        say("\nCtrl+C heard in game, but no hideout window is open, so nothing was read. Open the hideout "
+            "window (H on the desk's page) to count stacks.")
+        return None
+    league = getattr(desk, "league", None)
     if not wait_changed(clip.sequence, since):
         # The game copied nothing, so nothing is read. Said aloud, or a first try that fails is a riddle.
         say("\nCtrl+C heard in game, but nothing was copied: is the cursor over an item?")
+        tell_desk(desk, stack_report(False, NOTHING_COPIED, league))
         return None
     text = clip.read()
     try:
         stack = parse_item(text)
     except NotAnItem:
         say("  The copied text is not an item the desk can read (the game must be in English); ignored.")
+        tell_desk(desk, stack_report(False, NOT_AN_ITEM, league))
         return None
     finally:
         del text
@@ -298,17 +322,16 @@ def handle_copy(clip, since: int, desk, say: Callable[[str], None] = print,
     except RuntimeError as err:
         say(f"  {err}")
         if not isinstance(err, DeskUnreachable):
-            tell_desk(desk, stack_report(stack, getattr(desk, "league", None), str(err)))
+            tell_desk(desk, stack_report(False, f"Not counted: {err}", league))
         # An item the desk does not know is a copy in between, and ends the row. A desk that could
         # not be reached is not: copying the stack again should carry on where the count stood.
         if tally is not None and not isinstance(err, DeskUnreachable):
             tally.forget()
         return None
-    lines = describe_worth(worth)
-    for line in lines:
+    for line in describe_worth(worth):
         say(f"    {line}")
-    kept = keep(stack, worth["league"], desk, tally, say) if tally is not None else None
-    tell_desk(desk, stack_report(stack, worth["league"], worth=lines, stash=kept))
+    ok, words = keep(stack, worth["league"], desk, tally or Tally(), say)
+    tell_desk(desk, stack_report(ok, words, worth["league"]))
     return worth
 
 
@@ -381,10 +404,9 @@ class WindowsClipboard:
             self._user32.CloseClipboard()
 
 
-def open_clipboard() -> WindowsClipboard:
-    """The clipboard for the stack check, or SystemExit where it cannot work."""
+def open_clipboard() -> WindowsClipboard | None:
+    """The clipboard for the stack check, or None where it cannot work (anywhere but Windows)."""
     try:
         return WindowsClipboard()
-    except (AttributeError, ImportError, OSError) as err:
-        raise SystemExit("The stack check (--stacks) works only under Windows Python, next to the game: it reads "
-                         "the Windows clipboard. Run the companion without --stacks here.") from err
+    except (AttributeError, ImportError, OSError):
+        return None

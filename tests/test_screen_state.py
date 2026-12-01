@@ -1,9 +1,10 @@
-"""What the screen check says of itself, shown on the desk's page.
+"""What the screen check says of itself, and the warning the page shows when it is not working.
 
-In the Windows app the companion has no console. A press whose reading takes seconds, a press that
-fails, and a screen check that turned itself off all looked the same on the page: nothing. So the
-companion tells the desk when it waits, listens, reads, or is off and why, and the desk keeps that
-in memory only, next to the readings. None of it carries anything read from the screen.
+In the Windows app the companion has no console. A screen check that turned itself off looked the
+same on the page as one that works: nothing. So the companion tells the desk when it waits, listens,
+or is off and why, and the desk keeps that in memory only. None of it carries anything read from the
+screen. The page says nothing while it works, and one warning line (`warning`) when it does not:
+off, gone quiet, or waiting for market data far longer than a first download takes.
 """
 
 from __future__ import annotations
@@ -42,16 +43,16 @@ def wait_for(test, seconds=10.0):
 def test_the_desk_keeps_the_state_it_is_told_and_nothing_else(server):
     assert state_of(server) is None  # no companion has talked to this desk
     assert call(f"{server}/api/screen_state", {"state": "dancing"})[0] == 400
-    keys = {"hotkey": "<ctrl>+<alt>+<f9>", "record_hotkey": "<ctrl>+<alt>+<f10>"}  # an older companion's two keys
+    keys = {"hotkey": "<ctrl>+<alt>+<f9>", "record_hotkey": "<ctrl>+<alt>+<f10>", "stacks": True}  # an older companion's
     assert call(f"{server}/api/screen_state", {"state": "listening", **keys, "lines": ["secret"], "message": "x" * 900})[0] == 200
     state = state_of(server)
-    assert state["state"] == "listening" and state["record_hotkey"] == "<ctrl>+<alt>+<f10>" and not state["quiet"]
-    assert "hotkey" not in state, "the key that only read the offer is gone"
-    assert len(state["message"]) == 300 and "lines" not in state  # clipped, and only the known fields
+    assert state["state"] == "listening" and not state["quiet"] and state["warning"] is None
+    assert len(state["message"]) == 300  # clipped, and only the known fields
+    assert set(state) == {"state", "message", "t", "seen", "quiet", "warning"}
     # The short answer for "nothing new" carries the state too: it changes without a new reading.
     assert call(f"{server}/api/screen_state", {"state": "reading", **keys})[0] == 200
     short = call(f"{server}/api/readings?since=0")[1]
-    assert short["readings"] is None and short["screen"]["state"] == "reading"
+    assert short["readings"] == [] and short["screen"]["state"] == "reading" and short["hideout"] is False
 
 
 def test_a_companion_that_stopped_talking_is_called_quiet(archive_root, tmp_path, monkeypatch):
@@ -69,6 +70,31 @@ def test_a_companion_that_stopped_talking_is_called_quiet(archive_root, tmp_path
         app.api_screen_state({"state": "off", "message": "It was stopped."})
         now[0] += 10_000
         assert not app.screen_state()["quiet"]  # off is said once and stays true
+    finally:
+        app._stop.set()
+
+
+def test_the_page_is_warned_only_when_the_screen_check_is_not_working(archive_root, monkeypatch):
+    app = server_module.App(archive_root, sync=False)
+    try:
+        now = [1000.0]
+        monkeypatch.setattr(server_module.time, "time", lambda: now[0])
+        assert app.screen_state() is None  # no companion at all: the desk runs without one, nothing to warn of
+        app.api_screen_state({"state": "listening"})
+        assert app.screen_state()["warning"] is None, "a screen check that works is not mentioned"
+        now[0] += server_module.SCREEN_QUIET_SECONDS + 1
+        assert app.screen_state()["warning"].startswith("The screen check has stopped answering")
+        app.api_screen_state({"state": "off", "message": "Its key listener stopped. Start the screen check again."})
+        assert app.screen_state()["warning"] == "The screen check is off. Its key listener stopped. Start the screen check again."
+        # Waiting for market data is normal on a first start; only a long wait is a warning.
+        app.api_screen_state({"state": "waiting", "message": "It starts once the desk has market data."})
+        assert app.screen_state()["warning"] is None
+        for _ in range(int(server_module.SCREEN_WAIT_WARN_SECONDS / 20) + 1):
+            now[0] += 20
+            app.api_screen_state({"state": "waiting", "message": "It starts once the desk has market data."})
+        assert app.screen_state()["warning"].startswith("The screen check is still waiting for market data")
+        app.api_screen_state({"state": "listening"})
+        assert app.screen_state()["warning"] is None
     finally:
         app._stop.set()
 
@@ -96,8 +122,8 @@ def test_a_press_that_cannot_read_the_screen_says_so_on_the_page():
     with pytest.raises(OSError):
         screen.handle_press(no_screen, lambda image: GOOD, desk, lambda s: None)
     (report,) = desk.readings
-    assert report["reading"] is None and report["lines"] == []
-    assert report["error"] == "The screen could not be read (OSError: the screen is locked)."
+    assert report == {"kind": "screen", "ok": False, "league": None,
+                      "message": "The screen could not be read (OSError: the screen is locked). Press the key again."}
 
 
 def test_a_desk_that_takes_no_state_changes_nothing():
@@ -178,16 +204,16 @@ def run_companion(server, tmp_path, monkeypatch, capture, recognise=lambda image
     return keys, gate, worker
 
 
-def test_the_companion_says_it_listens_reads_and_stops(server, tmp_path, monkeypatch):
+def test_the_companion_says_it_listens_and_stops(server, tmp_path, monkeypatch):
     reading, go_on, seen = threading.Event(), threading.Event(), []
 
     def capture():
-        seen.append(state_of(server)["state"])  # the screenshot is taken before the desk is told anything
+        seen.append(state_of(server)["state"])
         return "image"
 
     def recognise(image):
         reading.set()
-        seen.append(state_of(server)["state"])  # what the page shows while the screen is being read
+        seen.append(state_of(server)["state"])  # a press says nothing of itself until it is done
         go_on.wait(10)
         return GOOD
 
@@ -195,24 +221,48 @@ def test_the_companion_says_it_listens_reads_and_stops(server, tmp_path, monkeyp
     screen.save_settings(tmp_path, {"hotkey": "<ctrl>+<alt>+<f9>"})
     keys, gate, worker = run_companion(server, tmp_path, monkeypatch, capture, recognise)
     try:
-        state = state_of(server)
-        assert (state["record_hotkey"], state["stacks"]) == (screen.DEFAULT_RECORD_HOTKEY, False)
+        assert state_of(server)["warning"] is None
+        # Off Windows there is no clipboard: the companion carries on with the record key alone.
         assert list(keys.listener.hotkeys) == [screen.DEFAULT_RECORD_HOTKEY], "one key, the record key"
         keys.listener.hotkeys[screen.DEFAULT_RECORD_HOTKEY]()  # one press
         assert reading.wait(10)
         go_on.set()
         assert wait_for(lambda: call(f"{server}/api/readings")[1]["readings"])
-        assert seen == ["listening", "reading"]
-        assert wait_for(lambda: state_of(server)["state"] == "listening")
+        assert seen == ["listening", "listening"]
         (row,) = call(f"{server}/api/readings")[1]["readings"]
-        assert row["said"] and not row["error"]
-        assert not row["recorded"] and "couldn't read an amount" in row["note"], "no amounts typed: not recorded, and why"
+        assert row["kind"] == "screen" and not row["ok"]
+        assert "couldn't read an amount" in row["message"], "no amounts typed: not recorded, and why"
     finally:
         go_on.set()
         gate.stop()
         worker.join(10)
     assert not worker.is_alive()
-    assert (state_of(server)["state"], state_of(server)["message"]) == ("off", "It was stopped.")
+    assert state_of(server)["state"] == "off" and state_of(server)["message"].startswith("It was stopped.")
+    assert state_of(server)["warning"].startswith("The screen check is off. It was stopped.")
+
+
+def test_with_a_clipboard_the_copy_key_reads_only_while_a_hideout_window_is_open(server, tmp_path, monkeypatch):
+    from test_clipboard import ORBS, FakeClip
+
+    from vaalstreet import clipboard
+
+    clip = FakeClip(text=ORBS, writes_after=1)  # the look at the press sees 7, the game has written by the next
+    monkeypatch.setattr(clipboard, "open_clipboard", lambda: clip)
+    monkeypatch.setattr(clipboard, "WAIT", 0.05)
+    keys, gate, worker = run_companion(server, tmp_path, monkeypatch, lambda: "image")
+    try:
+        copy = keys.listener.hotkeys[clipboard.COPY_KEY]
+        copy()  # no hideout window: not read
+        time.sleep(0.3)
+        assert clip.reads == 0 and clip.looks == 1, "only the counter at the press, which reads nothing" and call(f"{server}/api/stash")[1]["rows"] == []
+        assert call(f"{server}/api/hideout", {"id": "w", "open": True})[1]["open"]
+        clip.looks = 0
+        copy()
+        assert wait_for(lambda: call(f"{server}/api/stash")[1]["rows"])
+        assert clip.reads == 1 and call(f"{server}/api/readings")[1]["readings"][-1]["message"] == "Counted: 100 Test Orb."
+    finally:
+        gate.stop()
+        worker.join(10)
 
 
 def test_a_reading_that_fails_does_not_leave_the_page_on_reading(server, tmp_path, monkeypatch):

@@ -68,7 +68,7 @@ def main() -> None:
             assert "Test Orb" in names, "the desk does not answer from the archive"
             if want_screen:
                 wait_for("Press Ctrl+C here to stop.", 180, bad="screen check is off")
-                # The page must hear that it listens: in the app this line is all a player sees of it.
+                # The desk must hear that it listens: one that stops saying so is shown as not working.
                 end, state = time.monotonic() + 30, None
                 while time.monotonic() < end and (state or {}).get("state") != "listening":
                     state = json.loads(urllib.request.urlopen(url + "/api/readings", timeout=30).read())["screen"]

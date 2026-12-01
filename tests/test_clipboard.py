@@ -7,7 +7,8 @@ those parsers, not captured from the game. Each case states its answer.
 
 The clipboard is a stand-in that counts every read, because the rule under test is GGG's: at most
 one read of the clipboard per manual key press, and none at all unless the game is in front and the
-clipboard changed after the press.
+clipboard changed after the press. The desk's own rule comes on top: none at all unless a hideout
+window is open.
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ import pytest
 
 from conftest import NEW, call
 from vaalstreet import clipboard, screen
+from vaalstreet import server as server_module
 from vaalstreet.clipboard import NotAnItem, Stack, Tally, describe_worth, handle_copy, parse_item, wait_changed
 from vaalstreet.screen import PressGate
 
@@ -103,8 +105,17 @@ WORTH = {"league": "New", "bridge": 150.0, "name": "Test Orb", "units": 100, "va
 
 
 class FakeDesk:
-    def __init__(self, worth=WORTH, stash=None):
+    """A desk with a hideout window open, unless `hideout` says otherwise (False, or an error to raise)."""
+
+    def __init__(self, worth=WORTH, stash=None, hideout=True):
         self.asked, self.readings, self.kept, self._worth, self._stash = [], [], [], worth, stash or {}
+        self.hideout, self.hideout_asks = hideout, 0
+
+    def stacks_wanted(self):
+        self.hideout_asks += 1
+        if isinstance(self.hideout, Exception):
+            raise self.hideout
+        return self.hideout
 
     def set_stash(self, item, units, league):
         self.kept.append((item, units, league))
@@ -128,16 +139,16 @@ def no_waiting(monkeypatch):
     monkeypatch.setattr(clipboard, "WAIT", 0.05)
 
 
-def test_one_press_is_one_read_one_valuation_one_report():
+def test_one_press_is_one_read_one_valuation_one_write_one_report():
     clip, desk, said = FakeClip(), FakeDesk(), []
     assert handle_copy(clip, 7, desk, said.append)["value"] == 1000.0
-    assert clip.reads == 1 and desk.asked == [("Test Orb", 100)]
-    assert desk.kept == [], "without --stash nothing is written to the stash"
+    assert clip.reads == 1 and desk.asked == [("Test Orb", 100)] and desk.hideout_asks == 1
+    assert desk.kept == [("Test Orb", 100, "New")], "a copied stack is always written to the stash list"
+    # The desk hears one sentence, with the name and the count and nothing else that was copied.
     (report,) = desk.readings
-    assert report["said"] == "100 Test Orb" and report["league"] == "New" and report["stash"] is None
-    assert report["worth"][0].startswith("Worth 6.67 Divine (1,000 Chaos) at fair value")
-    assert report["worth"][1].startswith("The Divine market pays 10% more")
+    assert report == {"kind": "stack", "ok": True, "message": "Counted: 100 Test Orb.", "league": "New"}
     assert any("Read: 100 Test Orb" in line for line in said)
+    assert any("Worth 6.67 Divine (1,000 Chaos) at fair value" in line for line in said), "the console still values it"
     assert any("The Divine market pays 10% more: 7.33 Divine (1,100 Chaos) against 6.67 Divine (1,000 Chaos)." in line
                for line in said)
     assert any("Selling it all there: under an hour of that market's volume." in line for line in said)
@@ -147,29 +158,46 @@ def test_nothing_is_read_unless_the_game_is_in_front():
     clip, desk, said = FakeClip(in_front=False), FakeDesk(), []
     assert handle_copy(clip, 7, desk, said.append) is None
     assert clip.reads == 0 and clip.looks == 0 and desk.asked == [] and desk.readings == [] and said == []
+    assert desk.hideout_asks == 0, "a Ctrl+C in another program is not even asked about"
+
+
+@pytest.mark.parametrize("hideout", [False, None, RuntimeError("Unknown endpoint."),
+                                     screen.DeskUnreachable("Can't reach the desk")])
+def test_nothing_is_read_unless_a_hideout_window_is_open(hideout):
+    # No hideout window, an older desk that cannot say, or no desk at all: the clipboard is not read,
+    # not even its change counter, and nothing is written or reported.
+    clip, desk, said = FakeClip(), FakeDesk(hideout=hideout), []
+    assert handle_copy(clip, 7, desk, said.append, Tally()) is None
+    assert clip.reads == 0 and clip.looks == 0 and desk.asked == [] and desk.kept == [] and desk.readings == []
+    assert desk.hideout_asks == 1 and len(said) == 1 and "no hideout window is open" in said[0]
+    # A desk stand-in that cannot be asked at all counts as no.
+    assert clipboard.wanted(object()) is False
 
 
 def test_nothing_is_read_when_the_game_copied_nothing():
     # No item under the cursor: the clipboard never changes, so its old contents are never looked at.
     clip, desk, said = FakeClip(writes_after=None), FakeDesk(), []
     assert handle_copy(clip, 7, desk, said.append) is None
-    assert clip.reads == 0 and clip.looks > 1 and desk.asked == [] and desk.readings == []
+    assert clip.reads == 0 and clip.looks > 1 and desk.asked == [] and desk.kept == []
     assert len(said) == 1 and "nothing was copied" in said[0]
+    assert desk.readings == [{"kind": "stack", "ok": False, "message": clipboard.NOTHING_COPIED, "league": None}]
 
 
 def test_text_that_is_not_an_item_is_dropped_unseen():
     clip, desk, said = FakeClip(text="hunter2 is my password"), FakeDesk(), []
     assert handle_copy(clip, 7, desk, said.append) is None
-    assert clip.reads == 1 and desk.asked == [] and desk.readings == []
+    assert clip.reads == 1 and desk.asked == [] and desk.kept == []
     assert len(said) == 1 and "not an item" in said[0] and "hunter2" not in said[0]
+    # The desk hears only the fixed sentence: nothing of what was on the clipboard.
+    assert desk.readings == [{"kind": "stack", "ok": False, "message": clipboard.NOT_AN_ITEM, "league": None}]
 
 
 def test_an_item_the_desk_does_not_know_is_said_with_its_error():
     clip, desk, said = FakeClip(text=RARE), FakeDesk(RuntimeError("No item called 'Doom Tether' traded in New.")), []
     assert handle_copy(clip, 7, desk, said.append) is None
-    assert clip.reads == 1 and desk.asked == [("Doom Tether", 1)]
-    (report,) = desk.readings  # the page says why there is no value
-    assert report["said"] == "1 Doom Tether" and "No item called" in report["error"] and report["worth"] == []
+    assert clip.reads == 1 and desk.asked == [("Doom Tether", 1)] and desk.kept == []
+    (report,) = desk.readings  # the page says why it was not counted
+    assert report["ok"] is False and report["message"] == "Not counted: No item called 'Doom Tether' traded in New."
     assert "Read: 1 Doom Tether" in said[0] and "No item called" in said[1]
 
 
@@ -259,7 +287,7 @@ def test_a_pile_sets_the_line_so_loot_never_doubles_it():
     assert copy(500, None) == (500, None) and copy(620, None) == (1120, 500)
 
 
-def test_stash_switch_writes_the_copied_stack_and_prints_the_sum():
+def test_a_copy_writes_the_stack_and_prints_the_sum():
     desk, tally, said = FakeDesk(stash={"was": 80.0}), Tally(), []
     clip = FakeClip(text=orbs(100))
     handle_copy(clip, 7, desk, said.append, tally)
@@ -267,16 +295,18 @@ def test_stash_switch_writes_the_copied_stack_and_prints_the_sum():
     assert any("Stash: Test Orb set to 100. It replaces the 80 the list held. More than a full stack of 20, "
                "so it is the pile in your tab: it never adds." in line for line in said)
     assert any("Your stash list: 2 lines, worth 3 Divine (450 Chaos)." in line for line in said)
-    assert desk.readings[-1]["stash"].startswith("Stash: Test Orb set to 100."), "the hideout window hears of the write too"
+    assert desk.readings[-1]["message"] == "Counted: 100 Test Orb.", "the page hears of the write too"
 
     clip = FakeClip(text=orbs(12))  # up to a full stack of 20: a stack somewhere else
     handle_copy(clip, 7, desk, said.append, tally)
     assert clip.reads == 1 and desk.kept[-1] == ("Test Orb", 112, "New")
     assert any("Stash: Test Orb 100 + 12 = 112 (another stack)." in line for line in said)
+    assert desk.readings[-1]["message"] == "Counted: Test Orb 100 + 12 = 112."
 
     said.clear()
     handle_copy(FakeClip(text=orbs(12)), 7, desk, said.append, tally)  # the same stack pressed twice
     assert any("Stash unchanged" in line and "stays at 112" in line for line in said)
+    assert desk.readings[-1]["message"] == "Counted: Test Orb stays at 112, the same stack as the copy before."
     # The same 112 is written again, which changes nothing but the time the line was last counted.
     assert desk.kept == [("Test Orb", 100, "New"), ("Test Orb", 112, "New"), ("Test Orb", 112, "New")]
 
@@ -292,7 +322,8 @@ def test_a_failed_write_leaves_the_count_where_it_was():
     desk._stash = RuntimeError("Can't reach the desk")
     handle_copy(FakeClip(text=orbs(12)), 7, desk, said.append, tally)
     assert any("The stash was not changed: Can't reach the desk" in line for line in said)
-    assert desk.readings[-1]["stash"] == "The stash was not changed: Can't reach the desk"
+    assert desk.readings[-1] | {"league": None} == {"kind": "stack", "ok": False, "league": None,
+                                                    "message": "Not counted: Can't reach the desk"}
     desk._stash = {}
     handle_copy(FakeClip(text=orbs(12)), 7, desk, said.append, tally)  # copied again: the same sum is tried again
     assert [k[1] for k in desk.kept] == [100, 112, 112]
@@ -316,8 +347,14 @@ def test_an_unknown_item_writes_nothing_and_ends_the_row():
     assert desk.kept[-1] == ("Test Orb", 19, "New")
 
 
+def hideout(server, open=True, key="test-window"):
+    """What a hideout page says of itself (`watchScreen` in app.js); the answer is whether one is open."""
+    return call(f"{server}/api/hideout", {"id": key, "open": open})[1]["open"]
+
+
 def test_copied_stacks_fill_the_stash_through_the_real_api(server):
     client, tally, said = screen.DeskClient(server), Tally(), []
+    assert hideout(server)
     assert call(f"{server}/api/stash", {"item": "Test Orb", "units": 80})[1]["was"] is None  # typed by hand first
     handle_copy(FakeClip(text=orbs(100)), 7, client, said.append, tally)
     assert any("It replaces the 80 the list held." in line for line in said)
@@ -325,10 +362,10 @@ def test_copied_stacks_fill_the_stash_through_the_real_api(server):
     handle_copy(FakeClip(text=orbs(12)), 7, client, said.append, tally)
     rows = call(f"{server}/api/stash")[1]["rows"]
     assert [(r["name"], r["units"]) for r in rows] == [("Test Orb", 112)]
-    # The page's list of readings says what each copy did to the stash list, newest first.
-    shown = [r["stash"] for r in call(f"{server}/api/readings")[1]["readings"][:3]]
-    assert shown[0].startswith("Stash unchanged") and shown[1] == "Stash: Test Orb 100 + 12 = 112 (another stack)."
-    assert shown[2].startswith("Stash: Test Orb set to 100. It replaces the 80 the list held.")
+    # The page hears one sentence per copy, oldest first.
+    shown = [r["message"] for r in call(f"{server}/api/readings")[1]["readings"]]
+    assert shown == ["Counted: 100 Test Orb.", "Counted: Test Orb 100 + 12 = 112.",
+                     "Counted: Test Orb stays at 112, the same stack as the copy before."]
     # Loot dropped into the pile, the pile copied again straight after: the line is the pile, not a sum.
     handle_copy(FakeClip(text=orbs(130)), 7, client, said.append, tally)
     assert [r["units"] for r in call(f"{server}/api/stash")[1]["rows"]] == [130]
@@ -338,8 +375,10 @@ def test_copied_stacks_fill_the_stash_through_the_real_api(server):
 def test_a_copy_during_a_rehearsal_goes_to_the_practice_stash(server):
     client, said = screen.DeskClient(server), []
     assert call(f"{server}/api/rehearsal", {"league": NEW, "start_day": 2, "bankroll": 1000})[1]["running"]
+    assert hideout(server), "a hideout window works the same during a rehearsal"
     handle_copy(FakeClip(text=orbs(100)), 7, client, said.append, Tally())
     assert any("This is the practice stash: a rehearsal is running." in line for line in said)
+    assert call(f"{server}/api/readings")[1]["readings"][-1]["message"] == "Counted: 100 Test Orb (practice stash)."
     assert [r["units"] for r in call(f"{server}/api/stash")[1]["rows"]] == [100]
     request = urllib.request.Request(f"{server}/api/rehearsal", method="DELETE")
     with urllib.request.urlopen(request, timeout=30) as response:
@@ -459,36 +498,68 @@ def test_worth_endpoint_values_a_holding_and_saves_nothing(server):
     assert call(f"{server}/api/worth?item=Test%20Orb", headers={"Origin": "https://evil.example"})[0] == 403
 
 
-def test_a_copied_stack_reaches_the_hideout_through_the_real_api(server):
+def test_the_hideout_window_switches_the_stack_check_through_the_real_api(server, monkeypatch):
     client, said = screen.DeskClient(server), []
-    worth = handle_copy(FakeClip(), 7, client, said.append)
-    assert worth["best"] == "divine" and worth["units"] == 100
-    row = call(f"{server}/api/readings")[1]["readings"][0]
-    assert row["kind"] == "stack" and row["said"] == "100 Test Orb" and row["error"] is None
-    assert row["worth"][0].startswith("Worth ") and "The Divine market pays 10% more" in row["worth"][1]
-    assert row["stash"] is None, "without --stash nothing was written"
-    # An item the exchange does not trade: the desk's own message, on the reading's line.
-    said.clear()
+    # No hideout window has been seen: a press reads nothing at all.
+    assert client.stacks_wanted() is False
+    clip = FakeClip()
+    assert handle_copy(clip, 7, client, said.append, Tally()) is None
+    assert clip.reads == 0 and call(f"{server}/api/stash")[1]["rows"] == []
+    # A hideout window looks for news (and so says it is open): the next press reads once and counts.
+    status, out = call(f"{server}/api/readings?hideout=one")
+    assert status == 200 and out["hideout"] is True and client.stacks_wanted() is True
+    clip = FakeClip()
+    assert handle_copy(clip, 7, client, said.append, Tally())["units"] == 100
+    assert clip.reads == 1 and [r["units"] for r in call(f"{server}/api/stash")[1]["rows"]] == [100]
+    row = call(f"{server}/api/readings")[1]["readings"][-1]
+    assert (row["kind"], row["ok"], row["message"]) == ("stack", True, "Counted: 100 Test Orb.")
+    # A second window closing does not end the first; the first closing does, at once.
+    assert hideout(server, key="two") and hideout(server, open=False, key="two") is True
+    assert hideout(server, open=False, key="one") is False and client.stacks_wanted() is False
+    clip = FakeClip()
+    assert handle_copy(clip, 7, client, said.append, Tally()) is None and clip.reads == 0
+    # A window that ends without a word is taken to be closed once it has not looked for a while.
+    assert hideout(server, key="three")
+    now = server_module.time.time()
+    monkeypatch.setattr(server_module.time, "time", lambda: now + server_module.HIDEOUT_SECONDS + 1)
+    assert client.stacks_wanted() is False
+    clip = FakeClip()
+    assert handle_copy(clip, 7, client, said.append, Tally()) is None and clip.reads == 0
+    # Only from this machine, and only with an id.
+    assert call(f"{server}/api/hideout", {"id": "x", "open": True}, headers={"Origin": "https://evil.example"})[0] == 403
+    assert call(f"{server}/api/hideout", {"open": True})[0] == 400
+
+
+def test_an_unknown_item_reaches_the_page_through_the_real_api(server):
+    client, said = screen.DeskClient(server), []
+    assert hideout(server)
     assert handle_copy(FakeClip(text=RARE), 7, client, said.append) is None
     assert "No item called 'Doom Tether'" in said[-1]
-    row = call(f"{server}/api/readings")[1]["readings"][0]
-    assert row["said"] == "1 Doom Tether" and "No item called 'Doom Tether'" in row["error"] and row["worth"] == []
+    row = call(f"{server}/api/readings")[1]["readings"][-1]
+    assert row["ok"] is False and row["message"].startswith("Not counted: No item called 'Doom Tether'")
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the Windows clipboard exists there")
-def test_stacks_says_it_needs_windows():
-    with pytest.raises(SystemExit) as err:
-        clipboard.open_clipboard()
-    assert "only under Windows Python" in str(err.value)
+def test_the_clipboard_is_none_off_windows():
+    # The companion then carries on without the stack check (tests/test_screen_state.py).
+    assert clipboard.open_clipboard() is None
 
 
-def test_cli_passes_the_switch_and_it_is_off_unless_asked(monkeypatch, tmp_path):
+def test_cli_takes_the_old_switches_and_ignores_them(monkeypatch, tmp_path, capsys):
     from vaalstreet import cli
 
     seen = []
     monkeypatch.setenv("VAAL_DATA_DIR", str(tmp_path))
-    monkeypatch.setattr(screen, "run", lambda *args, **kw: seen.append(args[-3:-1]))  # (stacks, stash); --why comes last
+    monkeypatch.setattr(screen, "run", lambda *args, **kw: seen.append((args[1:], kw)))
     cli.main(["screen"])
-    cli.main(["screen", "--stacks"])
-    cli.main(["screen", "--stash"])  # writing to the stash turns the stack check on
-    assert seen == [(False, False), (True, False), (True, True)]
+    cli.main(["screen", "--stacks"])  # an old shortcut
+    cli.main(["screen", "--stash"])
+    assert seen[0] == seen[1] == seen[2]
+    with pytest.raises(SystemExit):
+        cli.main(["screen", "--why"])  # gone: there is nothing left for it to explain
+    with pytest.raises(SystemExit):
+        cli.main(["screen", "--no-stacks"])  # never added: the hideout window is the switch
+    capsys.readouterr()
+    with pytest.raises(SystemExit):
+        cli.main(["screen", "-h"])
+    assert "--stacks" not in capsys.readouterr().out

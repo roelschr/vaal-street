@@ -38,7 +38,8 @@ set after a snapshot is stamped at least a second later than it, and a snapshot 
 every line it pictures.
 
 Screen-check corrections ("when the recognition reads this text, it means that item") are facts
-about your screen and the text recognition, kept once for all leagues like recipe checks.
+about your screen and the text recognition, kept once for all leagues like recipe checks. The page no
+longer edits them; the ones you saved are still applied by the screen check.
 
 Recipe checks are game facts, not market state, so they are kept once for all leagues. So are
 the conversions you enter yourself (`fixed_conversions`): a recipe (N of A, and maybe more inputs,
@@ -525,9 +526,6 @@ class Ledger:
         self._run("INSERT INTO screen_corrections VALUES (?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET "
                   "text = excluded.text, item = excluded.item, t = excluded.t",
                   (str(key)[:200], str(text)[:200], str(item)[:200], int(t or self.clock())))
-
-    def delete_screen_correction(self, key: str) -> None:
-        self._run("DELETE FROM screen_corrections WHERE key = ?", (str(key),))
 
     def screen_corrections(self) -> list[dict]:
         """Your corrections, newest first: key, the text as read, the item it means, when saved."""
