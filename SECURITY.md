@@ -1,6 +1,6 @@
 # Security
 
-Vaal Street is a hobby project with one maintainer. It runs on your own machine, binds only to `127.0.0.1`, and has no accounts and no tokens. The README's first section and its "Screen check (optional)" section say exactly what it reads and what it sends.
+Vaal Street is a hobby project with one maintainer. It runs on your own machine, binds only to `127.0.0.1`, and has no accounts and no tokens. The README's first section and its "Screen check" section say exactly what it reads and what it sends.
 
 ## Reporting a problem
 
