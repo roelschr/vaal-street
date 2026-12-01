@@ -29,7 +29,8 @@ def test_a_ratio_the_ratio_rules_refuse_still_reaches_the_page():
     with pytest.raises(ValueError, match="more than zero"):
         screen.handle_press(lambda: "image", lambda image: lines, desk, lambda s: None)
     (report,) = desk.readings
-    assert report["ok"] is False and "more than zero" in report["message"] and "Press the key again." in report["message"]
+    assert report == {"kind": "screen", "ok": False, "league": "New",
+                      "message": f"Couldn't read the ratio; {screen.TRY_AGAIN}"}
     assert desk.orders == []
 
 

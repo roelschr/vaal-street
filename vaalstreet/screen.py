@@ -534,12 +534,14 @@ def handle_press(capture: Callable[[], object], recognise: Callable[[object], li
         reading = parse_screen(lines, names, getattr(desk, "corrections", None))
     except ScreenError as err:
         say(f"  {err}")
-        tell_desk(desk, press_report("screen", False, str(err), league))
+        # The console quotes the text that matched no name; the desk is not sent recognised text.
+        told = f"Couldn't tell which item one of the two names is; {TRY_AGAIN}" if err.text else str(err)
+        tell_desk(desk, press_report("screen", False, told, league))
         return None
-    except ValueError as err:
-        # The ratio rules' own refusal (a misread "O:1" reads as zero): on the page too, then
-        # reported in the console as before.
-        tell_desk(desk, press_report("screen", False, f"{err} Press the key again.", league))
+    except ValueError:
+        # The ratio rules' own refusal (a misread "O:1" reads as zero), whose words may quote what was
+        # read: the page gets its own sentence, the console the refusal as before.
+        tell_desk(desk, press_report("screen", False, f"Couldn't read the ratio; {TRY_AGAIN}", league))
         raise
     say(f"  Read: {reading.describe()}")
     recorded, words = record_order(reading, desk, league, say, recent)
