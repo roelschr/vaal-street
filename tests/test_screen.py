@@ -105,9 +105,10 @@ def test_one_press_is_one_capture_one_order_one_report():
     (order, league), = desk.orders
     assert league == "New" and (order.want_amount, order.have_amount, order.gold) == (64, 1, 1200)
     (report,), = [desk.readings]
-    assert report["recorded"] and report["said"] == "buy 64 Orb of Alteration for 1 Divine"
-    assert report["note"].startswith("Recorded in your Ledger: buying 64 Orb of Alteration for 1 Divine, 1,200 Gold.")
+    assert report == {"kind": "screen", "ok": True, "message": "Recorded: buying 64 Orb of Alteration for 1 Divine.",
+                      "league": "New"}
     assert any("Read: buy 64" in s for s in said)
+    assert any("in your Ledger, 1,200 Gold" in s for s in said), "the console says the Gold too"
 
 
 def test_a_press_without_both_amounts_reports_why_it_did_not_record():
@@ -116,7 +117,7 @@ def test_a_press_without_both_amounts_reports_why_it_did_not_record():
                                   desk, said.append, recent={})
     assert reading is not None and desk.orders == []
     (report,) = desk.readings
-    assert not report["recorded"] and report["note"].startswith("Not recorded: couldn't read an amount on both sides")
+    assert not report["ok"] and report["message"].startswith("Not recorded: couldn't read an amount on both sides")
 
 
 def test_unreadable_press_posts_nothing():
@@ -124,7 +125,7 @@ def test_unreadable_press_posts_nothing():
     assert screen.handle_press(lambda: "image", lambda image: ["IWant", "?"], desk, said.append) is None
     assert desk.orders == [] and "press the key again" in said[0]
     (report,) = desk.readings
-    assert report["error"] and not report["recorded"] and report["note"] is None
+    assert not report["ok"] and "press the key again" in report["message"]
 
 
 def test_gate_captures_only_on_presses_and_drops_presses_while_busy():
@@ -163,7 +164,8 @@ def test_desk_client_records_through_the_real_api(server):
     league, names = client.names()
     reading = parse_screen(exchange("TestOrb", "ChaosOrb", "1:9", amounts=(2, 18)), names)
     said = []
-    assert screen.record_order(reading, client, league, said.append) == (True, said[0].strip())
+    assert screen.record_order(reading, client, league, said.append) == (True, "Recorded: buying 2 Test Orb for 18 Chaos.")
+    assert "Delete it under Orders" in said[0], "the console says how to take it back"
     ledger = call(f"{server}/api/ledger?league={league}")[1]
     mine = [o for o in ledger["orders"] if o["name"] == "Test Orb" and o["units"] == 2]
     assert mine, "the record key wrote the order"
