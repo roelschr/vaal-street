@@ -2243,8 +2243,9 @@ function rehearsePanel() {
 // the stash list. A press that failed says what to do: as a toast, and in the hideout window as a line
 // that stays until the next press or until dismissed. A screen check that is not working shows one
 // warning line on the Ledger, the Stash page and the hideout window; one that works shows nothing.
-// A hideout window's look is also its word that it is open (HIDEOUT_SECONDS in server.py), and it says
-// when it closes: while one is open, a Ctrl+C in game counts stacks into the stash list.
+// With each look a hideout window also says it is open (a POST, which a web page elsewhere cannot send
+// to the desk), and it says when it closes: while one is open, a Ctrl+C in game counts stacks into the
+// stash list. The desk takes a window not heard from for HIDEOUT_SECONDS (15, in server.py) as closed.
 const SCREEN_LOOK_MS = 3000;
 const hideoutId = state.hideout ? Math.random().toString(36).slice(2, 12) : null;
 const screenNews = { last: null, failed: null, warning: null, hideout: null };
@@ -2255,7 +2256,7 @@ async function watchScreen() {
   try {
     const q = new URLSearchParams();
     if (screenNews.last != null) q.set('since', screenNews.last);
-    if (hideoutId) q.set('hideout', hideoutId);
+    if (hideoutId) await api('/api/hideout', { id: hideoutId, open: true });
     const d = await api('/api/readings?' + q);
     // The first look only learns where the list stands; a desk started again counts from zero.
     const fresh = screenNews.last == null || d.last < screenNews.last ? [] : d.readings;

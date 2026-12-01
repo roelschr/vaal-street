@@ -162,7 +162,9 @@ function openHideout() {
   hideout = new BrowserWindow({
     width: 400, height: 640, minWidth: 300, minHeight: 200, backgroundColor: '#0d0c0b',
     title: 'Vaal Street hideout', autoHideMenuBar: true, alwaysOnTop: true, skipTaskbar: false,
-    webPreferences: pagePreferences,
+    // The page says every few seconds that it is open, which is what lets Ctrl+C in game be read; a
+    // minimised or covered window must not have its timers slowed past the desk's limit.
+    webPreferences: { ...pagePreferences, backgroundThrottling: false },
   });
   hideout.setAlwaysOnTop(true, 'screen-saver');
   keepInside(hideout);

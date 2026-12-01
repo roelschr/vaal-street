@@ -77,6 +77,7 @@ def test_a_press_that_fails_says_what_to_do_and_sends_nothing_it_read():
     (report,) = desk.readings
     assert set(report) == REPORT_KEYS and report["ok"] is False
     assert "couldn't tell which item" in report["message"].casefold() and "press the key again" in report["message"]
+    assert "Altrtn" not in report["message"], "the name it could not place is said in the console, not sent"
 
 
 def test_the_same_order_again_and_a_refused_order_say_what_to_do():

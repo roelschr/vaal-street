@@ -37,8 +37,8 @@ READINGS_KEPT = 10  # what came of the screen check's last presses, kept in memo
 SCREEN_STATES = ("waiting", "listening", "reading", "off")  # what the screen check says of itself
 SCREEN_QUIET_SECONDS = 90  # it says so every 20 seconds; silent for this long, it is taken to be gone
 SCREEN_WAIT_WARN_SECONDS = 600  # a first download takes minutes; waiting for market data longer is not normal
-# A hideout window says it is open each time it looks for news, every 3 seconds (`watchScreen` in
-# app.js), and says it closed when it closes. Not heard from for this long, it is taken to be closed:
+# A hideout window says it is open (a POST to /api/hideout) each time it looks for news, every 3 seconds
+# (`SCREEN_LOOK_MS` and `watchScreen` in app.js), and says it closed when it closes. Not heard from for this long, it is taken to be closed:
 # the backstop for a window that ended without a word. While one is open, Ctrl+C in game is read.
 HIDEOUT_SECONDS = 15
 
@@ -468,11 +468,10 @@ class App:
         window is open.
 
         With `since` (the newest id the page has) only newer presses come back, so a page can look every
-        few seconds and say each one once. `hideout` is the id of the hideout window that asks: asking
-        is also its word that it is open (see `api_hideout_post`).
+        few seconds and say each one once. A GET changes nothing: a hideout window says it is open with a
+        POST (`api_hideout_post`), which a web page elsewhere cannot send without a preflight the desk
+        refuses, while it could make the browser send a GET.
         """
-        if q.get("hideout"):
-            self.api_hideout_post({"id": q["hideout"], "open": True})
         try:
             since = int(q.get("since") or 0)
         except ValueError as err:

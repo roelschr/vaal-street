@@ -505,9 +505,11 @@ def test_the_hideout_window_switches_the_stack_check_through_the_real_api(server
     clip = FakeClip()
     assert handle_copy(clip, 7, client, said.append, Tally()) is None
     assert clip.reads == 0 and call(f"{server}/api/stash")[1]["rows"] == []
-    # A hideout window looks for news (and so says it is open): the next press reads once and counts.
-    status, out = call(f"{server}/api/readings?hideout=one")
-    assert status == 200 and out["hideout"] is True and client.stacks_wanted() is True
+    # A GET cannot switch it on: any web page can make the browser send one, without an Origin.
+    assert call(f"{server}/api/readings?hideout=one")[1]["hideout"] is False and client.stacks_wanted() is False
+    # A hideout window says it is open: the next press reads once and counts.
+    assert hideout(server, key="one")
+    assert call(f"{server}/api/readings")[1]["hideout"] is True and client.stacks_wanted() is True
     clip = FakeClip()
     assert handle_copy(clip, 7, client, said.append, Tally())["units"] == 100
     assert clip.reads == 1 and [r["units"] for r in call(f"{server}/api/stash")[1]["rows"]] == [100]
