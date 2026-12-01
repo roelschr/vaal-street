@@ -180,7 +180,7 @@ def test_nothing_is_read_when_the_game_copied_nothing():
     assert handle_copy(clip, 7, desk, said.append) is None
     assert clip.reads == 0 and clip.looks > 1 and desk.asked == [] and desk.kept == []
     assert len(said) == 1 and "nothing was copied" in said[0]
-    assert desk.readings == [{"kind": "stack", "ok": False, "message": clipboard.NOTHING_COPIED, "league": None}]
+    assert desk.readings == [], "a Ctrl+C that counts nothing is said in the console only"
 
 
 def test_text_that_is_not_an_item_is_dropped_unseen():
@@ -188,16 +188,14 @@ def test_text_that_is_not_an_item_is_dropped_unseen():
     assert handle_copy(clip, 7, desk, said.append) is None
     assert clip.reads == 1 and desk.asked == [] and desk.kept == []
     assert len(said) == 1 and "not an item" in said[0] and "hunter2" not in said[0]
-    # The desk hears only the fixed sentence: nothing of what was on the clipboard.
-    assert desk.readings == [{"kind": "stack", "ok": False, "message": clipboard.NOT_AN_ITEM, "league": None}]
+    assert desk.readings == [], "dropped without being shown or sent"
 
 
-def test_an_item_the_desk_does_not_know_is_said_with_its_error():
+def test_an_item_the_desk_does_not_trade_is_said_in_the_console_only():
+    # Gear and maps are copied for other tools all the time: that is no failure the page should show.
     clip, desk, said = FakeClip(text=RARE), FakeDesk(RuntimeError("No item called 'Doom Tether' traded in New.")), []
     assert handle_copy(clip, 7, desk, said.append) is None
-    assert clip.reads == 1 and desk.asked == [("Doom Tether", 1)] and desk.kept == []
-    (report,) = desk.readings  # the page says why it was not counted
-    assert report["ok"] is False and report["message"] == "Not counted: No item called 'Doom Tether' traded in New."
+    assert clip.reads == 1 and desk.asked == [("Doom Tether", 1)] and desk.kept == [] and desk.readings == []
     assert "Read: 1 Doom Tether" in said[0] and "No item called" in said[1]
 
 
@@ -532,13 +530,14 @@ def test_the_hideout_window_switches_the_stack_check_through_the_real_api(server
     assert call(f"{server}/api/hideout", {"open": True})[0] == 400
 
 
-def test_an_unknown_item_reaches_the_page_through_the_real_api(server):
+def test_a_copy_that_counts_nothing_reaches_no_page_through_the_real_api(server):
     client, said = screen.DeskClient(server), []
     assert hideout(server)
     assert handle_copy(FakeClip(text=RARE), 7, client, said.append) is None
-    assert "No item called 'Doom Tether'" in said[-1]
-    row = call(f"{server}/api/readings")[1]["readings"][-1]
-    assert row["ok"] is False and row["message"].startswith("Not counted: No item called 'Doom Tether'")
+    assert handle_copy(FakeClip(text="hunter2"), 7, client, said.append) is None
+    assert handle_copy(FakeClip(writes_after=None), 7, client, said.append) is None
+    assert "No item called 'Doom Tether'" in " ".join(said)
+    assert call(f"{server}/api/readings")[1]["readings"] == [] and call(f"{server}/api/stash")[1]["rows"] == []
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the Windows clipboard exists there")

@@ -24,7 +24,8 @@ GGG's rules for tools that read the clipboard shape the design, as they do for t
   and a hideout window is open, and anything on the clipboard that is not item text is dropped: never printed, never sent to the
   desk. Only the item's name and the size of the stack leave this module, to the valuation, to the
   stash list, and in the one sentence the desk is told about the press (`stack_report`): "Counted:
-  40 Test Shard.", or what to do when the copy could not be counted. Nothing else from the copied
+  40 Test Shard.", or, when the desk failed to write a stack it knows, why. A copy that counts
+  nothing (not an item, an item the desk does not trade) is not reported at all. Nothing else from the copied
   text is in it.
 
 One item can sit in several stacks, and the copied text does not say which stack it came from. The rule is the owner's: a copy is compared with the copy just before it. The same item
@@ -278,10 +279,6 @@ def wanted(desk) -> bool:
         return False
 
 
-NOTHING_COPIED = "Nothing was copied: hover over the stack in game and press Ctrl+C again."
-NOT_AN_ITEM = "That copy is not an item the desk can read. The game must run in English."
-
-
 def handle_copy(clip, since: int, desk, say: Callable[[str], None] = print,
                 tally: Tally | None = None) -> dict | None:
     """Everything one press of the copy key does: at most one clipboard read, one valuation, one report.
@@ -292,8 +289,10 @@ def handle_copy(clip, since: int, desk, say: Callable[[str], None] = print,
     The stack is written to the stash list by the `tally`'s rule; the companion passes one tally for
     all its presses, so copies one after another can add up. A Ctrl+C in another window is not a press of this check and is not
     reported, and neither is one while no hideout window is open: the desk is asked first, and a desk
-    that says no, or cannot be asked, means nothing is read. Every other press in game ends with one
-    report to the desk (`stack_report`): counted, or what to do now.
+    that says no, or cannot be asked, means nothing is read. Players press Ctrl+C over gear and maps for
+    other tools all the time, so a copy that counts nothing (nothing copied, not item text, an item the
+    desk does not trade) is said in the console only, and the desk hears nothing of it. Only a stack
+    written to the stash list is reported (`stack_report`), or the desk's own failure to write it.
     """
     if not clip.game_in_front():
         return None
@@ -301,18 +300,15 @@ def handle_copy(clip, since: int, desk, say: Callable[[str], None] = print,
         say("\nCtrl+C heard in game, but no hideout window is open, so nothing was read. Open the hideout "
             "window (H on the desk's page) to count stacks.")
         return None
-    league = getattr(desk, "league", None)
     if not wait_changed(clip.sequence, since):
-        # The game copied nothing, so nothing is read. Said aloud, or a first try that fails is a riddle.
+        # The game copied nothing, so nothing is read. Said in the console, or a first try that fails is a riddle.
         say("\nCtrl+C heard in game, but nothing was copied: is the cursor over an item?")
-        tell_desk(desk, stack_report(False, NOTHING_COPIED, league))
         return None
     text = clip.read()
     try:
         stack = parse_item(text)
     except NotAnItem:
         say("  The copied text is not an item the desk can read (the game must be in English); ignored.")
-        tell_desk(desk, stack_report(False, NOT_AN_ITEM, league))
         return None
     finally:
         del text
@@ -321,8 +317,6 @@ def handle_copy(clip, since: int, desk, say: Callable[[str], None] = print,
         worth = desk.worth(stack.item, stack.units)
     except RuntimeError as err:
         say(f"  {err}")
-        if not isinstance(err, DeskUnreachable):
-            tell_desk(desk, stack_report(False, f"Not counted: {err}", league))
         # An item the desk does not know is a copy in between, and ends the row. A desk that could
         # not be reached is not: copying the stack again should carry on where the count stood.
         if tally is not None and not isinstance(err, DeskUnreachable):
