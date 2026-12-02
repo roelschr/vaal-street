@@ -168,6 +168,10 @@ th.sorted{color:var(--accent)}
 tbody tr:last-child td{border-bottom:0}
 tbody tr.click{cursor:pointer}tbody tr.click:hover{background:#241d15}
 td .sub{display:block;font-size:11px;color:var(--dim);font-family:var(--sans)}
+/* round trips: the path wraps between items, and a row's whole trip unfolds under it */
+.tpath{white-space:normal;max-width:380px;line-height:1.75}
+tr.tripx td{white-space:normal;background:var(--panel2);padding:8px 14px 10px 34px}
+ol.trip{margin:0 0 6px;padding-left:18px;line-height:1.75}
 .item{display:flex;align-items:center;gap:9px;min-width:0}
 .item img,.item .ph{width:24px;height:24px;flex:none;object-fit:contain;filter:drop-shadow(0 1px 2px #000)}
 .item .ph{border-radius:2px;background:var(--panel2);border:1px solid var(--line2)}

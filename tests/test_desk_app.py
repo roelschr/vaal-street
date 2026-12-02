@@ -357,3 +357,52 @@ def test_a_buy_order_knows_the_sell_order_its_plan_pairs_it_with(server):
     sell = plan["sell_order"]
     assert bought["then_sell"] == sell | {"market": "chaos" if plan["kind"] == "chaos" else "divine", "kind": plan["kind"]}
     assert sold["then_sell"] is None and other["then_sell"] is None
+
+
+def test_round_trips_fit_the_chaos_and_gold_budgets(archive_root, tmp_path):
+    from vaalstreet.desk import Costs
+    from vaalstreet.ingest import CHAOS, DIVINE
+    from vaalstreet.server import App
+
+    app = App(archive_root, sync=False)
+    app.ledger = Ledger(tmp_path)
+    app.costs = lambda league: Costs(assumed=2.0, table={CHAOS: 1.0, DIVINE: 50.0})
+    ask = lambda **q: app.api_arbitrage({"league": NEW, **{k: str(v) for k, v in q.items()}})  # noqa: E731
+    paths = lambda out: {tuple(x["name"] for x in r["path"]): r for r in out["loops"]}  # noqa: E731
+    # Known answers (test_models): shards -> orb starts with 84 Chaos (42 shards, 14 orbs, sold for 1 Divine) and
+    # orb -> Divine -> ember with 406 (42 orbs, 3 Divines, 117 embers, sold for 468 Chaos). At 2 Gold an item,
+    # 1 a Chaos and 50 a Divine, their Gold is 42x2 + 14x2 + 50 = 162 and 42x2 + 3x50 + 117x2 + 468 = 936.
+    everything = ask()
+    shard, ember = ("Test Shard", "Test Orb"), ("Test Orb", "Divine Orb", "Test Ember")
+    assert {k: (r["start_chaos"], r["gold"]) for k, r in paths(everything).items()} == {shard: (84, 162), ember: (406, 936)}
+    assert everything["loops_over_budget"] == 0 and everything["loops_not_whole"] == 0
+    out = ask(gold_budget=300)
+    assert set(paths(out)) == {shard} and out["loops_over_budget"] == 1
+    # Under one Divine the desk stays in the Chaos markets: the shard trip then sells its orbs for Chaos.
+    out = ask(bankroll=100)
+    assert out["chaos_only"] and {k: r["start_chaos"] for k, r in paths(out).items()} == {shard: 18}
+    # The orb trip's smallest size that pays is 5 lots (test_models): 145 Chaos, 15 orbs, 1 Divine, 39 embers
+    # sold for 156, with 15x2 + 50 + 39x2 + 156 = 314 Gold. A purse of 200 Chaos or 500 Gold gets that trip.
+    for q in ({"bankroll": 200}, {"gold_budget": 500}, {"bankroll": 200, "gold_budget": 500}):
+        out = ask(**q)
+        small = paths(out)[ember]
+        assert (small["start_chaos"], small["gold"], small["profit_per_trip"]) == (145, 314, 11), q
+        assert small["for_budget"] and out["loops_over_budget"] == 0 and paths(out)[shard]["start_chaos"] == 84
+    out = ask(gold_budget=100)
+    assert out["loops"] == [] and out["loops_over_budget"] == 2
+    assert set(paths(ask(bankroll=200, gold_budget=100, fit=0))) == {shard, ember}, "the tick box turns the filter off"
+    # A trip whose Gold is unknown stays, its Gold empty, as flips do.
+    app.costs = lambda league: Costs()
+    unknown = ask(gold_budget=100)
+    assert len(unknown["loops"]) == 2 and all(r["gold"] is None for r in unknown["loops"])
+
+    # The budgets filter before the list is cut to 80: 90 trips too dear for the bankroll come first, and the
+    # five that fit are still there.
+    desk = app.desk(NEW)
+    row = paths(everything)[shard]
+    rows = ([row | {"start_chaos": 1000.0, "recipe_key": f"loop:dear{k}"} for k in range(90)]
+            + [row | {"recipe_key": f"loop:cheap{k}"} for k in range(5)])
+    desk.loops = lambda **kw: [dict(r) for r in rows]
+    out = ask(bankroll=500)
+    assert [r["recipe_key"] for r in out["loops"]] == [f"loop:cheap{k}" for k in range(5)] and out["loops_over_budget"] == 90
+    assert len(ask(bankroll=500, fit=0)["loops"]) == 80

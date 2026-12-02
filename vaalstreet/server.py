@@ -601,13 +601,33 @@ class App:
         conversions = desk.conversions(share=share, fixed=fixed, costs=costs)
         # Kept apart: the page lists `conversions` as exchange prices, and these rewards are not.
         outside = self._outside(desk, share, costs)
-        loops = desk.loops(chaos_only=poor, share=share, swaps=swaps, fixed=fixed, costs=costs)[:80]
+        loops = desk.loops(chaos_only=poor, share=share, swaps=swaps, fixed=fixed, costs=costs)
+        # "Only what my budgets can start" (`fit`, on unless the page says 0): a trip's Chaos to start
+        # within the bankroll and its Gold within the Gold budget. When the trip shown does not fit but the
+        # smallest one that pays does (`smaller`), that one is listed instead. The filter runs before the
+        # cut, so a trip that fits is never pushed out by ones that do not. A trip whose Gold is unknown
+        # stays, and the page says so, as it does for flips.
+        budget = float(q["gold_budget"]) if q.get("gold_budget") else None
+        budget = budget if budget is not None and budget >= 0 else None
+
+        def fit(row: dict) -> bool:
+            return ((not bankroll or row["start_chaos"] <= bankroll)
+                    and (budget is None or row["gold"] is None or row["gold"] <= budget))
+
+        fits = loops
+        if q.get("fit") != "0":
+            fits = [row if fit(row) else row["smaller"] | {"for_budget": True} for row in loops
+                    if fit(row) or (row["smaller"] and fit(row["smaller"]))]
+        over_budget = len(loops) - len(fits)
+        loops = fits[:80]
         for row in conversions + outside + loops:
             _flag(row, checks)
             if row.get("vendor_keys"):
                 row["vendor_checks"] = {k: _status(checks.get(k)) for k in row["vendor_keys"]}
         return {"summary": desk.summary(), "conversions": conversions, "ninja_conversions": outside,
                 "ninja_credit": ninja.CREDIT, "loops": loops, "chaos_only": poor,
+                "loops_over_budget": over_budget,
+                "loops_not_whole": desk.loops_not_whole(chaos_only=poor, share=share, swaps=swaps, fixed=fixed),
                 "settings": self.settings(), "swaps": swaps, "fixed": self._fixed(desk, fixed, checks)}
 
     @staticmethod
