@@ -17,6 +17,9 @@
   "build": {
     "appId": "io.github.roelschr.vaalstreet",
     "productName": "Vaal Street",
+    "electronLanguages": [
+      "en-US"
+    ],
     "directories": {
       "output": "dist"
     },

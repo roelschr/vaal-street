@@ -82,20 +82,41 @@ class Panel:
         if until is not None:
             where.append("hour <= to_timestamp($until)")
             params["until"] = until
-        table = con.sql(
-            f"SELECT epoch(hour)::BIGINT AS t, item, bridge, {', '.join(columns)} FROM prices WHERE {' AND '.join(where)}",
-            params=params,
-        ).to_arrow_table()
-        if table.num_rows == 0:
-            raise LookupError(f"No prices for league {league!r}")
-        t = table["t"].to_numpy()
-        item_col = table["item"].combine_chunks().dictionary_encode()
-        codes = item_col.indices.to_numpy(zero_copy_only=False)
-        ids = item_col.dictionary.to_pylist()
+        # Every column arrives as a numpy array, straight from DuckDB. The item of a row arrives as a
+        # number, DuckDB's hash of its name, because a text column would cost one Python string per
+        # row; the few thousand distinct names are read once beside it.
+        rows_of = f"FROM prices WHERE {' AND '.join(where)}"
+        for _attempt in range(2):
+            got = con.execute(
+                f"SELECT epoch(hour)::BIGINT AS t, hash(item) AS item_hash, bridge, {', '.join(columns)} {rows_of}",
+                params,
+            ).fetchnumpy()
+            t = got["t"]
+            if len(t) == 0:
+                raise LookupError(f"No prices for league {league!r}")
+            named = con.execute(f"SELECT DISTINCT hash(item), item {rows_of}", params).fetchall()
+            name_of = dict(named)
+            # Items in the order they first appear in the archive, which is the order every table and
+            # every tie between equal figures has always had.
+            hashes, first_at, codes = np.unique(got["item_hash"], return_index=True, return_inverse=True)
+            # Two names with one hash, or an archive rewritten between the two reads: read again.
+            if len(name_of) == len(named) == len(hashes) and all(int(h) in name_of for h in hashes):
+                break
+        else:
+            raise RuntimeError(f"Could not read the items of league {league!r}; try again.")
+        order = np.argsort(first_at, kind="stable")
+        place = np.empty(len(order), dtype=np.int64)
+        place[order] = np.arange(len(order))
+        codes = place[codes]
+        ids = [name_of[int(h)] for h in hashes[order]]
+
+        def floats(column: str) -> np.ndarray:
+            """A column as floats. DuckDB masks its NULLs; the models read them as NaN."""
+            return np.ma.filled(got[column].astype(np.float64), np.nan)
 
         if min_value > 0:
-            totals = np.bincount(codes, weights=np.nan_to_num(table["value"].to_numpy(zero_copy_only=False))
-                                 if "value" in columns else None, minlength=len(ids))
+            totals = np.bincount(codes, weights=np.nan_to_num(floats("value")) if "value" in columns else None,
+                                 minlength=len(ids))
             keep = totals >= min_value
         else:
             keep = np.ones(len(ids), dtype=bool)
@@ -109,13 +130,12 @@ class Panel:
         cols = remap[codes][mask]
         data = {}
         for column in columns:
-            values = table[column].to_numpy(zero_copy_only=False).astype(np.float64)[mask]
             grid = np.full((len(hours), len(ids)), np.nan)
-            grid[rows, cols] = values
+            grid[rows, cols] = floats(column)[mask]
             data[column] = grid
 
         bridge = np.full(len(hours), np.nan)
-        b = table["bridge"].to_numpy(zero_copy_only=False).astype(np.float64)
+        b = floats("bridge")
         ok = ~np.isnan(b)
         bridge[(t[ok] - first) // HOUR] = b[ok]
         bridge = ffill(bridge[:, None])[:, 0]
