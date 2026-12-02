@@ -2540,6 +2540,9 @@ function fold(p, key, shut = false) {
     if (e.button !== 0 || (e.target.closest('button,select,input,label,a') && !e.target.closest('[data-move]'))) return;
     const from = e.clientY; let moving = false;
     const move = ev => {
+      // A release this window never heard of, because the game took the mouse: the drag ends here, or
+      // the section would follow a pointer with no button held.
+      if (ev.buttons === 0) return drop();
       if (!moving) {
         if (Math.abs(ev.clientY - from) < 6) return;  // a click with a shaky hand is still a click
         moving = true; p.classList.add('moving'); document.body.classList.add('moving-section');
@@ -2552,6 +2555,7 @@ function fold(p, key, shut = false) {
     };
     const drop = () => {
       for (const [name, fn] of [['pointermove', move], ['pointerup', drop], ['pointercancel', drop]]) document.removeEventListener(name, fn);
+      window.removeEventListener('blur', drop);
       if (!moving) return;
       p.classList.remove('moving'); document.body.classList.remove('moving-section');
       moved = true; setTimeout(() => { moved = false; });  // only the click of this very release
@@ -2560,6 +2564,7 @@ function fold(p, key, shut = false) {
     // On the document, not the header: the header moves with its section, and a pointer that leaves
     // the small window with the button held still reports here.
     document.addEventListener('pointermove', move); document.addEventListener('pointerup', drop); document.addEventListener('pointercancel', drop);
+    window.addEventListener('blur', drop);  // Alt+Tab to the game with the button held
   });
   $('[data-move]', head).addEventListener('keydown', e => {
     if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
