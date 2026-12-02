@@ -1988,8 +1988,15 @@ async function viewLedger(main) {
       done = a => toast(`Recorded: ${side === 'buy' ? 'bought' : 'sold'} ${itemCount(units)} ${name} at ${fmt(a.trade.price)} Chaos each${market === 'divine' ? ` (${fmt(price)} Divine each at today's Divine price)` : ''}.`);
     }
     const path = body.path || '/api/trade'; delete body.path;
+    // Enter in a field recorded this: the hands are on the keys, so the next record starts in the item
+    // field of the emptied form. A click on the button leaves the focus alone, and with it the page's keys.
+    const typing = !editing && form.contains(document.activeElement) && document.activeElement.matches('input');
     form.dataset.busy = '1';
-    try { done(await api(path, { league: state.league, ...body })); route(); }
+    try {
+      done(await api(path, { league: state.league, ...body }));
+      await route();
+      if (typing) $('#rform [name=what]')?.focus();
+    }
     catch (err) { toast(err.message, true); }
     finally { delete form.dataset.busy; }
   };
