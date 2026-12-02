@@ -180,6 +180,14 @@ def rolling_quantile(a: np.ndarray, window: int, q: float, min_count: int = 1) -
 def weighted_quantile(a: np.ndarray, w: np.ndarray, q: float, min_count: int = 1) -> np.ndarray:
     """Weighted quantile along the last axis: the smallest value with at least `q` of the weight at
     or below it. NaN values (or zero weights) are ignored; fewer than `min_count` values gives NaN."""
+    return weighted_quantiles(a, w, (q,), min_count)[0]
+
+
+def weighted_quantiles(a: np.ndarray, w: np.ndarray, qs, min_count: int = 1) -> list[np.ndarray]:
+    """`weighted_quantile` for each of `qs`, from one sort of the values.
+
+    The sort is nearly all of the work, and it does not depend on the quantile asked for. The flip
+    replay reads seven levels off the same windows of each market, so it asks for them together."""
     a = np.asarray(a, dtype=np.float64)
     w = np.where(np.isfinite(a), np.nan_to_num(np.asarray(w, dtype=np.float64)), 0.0)
     w = np.maximum(w, 0.0)
@@ -188,16 +196,25 @@ def weighted_quantile(a: np.ndarray, w: np.ndarray, q: float, min_count: int = 1
     cum = np.cumsum(np.take_along_axis(w, order, axis=-1), axis=-1)
     total = cum[..., -1:]
     with np.errstate(divide="ignore", invalid="ignore"):
-        reached = cum / total >= q - 1e-12
-    first = np.argmax(reached, axis=-1)
-    out = np.take_along_axis(values, first[..., None], axis=-1)[..., 0]
+        share = cum / total
     count = np.sum(w > 0, axis=-1)
-    return np.where((count >= min_count) & (total[..., 0] > 0), out, np.nan)
+    known = (count >= min_count) & (total[..., 0] > 0)
+    out = []
+    for q in qs:
+        with np.errstate(invalid="ignore"):
+            first = np.argmax(share >= q - 1e-12, axis=-1)
+        out.append(np.where(known, np.take_along_axis(values, first[..., None], axis=-1)[..., 0], np.nan))
+    return out
 
 
 def rolling_weighted_quantile(a: np.ndarray, w: np.ndarray, window: int, q: float, min_count: int = 1) -> np.ndarray:
     """Trailing-window weighted quantile down each column: row t covers rows (t-window, t]."""
-    return weighted_quantile(_windows(a, window), _windows(np.where(np.isfinite(a), w, np.nan), window), q, min_count)
+    return rolling_weighted_quantiles(a, w, window, (q,), min_count)[0]
+
+
+def rolling_weighted_quantiles(a: np.ndarray, w: np.ndarray, window: int, qs, min_count: int = 1) -> list[np.ndarray]:
+    """`rolling_weighted_quantile` for each of `qs`, from one sort of every window."""
+    return weighted_quantiles(_windows(a, window), _windows(np.where(np.isfinite(a), w, np.nan), window), qs, min_count)
 
 
 def _windows(a: np.ndarray, window: int) -> np.ndarray:

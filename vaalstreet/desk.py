@@ -33,6 +33,7 @@ from vaalstreet import items as item_meta
 from vaalstreet import pricing
 from vaalstreet.ingest import ANCHORS
 from vaalstreet.ledger import fixed_key, recipe_key
+from vaalstreet.once import Once
 from vaalstreet.panel import CORE, HOUR, LEGS, Panel, ffill, weighted_quantile
 from vaalstreet.paths import data_dir
 
@@ -134,7 +135,8 @@ def _memo(method):
     A Desk is built once per published hour and then asked the same questions by several pages,
     so the walk is done once. Arguments such as your conversions and your Gold fees are part of
     the key, so changing them computes afresh. Each call gets its own copy of the rows, so a
-    caller that adds fields to them does not change what the next caller sees.
+    caller that adds fields to them does not change what the next caller sees. Two callers that
+    ask the same question at the same moment share one walk (`once.Once`).
     """
     signature = inspect.signature(method)
 
@@ -144,9 +146,8 @@ def _memo(method):
         bound.apply_defaults()
         named = {k: v for k, v in bound.arguments.items() if k != "self"}
         key = (method.__name__, json.dumps(named, sort_keys=True, default=_key_part))
-        if key not in self._cache:
-            self._cache[key] = method(self, *args, **kwargs)
-        return [dict(row) for row in self._cache[key]]
+        rows = self._once(self._cache, key, lambda: method(self, *args, **kwargs))
+        return [dict(row) for row in rows]
 
     return wrapper
 
@@ -589,6 +590,10 @@ class Desk:
     cross: list[dict] = field(default_factory=list)  # item-vs-item markets, trailing day
     _replays: dict = field(default_factory=dict, repr=False)
     _cache: dict = field(default_factory=dict, repr=False)  # see `_memo`
+    # The replay's model for each window length: the window, and a simulation that is never run and
+    # only holds the fitted model, which the runs of every share borrow (`replay`).
+    _replay_models: dict = field(default_factory=dict, repr=False)
+    _once: Once = field(default_factory=Once, repr=False, compare=False)
 
     # ------------------------------------------------------------------ build
     @classmethod
@@ -1023,25 +1028,37 @@ class Desk:
           figure a plan is judged by, and `vs_divine_per_hour` is it in Chaos per hour on the stake.
 
         A plan that looks good now but lost money all week is telling you something.
+
+        The answer is kept for the desk's hour. So is the model the runs share (fair values, each
+        market's levels, the resting stock): none of it depends on `share`, which only sets how much
+        of an hour's volume a fill may take. A second share therefore costs the runs alone, about a
+        fifth of the first. Replays wait for one another, so the model is never fitted twice.
         """
         key = (round(share, 4), days)
-        if key in self._replays:
-            return self._replays[key]
+        return self._once(self._replays, key, lambda: self._replay(share, days), lock=("replay", days))
+
+    def _replay(self, share: float, days: int) -> dict[tuple[str, str, float], dict]:
         from vaalstreet import backtest  # backtest imports nothing from here; keep the dependency one-way
 
-        window = self.panel.window(-(days * DAY + SWING_WINDOW))
+        if days not in self._replay_models:
+            window = self.panel.window(-(days * DAY + SWING_WINDOW))
+            # Never run: it only holds the model. Every level the runs will ask for is fitted here,
+            # each market's from one sort of its windows.
+            base = backtest.Simulation(window)
+            for leg in dict.fromkeys(leg for _, *legs in PLAN_LEGS for leg in legs):
+                base.fit_swings(leg, [level for reach in PATIENCE for level in (reach, 1 - reach)])
+            self._replay_models[days] = (window, base)
+        window, base = self._replay_models[days]
         n, T = len(window.items), len(window.hours)
         start = min(SWING_WINDOW, T - 1)  # Swing's warm-up: it posts its first orders at this hour
         hours = max(T - 1 - start, 1)
         b0, b1 = float(window.bridge[start]), float(window.bridge[-1])
         divines = b1 / b0 - 1 if math.isfinite(b0) and math.isfinite(b1) and b0 > 0 else 0.0
         out: dict[tuple[str, str, float], dict] = {}
-        base = None
         for kind, buy_leg, sell_leg in PLAN_LEGS:
             for reach in PATIENCE:
                 sim = backtest.Simulation(window, capital=REPLAY_STAKE * n, participation=share, attention=4,
-                                          model_from=base)
-                base = base or sim  # one model fit for every run
+                                          model_from=base)  # one model fit for every run, of this share and of any other
                 sim.run(backtest.Swing(top=n, per_item=1 / n, buy_leg=buy_leg, sell_leg=sell_leg, min_margin=0.02,
                                        reach=reach, warmup=start))
                 profit = sim.profit()
@@ -1055,7 +1072,6 @@ class Desk:
                             "divines": _num(divines, 3), "vs_divine": _num((1 + r) / (1 + divines) - 1, 3),
                             **_per_hour(r, divines, REPLAY_STAKE, hours),
                         }
-        self._replays[key] = out
         return out
 
     # ------------------------------------------------------------- arbitrage
