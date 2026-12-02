@@ -306,7 +306,7 @@ def test_sync_thread_stays_live_while_requests_see_the_rehearsal(archive_root, t
     real, live_hour = app.ledger, app.desk(NEW).as_of
     app.start_rehearsal({"league": NEW, "start_day": 1})
     hour = app.rehearsal.hour
-    # Backtests and searches read through the cursor: it ends at the rehearsal hour too.
+    # The desk and the league analytics read through the cursor: it ends at the rehearsal hour too.
     assert app.cursor().execute("SELECT epoch(max(hour))::BIGINT FROM prices").fetchone()[0] == hour
     seen = {}
 

@@ -21,7 +21,7 @@ from pathlib import Path
 
 import numpy as np
 
-from vaalstreet import archive, backtest, basket, calibrate, check, db, export, fees, items, ninja, screen, search, searchstring, wealth
+from vaalstreet import archive, basket, calibrate, check, db, export, fees, items, ninja, screen, searchstring, wealth
 from vaalstreet.desk import PATIENCE, Costs, Desk, _num, session_plan
 from vaalstreet.ingest import ANCHORS, ingest
 from vaalstreet.leagues import LeagueBook
@@ -808,95 +808,6 @@ class App:
     def api_curve(self, q: dict) -> dict:
         return {"curve": self.book().curve(q["id"], max_day=int(q.get("max_day", 90)))}
 
-    def api_backtest(self, q: dict, body: dict) -> dict:
-        league = body.get("league") or self.default_league()
-        # A portfolio is a list of {"strategy": name, "params": {...}}, settled in the order given.
-        members = body.get("strategies") or [{"strategy": body.get("strategy", "swing"), "params": body.get("params")}]
-        if not isinstance(members, list) or not all(isinstance(m, dict) for m in members):
-            raise ApiError("strategies must be a list of {strategy, params}.")
-        runs = []
-        for m in members:
-            if m.get("strategy", "swing") not in backtest.STRATEGIES:
-                raise ApiError("The desk runs built-in strategies only; use the CLI for your own modules.")
-            runs.append((m.get("strategy", "swing"),
-                         {k: v for k, v in (m.get("params") or {}).items() if v not in ("", None)}))
-        try:
-            options = dict(
-                capital=float(body.get("capital", 10000)), participation=float(body.get("participation", 0.1)),
-                slippage=float(body.get("slippage", 0.03)), start_day=float(body.get("start_day", 0)),
-                days=float(body["days"]) if body.get("days") else None,
-                attention=int(body.get("attention", 1)), compound=bool(body.get("compound", False)),
-                whole_lots=bool(body.get("whole_lots", False)),
-                gold_per_unit=self._lab_gold(body),
-                gold_budget=float(body["gold_budget"]) if body.get("gold_budget") not in (None, "") else None,
-                schedule=body.get("schedule") or None,
-                fill_model=str(body.get("fill_model") or "queue"),
-            )
-            if body.get("strategies"):
-                result = backtest.run_portfolio(self.cursor(), league, runs, **options)
-            else:
-                result = backtest.run(self.cursor(), league, runs[0][0], params=runs[0][1], **options)
-        except (TypeError, ValueError, LookupError) as err:
-            raise ApiError(str(err)) from err
-        step = max(1, len(result.hours) // 600)
-        return {
-            "summary": result.summary(),
-            "t": result.hours[::step].tolist(),
-            "equity": [_num(v) for v in result.equity[::step]],
-            "divine": [_num(v * result.start_capital) for v in result.divine[::step]],
-        }
-
-    def api_strategy_export(self, body: dict) -> dict:
-        """The strategy file for a lab run, as `backtest --export` writes it; the browser saves it."""
-        from vaalstreet import sharing
-
-        spec = body.get("strategy")
-        if spec not in backtest.STRATEGIES:
-            raise ApiError("The desk exports built-in strategies only; use the CLI for your own modules.")
-        report = body.get("walk_forward")
-        if report is not None:
-            # A strategy search: the setting it would pick next and its out-of-sample table, as `search --export`.
-            try:
-                setting = report["next"]["setting"]
-                params, _ = search._split(setting, spec)
-                options = {**(report.get("options") or {}), **setting}
-                return sharing.document(spec, params, options, search.export_rows(report),
-                                        extra={"walk_forward": report})
-            except (KeyError, TypeError, ValueError) as err:
-                raise ApiError(f"That is not a search result: {err}") from err
-        params, options, results = body.get("params") or {}, body.get("options") or {}, body.get("results") or []
-        if not (isinstance(params, dict) and isinstance(options, dict) and isinstance(results, list)):
-            raise ApiError("params and options must be sets of named values, results a list.")
-        return sharing.document(spec, params, options, results)
-
-    def _lab_gold(self, body: dict):
-        """A backtest's Gold: the fee table when asked for (each order pays for what it asks for), else a flat fee."""
-        if not body.get("fee_table"):
-            return float(body.get("gold_per_unit") or 0)
-        table = fees.by_item(self.root, REALM)
-        if not table:
-            raise ApiError("The Gold fee table has not been fetched yet. It arrives with the next sync, "
-                           "or run `python -m vaalstreet fees refresh`.")
-        return backtest.FeeTable(table)
-
-    def api_search(self, body: dict) -> dict:
-        """A small walk-forward strategy search. Requests are synchronous, so the grid is capped hard."""
-        strategy = body.get("strategy", "swing")
-        if strategy not in backtest.STRATEGIES:
-            raise ApiError("The desk searches built-in strategies only; use the CLI for your own modules.")
-        leagues = body.get("leagues") or None
-        if leagues is not None and not (isinstance(leagues, list) and all(isinstance(x, str) for x in leagues)):
-            raise ApiError("leagues must be a list of league names.")
-        try:
-            options = dict(
-                capital=float(body.get("capital", 10000)), days=float(body["days"]) if body.get("days") else None,
-                gold_per_unit=self._lab_gold(body),
-            )
-            return search.walk_forward(self.cursor(), strategy, body.get("grid"), leagues=leagues,
-                                       how=str(body.get("score") or "divine"), cap=12, max_runs=48, **options)
-        except (TypeError, ValueError, LookupError) as err:
-            raise ApiError(str(err)) from err
-
     def fill_calibration(self, desk, default: float = 0.1, settled: bool = False) -> list[dict]:
         """Share of the flow your orders caught, from orders and volume up to the desk's last hour.
 
@@ -1678,8 +1589,8 @@ def make_handler(app: App):
             self.end_headers()
             self.wfile.write(body)
 
-        def _json(self, payload, status: int = 200, banner: bool = True) -> None:
-            if banner and isinstance(payload, dict) and app.rehearsal and "rehearsal" not in payload:
+        def _json(self, payload, status: int = 200) -> None:
+            if isinstance(payload, dict) and app.rehearsal and "rehearsal" not in payload:
                 # Every answer says it is practice, so the page can show a banner and never pass for live.
                 payload = payload | {"rehearsal": app.rehearsal_banner()}
             self._send(status, json.dumps(payload, separators=(",", ":"), default=_default).encode(), "application/json")
@@ -1760,13 +1671,7 @@ def make_handler(app: App):
                 raise ApiError("Body must be JSON.") from err
             if "json" not in (self.headers.get("Content-Type") or ""):
                 raise ApiError("Content-Type must be application/json.", 415)
-            if url.path == "/api/backtest":
-                self._json(app.api_backtest({}, body))
-            elif url.path == "/api/strategy_export":
-                self._json(app.api_strategy_export(body), banner=False)  # a file to share, not a page
-            elif url.path == "/api/search":
-                self._json(app.api_search(body))
-            elif url.path == "/api/check":
+            if url.path == "/api/check":
                 self._json(app.api_check(body))
             elif url.path == "/api/stash/paste":
                 self._json(app.api_stash_paste(body))

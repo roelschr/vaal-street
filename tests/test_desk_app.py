@@ -68,16 +68,7 @@ def test_api_serves_every_desk_page(server):
     assert call(f"{server}/api/curve?id=Test%20Orb")[1]["curve"]["Old"]
 
 
-def test_api_backtest_and_ledger_round_trip(server):
-    status, result = call(f"{server}/api/backtest", {"strategy": "swing", "capital": 2000, "attention": 2})
-    assert status == 200 and result["summary"]["return"] > 0 and len(result["t"]) == len(result["equity"])
-    assert call(f"{server}/api/backtest", {"strategy": "/etc/passwd:X"})[0] == 400, "no arbitrary modules over HTTP"
-    assert call(f"{server}/api/backtest", {"strategy": "swing", "params": {"bogus": 1}})[0] == 400
-    status, real = call(f"{server}/api/backtest", {"strategy": "swing", "capital": 2000, "whole_lots": True,
-                                                    "gold_per_unit": 1, "gold_budget": 5000, "schedule": "mon-fri 17-23"})
-    assert status == 200 and 0 < real["summary"]["gold_spent"] <= 5000
-    assert call(f"{server}/api/backtest", {"strategy": "swing", "schedule": "whenever"})[0] == 400
-
+def test_api_ledger_round_trip(server):
     assert call(f"{server}/api/trade", {"item": ITEM, "side": "buy", "units": 10, "price": 9})[0] == 200
     assert call(f"{server}/api/trade", {"item": ITEM, "side": "sell", "units": 0, "price": 9})[0] == 400
     assert call(f"{server}/api/watch", {"item": ITEM})[0] == 200
@@ -349,17 +340,6 @@ def test_api_recipe_takes_names_or_ids(server):
     fixed = call(f"{server}/api/arbitrage")[1]["fixed"]
     assert [f["output"] for f in fixed] == [ITEM, ITEM]
     assert fixed[0]["inputs"][0]["name"] == "Chaos Orb" and fixed[0]["check"] == "unchecked"
-
-
-def test_api_strategy_export_matches_the_cli_file(server):
-    from vaalstreet import sharing
-
-    body = {"strategy": "swing", "params": {"reach": 0.3}, "options": {"capital": 500, "whole_lots": True},
-            "results": [{"league": NEW, "return": 0.1}]}
-    status, doc = call(f"{server}/api/strategy_export", body)
-    assert status == 200 and doc["format"] == sharing.FORMAT and doc["params"] == {"reach": 0.3}
-    assert doc == sharing.document("swing", body["params"], body["options"], body["results"])
-    assert call(f"{server}/api/strategy_export", {"strategy": "my.py:Mine"})[0] == 400
 
 
 def test_market_change_is_blank_when_the_window_starts_before_the_item_traded(con, archive_root):

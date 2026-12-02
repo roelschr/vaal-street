@@ -39,7 +39,7 @@ def test_divine_market_levels_sit_near_that_markets_own_price(desk):
 
 
 def test_replay_uses_the_same_levels_as_the_board(desk):
-    """`Simulation.swing` (what `replay` and the Swing backtest quote) agrees with `Desk.flips` at the last hour."""
+    """`Simulation.swing` (what `replay` quotes through `Swing`) agrees with `Desk.flips` at the last hour."""
     i = desk.panel.index(SCRAP)
     sim = backtest.Simulation(desk.panel)
     for leg in ("r", "b"):

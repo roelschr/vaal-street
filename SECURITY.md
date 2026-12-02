@@ -6,7 +6,7 @@ Vaal Street is a hobby project with one maintainer. It runs on your own machine,
 
 Please report a security problem privately, not in a public issue: open the repository's **Security** tab on GitHub and choose **Report a vulnerability**. Say what you found and how to reproduce it. You should get an answer within about a week.
 
-Things worth reporting include: a way for a web page or another machine to reach the local desk, anything that makes the desk, the Windows app or the screen check send data it should not, a way for an imported strategy file to run without the player's consent, and a problem with the published installer.
+Things worth reporting include: a way for a web page or another machine to reach the local desk, anything that makes the desk, the Windows app or the screen check send data it should not, and a problem with the published installer.
 
 ## Which version is supported
 

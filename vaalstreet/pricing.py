@@ -11,7 +11,7 @@ Three pieces turn prints into numbers a trader can act on.
     returns: bounce shows up as negative lag-1 autocovariance (the Roll model),
     what is left is real movement. Parameters are re-fitted on trailing data only
     and outliers are down-weighted, so the output is causal and can be used
-    as-is inside a backtest.
+    as-is inside a replay of past hours.
 
 `typical_range`
     How far below / above the hour's VWAP trades actually execute. The published
@@ -478,8 +478,8 @@ def nice_ratio(price: float, max_units: int = 500, tolerance: float = 0.004) -> 
     return best
 
 
-# Orders are cut to the smallest ratio within this of their price (`lot_ratio`), on the Flips page and
-# in backtests alike. Prices are read from hourly averages that move a median 3 to 12% within an hour
+# Orders are cut to the smallest ratio within this of their price (`lot_ratio`), as the Flips page posts
+# them. Prices are read from hourly averages that move a median 3 to 12% within an hour
 # or two, so a closer ratio buys no real precision; on Covens 2% cut the median lot from 5 to 2 times
 # the smallest the markets allow.
 LOT_TOLERANCE = 0.02
