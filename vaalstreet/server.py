@@ -41,6 +41,9 @@ SCREEN_WAIT_WARN_SECONDS = 600  # a first download takes minutes; waiting for ma
 # (`SCREEN_LOOK_MS` and `watchScreen` in app.js), and says it closed when it closes. Not heard from for this long, it is taken to be closed:
 # the backstop for a window that ended without a word. While one is open, Ctrl+C in game is read.
 HIDEOUT_SECONDS = 15
+# How many of the pages' last questions (their share of the flow, bankroll, filters) the desk keeps, so
+# that the sync thread can work out the same answers for a new hour before any page asks. Memory only.
+ASKED_KEPT = 12
 
 
 class ApiError(Exception):
@@ -88,6 +91,8 @@ class App:
         # while a league's desk is built, and neither the companion's press nor the page's look every few
         # seconds should wait for that.
         self._screen_lock = threading.Lock()
+        self._asked: dict[tuple, tuple[str, dict]] = {}  # see `_note`; memory only
+        self._asked_lock = threading.Lock()
         if sync:
             threading.Thread(target=self._sync_loop, name="vaal-sync", daemon=True).start()
 
@@ -119,19 +124,66 @@ class App:
                 self._con = db.connect(self.root, REALM)
             return self._con.cursor()
 
-    def _invalidate(self) -> None:
+    def _invalidate(self, ready: tuple | None = None) -> None:
+        """Drop what was built from the archive, which has changed, and move the generation, which
+        tells every open page to draw again. With `ready` (from `_prepare`), the connection, desk and
+        book built for the new hour take their place in the same step."""
+        con, desks, book = ready or (None, {}, None)
         with self._lock:
             if self._con is not None:
                 self._con.close()
-            self._con = None
-            self._desks.clear()
-            self._book = None
+            self._con, self._desks, self._book = con, dict(desks), book
             self._generation += 1
             if self.rehearsal:
                 self.rehearsal.reset_data()
 
+    def _prepare(self) -> tuple:
+        """The live league's desk and the league book for the archive as it is on disk now, with their
+        slow answers worked out, on a connection of their own. Nothing here is shown to a page yet."""
+        con = db.connect(self.root, REALM)
+        try:
+            leagues = self._league_rows(con.cursor())
+            if not leagues:
+                raise LookupError("No leagues in the archive yet.")
+            league = self._chosen(leagues)
+            desk = Desk.build(con.cursor(), league, realm=REALM, root=self.root)
+            book = LeagueBook(con.cursor(), REALM)
+        except Exception:
+            con.close()
+            raise
+        self._warm_on(desk, book)
+        return con, {league: desk}, book
+
+    def _refresh(self) -> None:
+        """New hours are on disk: get their desk ready first, and only then show it.
+
+        Building a league's desk and working out its flip replays, round trips and league analytics
+        takes several seconds on a full league. Done after the generation moved, as it used to be,
+        every open page asked for those answers at once and waited for them, while the sync thread
+        worked out the same ones. So the new desk is built and warmed here, in the sync thread,
+        while pages go on reading the last hour's desk; then it takes the old one's place and the
+        generation moves, and the page's next request finds every answer ready. If the new desk
+        cannot be prepared, the old one is dropped as before and pages build what they need.
+        """
+        ready = None
+        was = getattr(self._thread, "live", False)
+        self._thread.live = True  # the live market and the real ledger, whoever runs the sync and whatever is rehearsed
+        try:
+            if db.has_data(self.root, REALM):
+                ready = self._prepare()
+        except (ApiError, LookupError):
+            pass  # no league to prepare yet
+        except Exception:  # preparing is a convenience; the refresh itself must still happen
+            traceback.print_exc()
+        finally:
+            self._thread.live = was
+        self._invalidate(ready)
+
     def leagues(self) -> list[dict]:
-        cur = self.cursor()
+        return self._league_rows(self.cursor())
+
+    @staticmethod
+    def _league_rows(cur) -> list[dict]:
         rows = cur.execute(
             """
             SELECT league, kind, family, epoch(first_hour)::BIGINT, epoch(last_hour)::BIGINT, hours, value
@@ -148,6 +200,9 @@ class App:
         leagues = self.leagues()
         if not leagues:
             raise ApiError("No leagues in the archive yet.", 503)
+        return self._chosen(leagues)
+
+    def _chosen(self, leagues: list[dict]) -> str:
         chosen = self.ledger.get("league")
         if chosen and any(l["league"] == chosen for l in leagues):
             return chosen
@@ -219,7 +274,7 @@ class App:
         try:
             archive.archive_hours(self.root, REALM, todo, log=None, stop=self._stop)
             ingest(self.root, log=None)
-            self._invalidate()
+            self._refresh()
             self.sync_state["message"] = "Up to date"
         except Exception as err:
             self.sync_state.update(error=str(err), message="Sync failed")
@@ -335,11 +390,21 @@ class App:
                     done += archive.archive_hours(self.root, REALM, chunk, log=None, stop=self._stop)
                     state["message"] = f"Indexing: {done}/{len(todo)} hours"
                     ingest(self.root, log=None)
-                    self._invalidate()
-                self._warm()  # here, in the sync thread; a rehearsal step refreshes in the request thread and is not warmed
+                    # The last chunk, which is the only one of an hourly sync, is prepared before it is
+                    # shown (`_refresh`). A long download shows each earlier chunk at once, as it always
+                    # did: preparing every one would add its seconds to each of hundreds of chunks.
+                    if chunk_start + 48 >= len(todo):
+                        self._refresh()
+                    else:
+                        self._invalidate()
             elif not db.has_data(self.root, REALM):
                 ingest(self.root, log=None)
                 self._invalidate()
+            else:
+                # Nothing new, as when the desk starts within the hour it was last closed in: the answers
+                # are worked out here all the same, so the first page does not wait for them. Once they
+                # are kept this costs a few milliseconds a round.
+                self._warm()
             if backfill:
                 self._backfill.clear()
             state["message"] = "Up to date"
@@ -351,17 +416,58 @@ class App:
             state.update(running=False, last_run=int(time.time()), backfill=False)
 
     def _warm(self) -> None:
-        """Compute the slow answers now, after each rebuild in the sync thread, so a page load never waits.
-
-        The flip replays (12 simulator runs) take several seconds on a live league; the desk
-        remembers them for its hour. Warmed with the Flips page's default settings, which is what
-        it asks for first.
-        """
+        """Work out the slow answers of the desk and the book as they stand, so a page load does not wait."""
         try:
-            self.api_flips({})
-        except ApiError:
+            self._warm_on(self.desk(), self.book())
+        except (ApiError, LookupError):
             pass  # no market data or league yet: nothing to warm
-        except Exception:  # warming is a convenience; never let it take the refresh down
+
+    def _note(self, name: str, q: dict) -> None:
+        """Remember what a page asked for, so the next hour's answer to it is ready before it asks again.
+
+        The share of the flow, the bankroll and the filters live in the page, not in the desk, so the
+        desk learns them from the requests. One question is kept per answer and set of settings it was
+        asked with, the newest: a share or a bankroll you have moved on from is not worked out again.
+        The league is left out, since a new hour is warmed for the league the desk opens on. Memory only.
+        """
+        kept = {k: v for k, v in q.items() if k not in ("league", "id", "limit")}
+        key = (name, tuple(sorted(kept)))
+        with self._asked_lock:
+            self._asked.pop(key, None)
+            self._asked[key] = (name, kept)
+            while len(self._asked) > ASKED_KEPT:
+                del self._asked[next(iter(self._asked))]
+
+    def _warm_on(self, desk: Desk, book: LeagueBook) -> None:
+        """Work out the slow answers of `desk` and `book`: what the pages open on, and what they asked last.
+
+        The flip replays (12 simulator runs) take several seconds on a live league, the round trips
+        and the league analytics over a second each; the desk and the book remember them for their
+        hour. A failure here never takes the refresh down: the page then works the answer out itself.
+        """
+        with self._asked_lock:
+            asked = list(self._asked.values())
+        first = [("flips", {}), ("arbitrage", {}), ("league", {"horizon": "7", "unit": "divine"}), ("item", {})]
+        for name, q in first + asked:
+            try:
+                if name == "flips":
+                    self._flips(desk, q)
+                elif name == "arbitrage":
+                    self._arbitrage(desk, q)
+                elif name == "league":
+                    self._league(book, desk.league, q)
+                else:  # an item's panel: every plan of the item, whatever its margin
+                    desk.flips(share=float(q.get("share", 0.1)), min_margin=0.0)
+            except (ApiError, LookupError, ValueError):
+                pass  # a question that no longer fits this league
+            except Exception:  # warming is a convenience; never let it take the refresh down
+                traceback.print_exc()
+        try:
+            desk.market()
+            desk.flips()  # the order levels the Ledger's advice reads
+            desk.conversions()  # the sets an item's panel lists
+            self._league_day(book, desk.league)
+        except Exception:
             traceback.print_exc()
 
     def api_names(self, q: dict) -> dict:
@@ -510,14 +616,20 @@ class App:
         market = desk.market()
         for row in market:
             row["watched"] = row["id"] in watch
-        book = self.book()
-        info = next((l for l in book.leagues() if l["league"] == desk.league), None)
-        # Without the league's first hour on disk, "day N" would be counted from the wrong place.
-        day = book.day_of(desk.league) if info and not info["truncated"] else None
         return {
-            "summary": desk.summary() | {"league_day": day},
+            "summary": desk.summary() | {"league_day": self._league_day(self.book(), desk.league)},
             "market": market,
         }
+
+    @staticmethod
+    def _league_day(book: LeagueBook, league: str) -> int | None:
+        """The league's day, or None while its first hour is not on disk: "day N" would then be counted
+        from the wrong place."""
+        def day() -> int | None:
+            info = next((l for l in book.leagues() if l["league"] == league), None)
+            return book.day_of(league) if info and not info["truncated"] else None
+
+        return book.remember(("league_day", league), day)
 
     def api_item(self, q: dict) -> dict:
         desk = self.desk(q.get("league"))
@@ -525,6 +637,7 @@ class App:
             series = desk.series(q["id"], int(q.get("hours", 0)) or None)
         except KeyError as err:
             raise ApiError(str(err), 404) from err
+        self._note("item", {"share": q["share"]} if q.get("share") else {})
         plans = [p for p in desk.flips(share=float(q.get("share", 0.1)), min_margin=0.0) if p["id"] == series["id"]]
         sets = [c for c in desk.conversions() if series["id"] in (c["id"], c["reward_id"])]
         return {"series": series, "flips": plans, "conversions": sets,
@@ -548,7 +661,11 @@ class App:
         return self.ledger.settings()
 
     def api_flips(self, q: dict) -> dict:
-        desk = self.desk(q.get("league"))
+        out = self._flips(self.desk(q.get("league")), q)
+        self._note("flips", q)
+        return out
+
+    def _flips(self, desk: Desk, q: dict) -> dict:
         bankroll = float(q["bankroll"]) if q.get("bankroll") else None
         bankroll = bankroll if bankroll and bankroll > 0 else None
         share = float(q.get("share", 0.1))
@@ -567,7 +684,11 @@ class App:
         return out
 
     def api_arbitrage(self, q: dict) -> dict:
-        desk = self.desk(q.get("league"))
+        out = self._arbitrage(self.desk(q.get("league")), q)
+        self._note("arbitrage", q)
+        return out
+
+    def _arbitrage(self, desk: Desk, q: dict) -> dict:
         bankroll = float(q["bankroll"]) if q.get("bankroll") else 0.0
         poor = 0 < bankroll < desk.bridge  # cannot hold a single Divine: stay in the Chaos markets
         costs = self.costs(desk.league)
@@ -692,28 +813,42 @@ class App:
         return answer
 
     def api_league(self, q: dict) -> dict:
-        book = self.book()
-        league = q.get("league") or self.default_league()
-        unit = q.get("unit", "divine")
-        info = next((l for l in book.leagues() if l["league"] == league), None)
-        out = {"leagues": book.leagues(), "league": league, "day": book.day_of(league),
-               "truncated": bool(info and info["truncated"]),
-               "precedents": book.precedents(league), "divine": book.divine_curve(int(q.get("max_day", 90)))}
-        out["playbook"] = book.playbook(league, int(q.get("horizon", 7)), unit=unit,
-                                        day=int(q["day"]) if q.get("day") else None)
-        out["standing"] = book.standing(league, unit=unit)
-        out["divine_outlook"] = book.divine_outlook(league)
-        out["family"] = book.family_of(league)
-        out["divine_timing"] = book.divine_timing(league)
-        out["meta"] = book.meta(league)
-        out["launch"] = book.launch(league, unit=q.get("launch_unit", "chaos"), limit=int(q.get("launch_rows", 150)))
+        out = self._league(self.book(), q.get("league") or self.default_league(), q)
+        self._note("league", q)
         return out
 
+    @staticmethod
+    def _league(book: LeagueBook, league: str, q: dict) -> dict:
+        """The League start page's answer, and the Desk page's two playbook tables. The book keeps it
+        (`LeagueBook.remember`): on a full archive it takes over a second, mostly the launch day and the
+        meta shifts, and the Desk page asks for it on every visit."""
+        unit, launch_unit = q.get("unit", "divine"), q.get("launch_unit", "chaos")
+        horizon, max_day, launch_rows = int(q.get("horizon", 7)), int(q.get("max_day", 90)), int(q.get("launch_rows", 150))
+        day = int(q["day"]) if q.get("day") else None
+
+        def answer() -> dict:
+            info = next((l for l in book.leagues() if l["league"] == league), None)
+            out = {"leagues": book.leagues(), "league": league, "day": book.day_of(league),
+                   "truncated": bool(info and info["truncated"]),
+                   "precedents": book.precedents(league), "divine": book.divine_curve(max_day)}
+            out["playbook"] = book.playbook(league, horizon, unit=unit, day=day)
+            out["standing"] = book.standing(league, unit=unit)
+            out["divine_outlook"] = book.divine_outlook(league)
+            out["family"] = book.family_of(league)
+            out["divine_timing"] = book.divine_timing(league)
+            out["meta"] = book.meta(league)
+            out["launch"] = book.launch(league, unit=launch_unit, limit=launch_rows)
+            return out
+
+        return book.remember(("league", league, unit, horizon, day, max_day, launch_unit, launch_rows), answer)
+
     def api_cross_league(self, q: dict) -> dict:
-        return self.book().cross_league(q.get("league") or self.default_league(), days=int(q.get("days", 7)))
+        book, league, days = self.book(), q.get("league") or self.default_league(), int(q.get("days", 7))
+        return book.remember(("cross_league", league, days), lambda: book.cross_league(league, days=days))
 
     def api_curve(self, q: dict) -> dict:
-        return {"curve": self.book().curve(q["id"], max_day=int(q.get("max_day", 90)))}
+        book, item, max_day = self.book(), q["id"], int(q.get("max_day", 90))
+        return {"curve": book.remember(("curve", item, max_day), lambda: book.curve(item, max_day=max_day))}
 
     def _trades(self, desk) -> list[dict]:
         """Every trade in the league, oldest first, with its item's name."""

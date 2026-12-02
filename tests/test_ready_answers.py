@@ -1,28 +1,41 @@
-"""The desk's slow answers: worked out once, and kept for their hour.
+"""The desk's slow answers: worked out once, kept for their hour, and ready before a page asks.
 
 None of this may change an answer. Each test states the property that makes the shortcut safe:
-the replay's model does not depend on the share of the flow.
+the replay's model does not depend on the share of the flow, a league book never looks at the
+archive again, a practice hour gets a book of its own, and a new hour is shown only after its desk
+is ready.
 """
 
 from __future__ import annotations
 
 import json
+import shutil
 import threading
 import time
 
 import numpy as np
 import pytest
 
-from conftest import NEW
+from conftest import HOUR, ITEM, NEW, OLD, all_hours, write_raw
 from vaalstreet import backtest, db
 from vaalstreet.desk import PATIENCE, PLAN_LEGS, Desk
+from vaalstreet.ingest import ingest
+from vaalstreet.leagues import LeagueBook
+from vaalstreet.ledger import Ledger
 from vaalstreet.once import Once
 from vaalstreet.panel import rolling_weighted_quantile, rolling_weighted_quantiles
+from vaalstreet.server import ASKED_KEPT, App
 
 
 def _plain(x):
     """JSON round trip, so NaN/None and tuple/list differences do not hide or fake a mismatch."""
     return json.loads(json.dumps(x, default=str, sort_keys=True))
+
+
+def _app(root, tmp_path) -> App:
+    app = App(root, sync=False)
+    app.ledger = Ledger(tmp_path)
+    return app
 
 
 # ------------------------------------------------------------------- once
@@ -154,3 +167,191 @@ def test_the_page_and_the_sync_thread_work_a_replay_out_once(con, archive_root, 
     for t in threads:
         t.join(60)
     assert len(runs) == len(PLAN_LEGS) * len(PATIENCE) and got[0] is got[1]
+
+
+# ----------------------------------------------------------------- league
+def test_the_league_answer_is_kept_by_its_book_and_made_again_for_a_new_hour(archive_root, tmp_path, monkeypatch):
+    app = _app(archive_root, tmp_path)
+    q = {"horizon": "7", "unit": "divine"}
+    first = _plain(app.api_league(q))
+    queries, real = [], LeagueBook._rows
+    monkeypatch.setattr(LeagueBook, "_rows", lambda self, *a, **k: queries.append(1) or real(self, *a, **k))
+    assert _plain(app.api_league(q)) == first and not queries, "the second ask read the archive again"
+    assert _plain(app.api_league({"horizon": "3", "unit": "chaos"})) != first and queries, "another question is another answer"
+    book = app.book()
+    app._invalidate()  # a new hour
+    queries.clear()
+    assert app.book() is not book
+    assert _plain(app.api_league(q)) == first and queries, "the new hour's book answers for itself"
+    assert first["playbook"]["items"] and first["launch"], "not an empty comparison"
+
+
+def test_a_practice_hour_never_reads_an_answer_kept_for_another_hour(archive_root, tmp_path):
+    """Causality. A rehearsal builds a book for every practice hour, on a connection that ends at that
+    hour, so nothing a book keeps can come from a later hour, or stay from an earlier one. Known answer:
+    after each step, every league answer equals the one a new book that ends at that hour gives."""
+    app = _app(archive_root, tmp_path)
+    live = _plain(app.api_league({}))  # the live book has its answers kept before the rehearsal starts
+    app.start_rehearsal({"league": OLD, "start_day": 3})
+    try:
+        seen = []
+        for _ in range(3):
+            hour = app.rehearsal.hour
+            bounded = db.connect(archive_root, until=hour)
+            try:
+                fresh = LeagueBook(bounded)
+                for q in ({}, {"horizon": "3", "unit": "chaos"}):
+                    assert _plain(app.api_league(q)) == _plain(App._league(fresh, OLD, q))
+                    assert _plain(app.api_league(q)) == _plain(App._league(fresh, OLD, q)), "asked twice"
+                assert _plain(app.api_cross_league({})) == _plain(fresh.cross_league(OLD))
+                assert _plain(app.api_curve({"id": ITEM})) == _plain({"curve": fresh.curve(ITEM, max_day=90)})
+                assert app.api_desk({})["summary"]["league_day"] == fresh.day_of(OLD)
+            finally:
+                bounded.close()
+            seen.append(_plain(app.api_league({})))
+            app.rehearsal.step(30)
+        assert seen[0] != seen[1] != seen[2], "not an empty comparison: the answer moves with the practice hour"
+        assert all(s != live for s in seen)
+    finally:
+        app.stop_rehearsal()
+    assert _plain(app.api_league({})) == live, "back on the live market"
+
+
+# ---------------------------------------------------------------- new hour
+@pytest.fixture()
+def growing_root(archive_root, tmp_path):
+    """An archive that ends two hours early, and a function that puts the last two hours on disk."""
+    hours = all_hours()
+    root = tmp_path / "data"
+    write_raw(root, hours[:-2])
+    shutil.copytree(archive_root / "items", root / "items")
+    ingest(root, log=None)
+
+    def publish():
+        write_raw(root, hours)
+        ingest(root, log=None)
+
+    return root, publish, hours[-1]
+
+
+def test_a_new_hour_is_shown_only_when_its_answers_are_ready(growing_root, archive_root, tmp_path, monkeypatch):
+    """Pages read the last hour's desk until the new one is built and warmed; then both change in one
+    step with the generation. Known answers: while the new desk is prepared, the generation and the
+    desk a page gets are the old ones; afterwards the first requests add nothing to what the desk and
+    the book keep; and every answer equals the one a desk started on the finished archive gives."""
+    root, publish, last = growing_root
+    app = _app(root, tmp_path / "ledger")
+    asked = {"share": "0.01", "bankroll": "5000", "min_margin": "0.03"}
+    app.api_flips(asked)  # what the page asked for last: the next hour is warmed for it too
+    app.api_league({"horizon": "3", "unit": "chaos"})
+    old_desk, old_gen = app.desk(), app._generation
+    assert old_desk.as_of == last - 2 * HOUR
+
+    during, real = {}, app._warm_on
+
+    def warm_on(desk, book):
+        real(desk, book)
+        during.update(generation=app._generation, desk=app.desk(), new=desk.as_of, warmed=set(desk._replays))
+
+    monkeypatch.setattr(app, "_warm_on", warm_on)
+    publish()
+    app._refresh()
+    assert during == {"generation": old_gen, "desk": old_desk, "new": last, "warmed": {(0.1, 7), (0.01, 7)}}
+    desk, book = app.desk(), app.book()
+    assert app._generation == old_gen + 1 and desk is not old_desk and desk.as_of == last
+
+    kept = (set(desk._replays), set(desk._cache), set(book._answers))
+    answers = {
+        "desk": app.api_desk({}), "flips": app.api_flips({}), "flips_asked": app.api_flips(asked),
+        "arbitrage": app.api_arbitrage({}), "league": app.api_league({"horizon": "7", "unit": "divine"}),
+        "league_asked": app.api_league({"horizon": "3", "unit": "chaos"}), "ledger": app.api_ledger({}),
+        "item": app.api_item({"id": ITEM}),
+    }
+    assert (set(desk._replays), set(desk._cache), set(book._answers)) == kept, "a first request still had work to do"
+    assert app.desk() is desk and app.book() is book
+
+    fresh = _app(archive_root, tmp_path / "fresh")
+    want = {
+        "desk": fresh.api_desk({}), "flips": fresh.api_flips({}), "flips_asked": fresh.api_flips(asked),
+        "arbitrage": fresh.api_arbitrage({}), "league": fresh.api_league({"horizon": "7", "unit": "divine"}),
+        "league_asked": fresh.api_league({"horizon": "3", "unit": "chaos"}), "ledger": fresh.api_ledger({}),
+        "item": fresh.api_item({"id": ITEM}),
+    }
+    for name in answers:
+        assert _plain(answers[name]) == _plain(want[name]), name
+    assert answers["flips"]["flips"] and answers["league"]["playbook"]["items"], "not an empty comparison"
+
+
+def test_a_new_hour_still_arrives_when_its_desk_cannot_be_prepared(growing_root, tmp_path, monkeypatch, capsys):
+    """Preparing is a convenience. If it fails, the old desk is dropped as before and a page builds the new one."""
+    root, publish, last = growing_root
+    app = _app(root, tmp_path / "ledger")
+    old_desk, old_gen = app.desk(), app._generation
+
+    def broken():
+        raise RuntimeError("cannot prepare")
+
+    monkeypatch.setattr(app, "_prepare", broken)
+    publish()
+    app._refresh()
+    assert "cannot prepare" in capsys.readouterr().err
+    assert app._generation == old_gen + 1
+    assert app.desk() is not old_desk and app.desk().as_of == last
+
+
+def test_a_refresh_during_a_rehearsal_prepares_the_live_desk_with_the_real_ledger(growing_root, tmp_path):
+    """The sync works on the live market whatever is being practised: the desk it prepares is the live
+    league's at the newest hour, and the practice desk and the practice ledger stay what they were."""
+    root, publish, last = growing_root
+    app = _app(root, tmp_path / "ledger")
+    real = app.ledger
+    app.start_rehearsal({"league": OLD, "start_day": 3})
+    try:
+        hour = app.rehearsal.hour
+        publish()
+        app._refresh()  # from this thread, which is not marked as the sync thread
+        assert app.desk().league == OLD and app.desk().as_of == hour and app.ledger is not real
+        assert not getattr(app._thread, "live", False), "the thread is left as it was"
+        assert set(app._desks) == {NEW} and app._desks[NEW].as_of == last
+        assert (0.1, 7) in app._desks[NEW]._replays
+    finally:
+        app.stop_rehearsal()
+    assert app.desk().as_of == last and app.ledger is real
+
+
+def test_a_long_download_prepares_only_its_last_chunk(archive_root, tmp_path, monkeypatch):
+    """A backfill indexes 48 hours at a time. Each chunk is shown at once, as before; only the last one,
+    which is the whole of an hourly sync, waits for its desk to be ready."""
+    from vaalstreet import server
+
+    app = _app(archive_root, tmp_path)
+    monkeypatch.setattr(server.items, "is_current", lambda *a, **k: True)
+    monkeypatch.setattr(server.archive, "latest_published", lambda: 0)
+    monkeypatch.setattr(server.archive, "have", lambda *a, **k: set())
+    monkeypatch.setattr(server.archive, "archive_hours", lambda root, realm, chunk, **k: len(chunk))
+    monkeypatch.setattr(server, "ingest", lambda *a, **k: None)
+    steps = []
+    monkeypatch.setattr(app, "_refresh", lambda: steps.append("prepared"))
+    monkeypatch.setattr(app, "_invalidate", lambda *a: steps.append("shown at once"))
+    for hours, want in ((1, ["prepared"]), (48, ["prepared"]), (49, ["shown at once", "prepared"]),
+                        (130, ["shown at once", "shown at once", "prepared"])):
+        steps.clear()
+        monkeypatch.setattr(server.archive, "missing", lambda *a, hours=hours, **k: list(range(hours)))
+        app.sync_once()
+        assert steps == want and app.sync_state["error"] is None
+
+
+def test_the_desk_remembers_the_newest_question_of_each_kind(archive_root, tmp_path):
+    """What a page asked last is warmed for the next hour: one question per answer and set of settings,
+    the newest, without the league (a new hour is warmed for the league the desk opens on)."""
+    app = _app(archive_root, tmp_path)
+    app.api_flips({"share": "0.2", "bankroll": "5000", "limit": "40"})
+    app.api_flips({"share": "0.3", "bankroll": "700", "league": NEW})
+    app.api_flips({"share": "0.3", "kind": "cross"})
+    app.api_item({"id": ITEM, "share": "0.3", "hours": "48"})
+    assert sorted(app._asked.values(), key=str) == sorted([
+        ("flips", {"share": "0.3", "bankroll": "700"}), ("flips", {"share": "0.3", "kind": "cross"}),
+        ("item", {"share": "0.3"})], key=str)
+    for i in range(40):  # a page that asks in many shapes never grows the list without end
+        app.api_flips({"share": "0.1", f"x{i}": "1"})
+    assert len(app._asked) == ASKED_KEPT

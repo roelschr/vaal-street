@@ -24,6 +24,7 @@ import duckdb
 
 from vaalstreet.archive import FIRST_HOUR
 from vaalstreet.ingest import ANCHORS
+from vaalstreet.once import Once
 
 MIN_DAYS = 10  # a league needs this much history to be used as a precedent
 DAY = 24 * 3600
@@ -171,6 +172,20 @@ class LeagueBook:
             """,
             {"bridge": self.bridge},
         )
+        self._answers: dict = {}
+        self._once = Once()
+
+    def remember(self, key, make):
+        """The answer to a question this book was asked before, or `make()` kept for the next time.
+
+        A book reads the archive through one connection and never looks again, so the same question
+        has the same answer for as long as the book lives. The desk builds a new book when a new
+        hour arrives, and a rehearsal builds one for every practice hour on a connection that ends
+        at that hour, so a kept answer never holds anything published after its book's hour. The
+        league page's analytics take over a second on a full archive, and several pages ask for
+        them. Whoever takes a kept answer must not change it: every caller gets the same object.
+        """
+        return self._once(self._answers, key, make)
 
     def _rows(self, sql: str, params: dict | None = None) -> list[dict]:
         cur = self.con.cursor().execute(sql, params or {})  # own cursor: safe from any thread
