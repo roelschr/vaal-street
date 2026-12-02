@@ -108,6 +108,9 @@ class RecordingDesk:
     def names(self):
         return "Covens", DECK
 
+    def hideout_open(self):
+        return True
+
     def reading(self, report):
         self.reports.append(report)
 
@@ -118,13 +121,13 @@ class RecordingDesk:
 def test_the_record_key_writes_one_order():
     desk, recent = RecordingDesk(), {}
     screen.handle_press(lambda: "image", lambda image: TYPED, desk, desk.said.append, recent=recent)
-    assert desk.orders == [("Covens", "Stacked Deck", "buy", 13, 43, 455)] and desk.reports[-1]["recorded"] is True
-    assert any("Recorded in your Ledger: buying 13 Stacked Deck for 43 Chaos, 455 Gold" in s for s in desk.said)
-    assert desk.reports[-1]["note"].startswith("Recorded in your Ledger: buying 13 Stacked Deck")
+    assert desk.orders == [("Covens", "Stacked Deck", "buy", 13, 43, 455)] and desk.reports[-1]["ok"] is True
+    assert any("Recorded: buying 13 Stacked Deck for 43 Chaos in your Ledger, 455 Gold" in s for s in desk.said)
+    assert desk.reports[-1]["message"] == "Recorded: buying 13 Stacked Deck for 43 Chaos."
     # The same press repeated does not write a second order, and the page is told why.
     screen.handle_press(lambda: "image", lambda image: TYPED, desk, desk.said.append, recent=recent)
     assert len(desk.orders) == 1 and "Not recorded again" in desk.said[-1]
-    assert desk.reports[-1]["recorded"] is False and desk.reports[-1]["note"].startswith("Not recorded again")
+    assert desk.reports[-1]["ok"] is False and desk.reports[-1]["message"].startswith("Not recorded again")
 
 
 def test_the_record_key_needs_both_amounts():
@@ -132,7 +135,7 @@ def test_the_record_key_needs_both_amounts():
     lines = [ln for ln in TYPED if ln != "13"]
     screen.handle_press(lambda: "image", lambda image: lines, desk, desk.said.append, recent={})
     assert desk.orders == [] and any("Not recorded" in s for s in desk.said)
-    assert "couldn't read an amount on both sides" in desk.reports[-1]["note"]
+    assert "couldn't read an amount on both sides" in desk.reports[-1]["message"]
 
 
 def test_the_desk_records_an_order_sent_by_name_with_its_gold(archive_root, tmp_path):
@@ -147,12 +150,6 @@ def test_the_desk_records_an_order_sent_by_name_with_its_gold(archive_root, tmp_
                                 "item_units": 13, "currency_units": 43, "units": 13, "gold": 455})
     (order,) = app.ledger.orders(desk.league)
     assert (order["item"], order["units"], order["gold"]) == (ITEM, 13, 455)
-    # A reading's Gold reaches the "Posted this order…" form.
-    app.api_reading({"kind": "screen", "league": desk.league, "lines": [], "recorded": True, "reading": {
-        "item": desk._name(ITEM), "market": "chaos", "side": "buy", "item_units": 13, "currency_units": 43,
-        "want_amount": 13, "have_amount": 43, "gold": 455}})
-    row = app.api_readings({})["readings"][0]
-    assert row["recorded"] is True and row["order"]["gold"] == 455
 
 
 def test_no_stock_says_so_and_amounts_still_read():

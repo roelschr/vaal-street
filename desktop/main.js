@@ -12,7 +12,6 @@
 
 const { app, BrowserWindow, Menu, dialog, shell } = require('electron');
 const { spawn } = require('node:child_process');
-const fs = require('node:fs');
 const net = require('node:net');
 const path = require('node:path');
 
@@ -27,19 +26,7 @@ let desk = null;        // { child, url, dataDir }
 let mainWindow = null;
 let hideout = null;
 let quitting = false;
-const log = [];
-let settings = { stacks: false, stash: false };
-
-const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
-
-function loadSettings() {
-  try { settings = { ...settings, ...JSON.parse(fs.readFileSync(settingsFile(), 'utf8')) }; } catch { /* first start */ }
-}
-
-function saveSettings() {
-  fs.mkdirSync(path.dirname(settingsFile()), { recursive: true });
-  fs.writeFileSync(settingsFile(), JSON.stringify(settings, null, 2));
-}
+const log = [];  // the desk's last lines, for the dialog when it fails to start or stops
 
 function note(text) {
   for (const line of String(text).split(/\r?\n/)) if (line.trim()) log.push(line);
@@ -49,8 +36,8 @@ function note(text) {
 // The packaged app carries the Python side as a program of its own; from a checkout, the Python on
 // the PATH (or VAAL_PYTHON) runs the package in place.
 function deskCommand(port) {
+  // Nothing to pass for the stack check: it reads Ctrl+C in game while a hideout window is open.
   const args = ['app', '--port', String(port)];
-  if (settings.stash) args.push('--stash'); else if (settings.stacks) args.push('--stacks');
   if (process.env.VAAL_NO_SYNC) args.push('--no-sync');
   if (app.isPackaged) {
     const exe = process.platform === 'win32' ? 'vaal-desk.exe' : 'vaal-desk';
@@ -175,7 +162,9 @@ function openHideout() {
   hideout = new BrowserWindow({
     width: 400, height: 640, minWidth: 300, minHeight: 200, backgroundColor: '#0d0c0b',
     title: 'Vaal Street hideout', autoHideMenuBar: true, alwaysOnTop: true, skipTaskbar: false,
-    webPreferences: pagePreferences,
+    // The page says every few seconds that it is open, which is what lets Ctrl+C in game be read; a
+    // minimised or covered window must not have its timers slowed past the desk's limit.
+    webPreferences: { ...pagePreferences, backgroundThrottling: false },
   });
   hideout.setAlwaysOnTop(true, 'screen-saver');
   keepInside(hideout);
@@ -198,42 +187,22 @@ async function restart() {
   if (hideout) hideout.loadURL(desk.url + '/?hideout=1');
 }
 
-function setStackCheck(change) {
-  settings = { ...settings, ...change };
-  if (settings.stash) settings.stacks = true;
-  if (!settings.stacks) settings.stash = false;
-  saveSettings();
-  buildMenu();
-  restart();
-}
-
-function showLog() {
-  dialog.showMessageBox({ type: 'info', title: 'Vaal Street', message: 'What the desk and the screen check last said',
-    detail: log.slice(-40).join('\n') || 'Nothing yet.' });
-}
-
 function buildMenu() {
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     { label: 'Desk', submenu: [
       { label: 'Hideout window', accelerator: 'CmdOrCtrl+H', click: openHideout },
       { type: 'separator' },
       { label: 'Open the data folder', enabled: Boolean(desk && desk.dataDir), click: () => shell.openPath(desk.dataDir) },
-      { label: 'What the desk last said…', click: showLog },
-      { label: 'Start the desk again', click: restart },
       { type: 'separator' },
       { role: 'quit' },
     ] },
+    // Nothing to switch, only what the keys do. The page speaks of the screen check only when it went wrong.
     { label: 'Screen check', submenu: [
+      { label: 'Both keys work while the hideout window is open', enabled: false },
       { label: 'Ctrl+Alt+F10 reads the order on screen and records it in your Ledger', enabled: false },
-      { type: 'separator' },
-      // Off until the player ticks it, as the README promises for the stack check.
-      { label: 'Stack check: Ctrl+C in game reads the clipboard once', type: 'checkbox', checked: settings.stacks,
-        click: (item) => setStackCheck({ stacks: item.checked }) },
-      { label: 'Also write each copied stack to my stash list', type: 'checkbox', checked: settings.stash,
-        click: (item) => setStackCheck({ stash: item.checked }) },
+      { label: 'Ctrl+C over a stack in game counts it into your stash list', enabled: false },
     ] },
     { label: 'View', submenu: [
-      { role: 'reload' }, { role: 'toggleDevTools' }, { type: 'separator' },
       { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { type: 'separator' }, { role: 'togglefullscreen' },
     ] },
   ]));
@@ -249,7 +218,6 @@ if (!app.requestSingleInstanceLock()) {
     mainWindow.focus();
   });
   app.whenReady().then(async () => {
-    loadSettings();
     try {
       desk = await startDesk();
     } catch (err) {

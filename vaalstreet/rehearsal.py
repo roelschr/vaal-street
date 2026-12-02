@@ -59,7 +59,7 @@ class PracticeLedger:
         "get", "set", "settings", "costs", "gold_fees", "fixed_conversions", "add_fixed", "delete_fixed",
         "recipe_checks", "check_recipe", "delete_recipe_check", "clear_recipe_check", "watchlist", "watch",
         "baskets", "add_basket", "delete_basket",
-        "screen_corrections", "set_screen_correction", "delete_screen_correction",
+        "screen_corrections", "set_screen_correction",
     })
 
     def __init__(self, practice: Ledger, real: Ledger) -> None:

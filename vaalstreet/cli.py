@@ -126,8 +126,7 @@ def _serve(args: argparse.Namespace) -> None:
 def _app(args: argparse.Namespace) -> None:
     from vaalstreet import desktop
 
-    options = {"record_hotkey": args.record_hotkey,
-               "stacks": args.stacks or args.stash, "stash": args.stash}
+    options = {"record_hotkey": args.record_hotkey}
     try:
         desktop.run(args.port, sync=not args.no_sync, screen_check=not args.no_screen, options=options)
     except RuntimeError as err:
@@ -242,14 +241,23 @@ def _ratio(args: argparse.Namespace) -> None:
         print(f"  {'rounder' if c['kind'] == 'rounder' else 'closer'}: {line(c)}")
 
 
+def _stack_options(p: argparse.ArgumentParser) -> None:
+    """Options that once turned the stack check on. It has no switch now: it reads a Ctrl+C in game while
+    a hideout window is open (`clipboard.py`). They are still accepted, and do nothing, so an old
+    shortcut or an older app keeps working.
+    """
+    p.add_argument("--stacks", action="store_true", help=argparse.SUPPRESS)
+    p.add_argument("--stash", action="store_true", help=argparse.SUPPRESS)
+
+
 def _screen(args: argparse.Namespace) -> None:
     # Only the companion's own settings file; never the archive or the ledger, which may live in
     # another operating system's filesystem when this runs under Windows next to a desk in WSL.
     from vaalstreet import screen
 
     try:
-        screen.run(data_dir(), args.desk, args.league, args.calibrate, args.region, args.stacks or args.stash,
-                   args.stash, args.why, record_hotkey=args.record_hotkey)
+        screen.run(data_dir(), args.desk, args.league, args.calibrate, args.region,
+                   record_hotkey=args.record_hotkey)
     except (RuntimeError, ValueError) as err:
         sys.exit(str(err))
 
@@ -785,7 +793,9 @@ def main(argv: list[str] | None = None) -> None:
         "app", help="run the desk and the screen check together, as the Windows app does",
         description="One process that runs the desk and, when its optional libraries are installed, the screen "
                     "check next to it. The Windows app starts this for you; run it by hand under Windows Python "
-                    "to get the same without the app window. The stack check stays off unless you ask for it.",
+                    "to get the same without the app window. Its keys work while the desk's hideout window is open: "
+                    "Ctrl+Alt+F10 records the order on screen in your Ledger, and a Ctrl+C over a stack in game "
+                    "counts it into your stash list.",
         epilog="The first line printed is VAAL-DESK-READY and the desk's address. The process stops when its "
                "standard input closes, or on Ctrl+C.")
     p.add_argument("--port", type=int, default=int(os.environ.get("PORT", 3000)),
@@ -794,10 +804,7 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--no-screen", action="store_true", help="run the desk alone, without the screen check")
     p.add_argument("--record-hotkey", help="the screen check's key, which reads the order shown and records it in "
                                            "your Ledger, in pynput's form (default <ctrl>+<alt>+<f10>)")
-    p.add_argument("--stacks", action="store_true",
-                   help="also value the stack under the cursor when you press Ctrl+C in game (see `screen -h`)")
-    p.add_argument("--stash", action="store_true",
-                   help="like --stacks, and also write each copied stack to your stash list")
+    _stack_options(p)
     p.set_defaults(run=_app)
 
     p = commands.add_parser("sync", help="download exchange hours not yet on disk (newest first) and index them")
@@ -875,11 +882,11 @@ def main(argv: list[str] | None = None) -> None:
 
     p = commands.add_parser(
         "screen", help="press a key to read the order you post off the exchange window and record it (optional extra)",
-        description="A companion to run next to the game, under Windows Python. Each press of the record key takes "
+        description="A companion to run next to the game, under Windows Python. Its keys work while the desk's "
+                    "hideout window is open. Each press of the record key takes "
                     "one screenshot (your whole screen, or the area you set with --calibrate), reads the order's "
-                    "items, ratio, amounts and Gold, and records it in your Ledger. What it read shows here and in "
-                    "the desk's hideout window. It sends nothing to the game and keeps no screenshot. With --stacks "
-                    "it also says what a stack is worth when you press the game's own copy key (Ctrl+C) over it.",
+                    "items, ratio, amounts and Gold, and records it in your Ledger; what it read shows here. A press of the game's own copy key (Ctrl+C) over a stack counts "
+                    "the stack into your stash list on the desk. It sends nothing to the game and keeps no screenshot.",
         epilog='Needs the optional libraries: pip install "vaalstreet[screen]". The desk itself '
                "(vaalstreet serve) can run in WSL; this companion reaches it at http://localhost:<port>.")
     p.add_argument("--desk", default="http://localhost:3000", help="the desk's address (default %(default)s)")
@@ -887,15 +894,7 @@ def main(argv: list[str] | None = None) -> None:
                                            "it, with your amounts and its Gold, in your Ledger (default <ctrl>+<alt>+<f10>)")
     p.add_argument("--calibrate", action="store_true", help="capture once, then save the area around the exchange window")
     p.add_argument("--region", help='save this area and use it: "left top width height" in pixels')
-    p.add_argument("--stacks", action="store_true",
-                   help="also value the stack under the cursor when you press Ctrl+C in game: reads the clipboard "
-                        "once per press, only while the game is the window in front (Windows only)")
-    p.add_argument("--stash", action="store_true",
-                   help="like --stacks, and also write each copied stack to your stash list on the desk: a copy "
-                        "sets the item's line; the same item copied again right after with a different count adds")
-    p.add_argument("--why", action="store_true",
-                   help="with --stacks or --stash, for checking your setup: when a Ctrl+C is ignored because another "
-                        "window is in front, say which kind of window it was. The clipboard is still not read")
+    _stack_options(p)
     p.add_argument("--league")
     p.set_defaults(run=_screen)
 

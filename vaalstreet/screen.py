@@ -18,12 +18,11 @@ GGG's rules for tools that read the screen shape the whole design (see docs/data
 - Each press writes the order read, with the amounts typed and its Gold, to the Ledger through the
   desk's API (`record_order`); the player posts the order in game. It needs both amounts read
   without doubt, and the same order read again within a minute is not written twice.
-- After each press the companion tells the local desk what the recognition returned: the text
-  lines (at most `MAX_LINES` of `MAX_CHARS`), what it understood or why not, and whether the order
-  was recorded or why not. The page shows the last few, so a misread can be seen and taught (a
-  correction: "when it reads this, it means that item"), and an order the key could not record can
-  be recorded there with a click. The desk keeps them in memory only. The screenshot itself is never
-  sent, stored or shown.
+- After each press the companion tells the local desk whether it worked and one sentence about it:
+  the order it recorded ("Recorded: buying 40 Test Orb for 3 Divine.") or what to do now that it
+  could not. The page shows that sentence, and the recorded order under Orders; it says nothing of
+  a press that worked beyond that. The desk keeps the sentences in memory only. Neither the
+  recognised text nor the screenshot is sent, stored or shown; the console prints what was read.
 
 The desk's prices are an hour behind the game, so the companion passes no judgement on the order:
 the player checks it against the live order book in game.
@@ -37,9 +36,12 @@ and a whole-screen capture holds other text too (minimap names, the desk's own p
 parser is not sure, it fails with a message that tells the player to press again or type the offer,
 rather than guessing.
 
-The companion can also value a stack you copy in game with the game's own copy key
-(`--stacks`, off unless you ask for it). That reads the clipboard, not the screen, once per press,
-and lives in `clipboard.py`. Both keys go through one `PressGate`, so only one read runs at a time.
+The companion also counts a stack you copy in game with the game's own copy key into your stash
+list, while a hideout window of the desk is open, and only where it can: under Windows Python. That
+reads the clipboard, not the screen, once per press, and lives in `clipboard.py`. Both keys go
+through one `PressGate`, so only one read runs at a time. Both work only while a hideout window of
+the desk is open: the desk is asked before each read (`hideout_open`), and with none open the record
+key takes no screenshot and the page says to open one.
 
 The optional libraries (`pip install "vaalstreet[screen]"`) are imported only when the companion
 starts, so the rest of the package never needs them.
@@ -77,21 +79,18 @@ SETTINGS_FILE = "screen.json"
 # best one: "Orb of Alteration" and "Orb of Augmentation" must never be confused.
 NAME_CUTOFF = 0.85
 NAME_MARGIN = 0.06
-# What one reading may send to the desk: plenty for one exchange window, and a bound on what is kept.
-MAX_LINES = 60
-MAX_CHARS = 120
 LABELS = ("iwant", "ihave")
+NO_HIDEOUT = "Not recorded: the record key works while the hideout window is open. Open it, then press the key again."
 TRY_AGAIN = "press the key again, or record the order by hand on the desk's Ledger page."
 INSTALL = ('The screen check needs its optional libraries. On Windows, in the Python you run it with:\n'
            '    pip install "vaalstreet[screen]"\n'
-           '(from a checkout: pip install -e ".[screen]"). See "Screen check (optional)" in the README.')
+           '(from a checkout: pip install -e ".[screen]"). See "Screen check" in the README.')
 
 
 class ScreenError(ValueError):
     """The recognised text could not be read with confidence; the message says what to do.
 
-    `text` is the item text that matched no name, when that was the trouble: the page offers it as
-    the text of a correction.
+    `text` is the item text that matched no name, when that was the trouble.
     """
 
     def __init__(self, message: str, text: str | None = None):
@@ -242,9 +241,7 @@ def _find_items(lines: list[str], want_at: int, have_at: int, names: list[str],
     if near[0]:
         text = lines[-near[1]].strip()
         raise ScreenError(f"Couldn't tell which item \"{text}\" is; {TRY_AGAIN}", text=text)
-    raise ScreenError(f"Couldn't read {'one of the two items' if named else 'the two items'} under the labels. If a "
-                      "name was misread, click that line under \"What the screen check read\" on the desk and say "
-                      f"which item it is; then {TRY_AGAIN}")
+    raise ScreenError(f"Couldn't read {'one of the two items' if named else 'the two items'} under the labels; {TRY_AGAIN}")
 
 
 def parse_screen(text: str | Iterable[str], names: Iterable[str],
@@ -416,8 +413,12 @@ class DeskClient:
         query = {"item": item, "units": f"{units:g}"} | ({"league": self.league} if self.league else {})
         return self._call("/api/worth?" + urllib.parse.urlencode(query))
 
+    def hideout_open(self) -> bool:
+        """Whether the desk wants the companion's keys read now: true while a hideout window is open."""
+        return self._call("/api/hideout").get("open") is True
+
     def set_stash(self, item: str, units: float, league: str) -> dict:
-        """Set one line of the stash list (the stack check with --stash); answers with the list, valued."""
+        """Set one line of the stash list (the stack check); answers with the list, valued."""
         return self._call("/api/stash", {"league": league, "item": item, "units": units})
 
     def order(self, reading: "Reading", league: str) -> dict:
@@ -434,25 +435,21 @@ class DeskClient:
         return self._call("/api/screen_state", {"state": state, "message": message, **keys})
 
     def reading(self, report: dict) -> dict:
-        """Tell the desk what one press read (`reading_report`); it keeps the last few in memory."""
+        """Tell the desk what came of one press (`press_report`); it keeps the last few in memory."""
         return self._call("/api/reading", report)
 
 
-def reading_report(lines: Iterable[str], reading: Reading | None, error: str | None, league: str,
-                   unmatched: str | None = None, recorded: bool = False, note: str | None = None) -> dict:
-    """What the desk is told about one press: the recognised lines, cut to `MAX_LINES` of `MAX_CHARS`,
-    in the order the recognition returned them, what was understood or why not, and whether the order
-    was recorded (`note` says what was written, or why nothing was). Never the screenshot."""
-    kept = [str(line)[:MAX_CHARS] for line in list(lines)[:MAX_LINES]]
-    return {"kind": "screen", "league": league, "lines": kept,
-            "reading": dataclasses.asdict(reading) if reading else None,
-            "said": reading.describe() if reading else None, "error": error, "recorded": bool(recorded),
-            "note": note, "unmatched": unmatched[:MAX_CHARS] if unmatched else None}
+def press_report(kind: str, ok: bool, message: str, league: str | None = None) -> dict:
+    """What the desk is told about one press: which key (`screen`, the record key, or `stack`, a copy
+    in game), whether it worked, and one sentence: what was recorded or counted, or what to do now.
+    Nothing that was read is in it beyond what that sentence names: no recognised text, no screenshot,
+    no copied text."""
+    return {"kind": kind, "ok": bool(ok), "message": message, "league": league}
 
 
 def tell_desk(desk, report: dict) -> bool:
-    """Send a reading to the desk; True if it took it. A desk that cannot take it (one older than the
-    companion, or a test stand-in) is not told, and the press goes on as before."""
+    """Send what came of a press to the desk; True if it took it. A desk that cannot take it (one older
+    than the companion, or a test stand-in) is not told, and the press goes on as before."""
     send = getattr(desk, "reading", None)
     if send is None:
         return False
@@ -461,6 +458,18 @@ def tell_desk(desk, report: dict) -> bool:
     except RuntimeError:
         return False
     return True
+
+
+def hideout_open(desk) -> bool:
+    """True if a hideout window of the desk is open, which is when the companion's keys work. A desk
+    that says no, cannot be asked, or does not know the question means no: nothing is read then."""
+    ask = getattr(desk, "hideout_open", None)
+    if ask is None:
+        return False
+    try:
+        return ask() is True
+    except Exception:
+        return False
 
 
 def tell_state(desk, state: str, message: str | None = None, **keys) -> bool:
@@ -495,12 +504,12 @@ def record_order(reading: Reading, desk, league: str, say: Callable[[str], None]
 
     if reading.want_amount is None or reading.have_amount is None:
         return told(False, "Not recorded: couldn't read an amount on both sides of the ratio. Type both amounts in "
-                           "the window and press the key again, or use \"Posted this order…\" on the desk.")
+                           "the window and press the key again, or record the order on the Ledger page.")
     key = (league, reading.item, reading.side, reading.market, reading.want_amount, reading.have_amount)
     now = clock()
     if recent is not None and now - recent.get(key, -1e9) < RECORD_AGAIN_SECONDS:
         return told(False, "Not recorded again: this is the order recorded a moment ago. For a second order like "
-                           "it, wait a minute or use \"Posted this order…\" on the desk.")
+                           "it, wait a minute or record it on the Ledger page.")
     try:
         desk.order(reading, league)
     except RuntimeError as err:
@@ -509,10 +518,11 @@ def record_order(reading: Reading, desk, league: str, say: Callable[[str], None]
         recent[key] = now
     items, money = ((reading.want_amount, reading.have_amount) if reading.side == "buy"
                     else (reading.have_amount, reading.want_amount))
-    gold = f", {reading.gold:,} Gold" if reading.gold is not None else ", no Gold read"
-    return told(True, f"Recorded in your Ledger: {'buying' if reading.side == 'buy' else 'selling'} {items:,} "
-                      f"{reading.item} for {money:,} {reading.market.title()}{gold}. Didn't post it? Delete it "
-                      "under Orders on the Ledger page.")
+    gold = f"{reading.gold:,} Gold" if reading.gold is not None else "no Gold read"
+    words = (f"Recorded: {'buying' if reading.side == 'buy' else 'selling'} {items:,} {reading.item} for "
+             f"{money:,} {reading.market.title()}.")
+    say(f"  {words[:-1]} in your Ledger, {gold}. Didn't post it? Delete it under Orders on the Ledger page.")
+    return True, words
 
 
 def handle_press(capture: Callable[[], object], recognise: Callable[[object], list[str]],
@@ -521,17 +531,26 @@ def handle_press(capture: Callable[[], object], recognise: Callable[[object], li
     """Everything one key press does: one capture, one recognition of it, one order recorded, one report.
 
     The screenshot is a local variable and is dropped when this returns; nothing is written to disk.
-    The order read is written to the Ledger (`record_order`). The desk is then told the recognised
-    lines, what they were understood as and whether the order was recorded, success or not, so the
-    player can see a misread and its outcome on the page; the screenshot itself is never sent.
-    Returns what was read, or None when nothing could be.
+    The order read is written to the Ledger (`record_order`). The desk is then told whether that
+    worked, in one sentence (`press_report`): the order recorded, or what to do now. The app has no
+    console, so a press that fails must say so on the page. Returns what was read, or None when
+    nothing could be.
+
+    The key works while a hideout window of the desk is open, as the copy key does (`clipboard.py`):
+    the desk is asked first, and with none open no screenshot is taken. Unlike a copy, this key is
+    pressed only on purpose, so the page says what to do.
     """
+    if not hideout_open(desk):
+        say("  No hideout window is open, so the screen was not read. Open the hideout window (H on the "
+            "desk's page), then press the key again.")
+        tell_desk(desk, press_report("screen", False, NO_HIDEOUT))
+        return None
     try:
         image = capture()
         lines = recognise(image)
     except Exception as err:
-        # Before this the page showed nothing at all for such a press, and the app has no console.
-        tell_desk(desk, reading_report([], None, f"The screen could not be read ({type(err).__name__}: {err}).", ""))
+        tell_desk(desk, press_report("screen", False, f"The screen could not be read ({type(err).__name__}: {err}). "
+                                                      "Press the key again."))
         raise
     del image
     league, names = desk.names()
@@ -539,16 +558,18 @@ def handle_press(capture: Callable[[], object], recognise: Callable[[object], li
         reading = parse_screen(lines, names, getattr(desk, "corrections", None))
     except ScreenError as err:
         say(f"  {err}")
-        tell_desk(desk, reading_report(lines, None, str(err), league, err.text))
+        # The console quotes the text that matched no name; the desk is not sent recognised text.
+        told = f"Couldn't tell which item one of the two names is; {TRY_AGAIN}" if err.text else str(err)
+        tell_desk(desk, press_report("screen", False, told, league))
         return None
-    except ValueError as err:
-        # The ratio rules' own refusal (a misread "O:1" reads as zero): shown on the page too, then
-        # reported in the console as before.
-        tell_desk(desk, reading_report(lines, None, str(err), league))
+    except ValueError:
+        # The ratio rules' own refusal (a misread "O:1" reads as zero), whose words may quote what was
+        # read: the page gets its own sentence, the console the refusal as before.
+        tell_desk(desk, press_report("screen", False, f"Couldn't read the ratio; {TRY_AGAIN}", league))
         raise
     say(f"  Read: {reading.describe()}")
     recorded, words = record_order(reading, desk, league, say, recent)
-    tell_desk(desk, reading_report(lines, reading, None, league, recorded=recorded, note=words))
+    tell_desk(desk, press_report("screen", recorded, words, league))
     return reading
 
 
@@ -842,8 +863,8 @@ def calibrate(root: Path, mss, ask: Callable[[str], str] = input) -> dict:
 
 
 def run(root: Path, desk_url: str = DEFAULT_DESK, league: str | None = None,
-        do_calibrate: bool = False, region: str | None = None, stacks: bool = False, stash: bool = False,
-        why: bool = False, record_hotkey: str | None = None, gate: PressGate | None = None) -> None:
+        do_calibrate: bool = False, region: str | None = None,
+        record_hotkey: str | None = None, gate: PressGate | None = None) -> None:
     """The companion: wait for the record key, and read and record one order per press until Ctrl+C.
 
     A "hotkey" left in the settings file by an older version (the key that only read the offer) is
@@ -852,8 +873,10 @@ def run(root: Path, desk_url: str = DEFAULT_DESK, league: str | None = None,
     A caller that runs the companion on a thread of its own (`desktop.py`) passes its `gate` and ends
     the companion with `gate.stop()`, since no Ctrl+C reaches that thread.
 
-    With `stacks`, the game's own copy key also values the stack under the cursor (`clipboard.py`).
-    With `stash`, which turns `stacks` on, each copied stack is also written to the stash list.
+    The game's own copy key also counts the stack under the cursor into the stash list, while a hideout
+    window is open (`clipboard.py`). Where the clipboard cannot be read, off Windows, that is said once
+    and the record key works as before: the stack check is a part of the companion, not a reason to
+    stop it. The record key waits for the hideout window too (`handle_press`).
     """
     mss, keyboard, RapidOCR = load_libraries()
     if do_calibrate:
@@ -872,70 +895,59 @@ def run(root: Path, desk_url: str = DEFAULT_DESK, league: str | None = None,
              if area else "your whole main screen")
     print(f"Screen check for {league_name}, talking to the desk at {desk.base_url}.")
     record_hotkey = record_hotkey or settings.get("record_hotkey") or DEFAULT_RECORD_HOTKEY
-    print(f"Each press of {record_hotkey} takes one screenshot of {where}, reads the order you are placing, and "
+    print(f"While the desk's hideout window is open, each press of {record_hotkey} takes one screenshot of {where}, "
+          "reads the order you are placing, and "
           "records it in your Ledger with the amounts you typed and its Gold.")
     print("Press it when you post the order; you still post it yourself. The screenshot stays in memory and is "
           "dropped after the reading. Nothing is sent to the game.")
     gate = gate or PressGate()
-    keys = {"record_hotkey": record_hotkey, "stacks": bool(stacks or stash)}
-
-    def capture_then_tell():
-        # The screenshot comes first, so it is of the moment of the press whatever the desk is busy
-        # with. Then the desk hears of the press, before the slow part: the first reading of a whole
-        # screen takes several seconds, and until now the page showed nothing in that time.
-        image = capture()
-        tell_state(desk, "reading", **keys)
-        return image
-
     recent: dict = {}  # the orders recorded lately, so one press repeated is not a second order
 
     def work():
         print("\nReading the screen to record the order…")
-        try:
-            handle_press(capture_then_tell, recognise, desk, recent=recent)
-        finally:
-            tell_state(desk, "listening", **keys)
+        handle_press(capture, recognise, desk, recent=recent)
 
     hotkeys = {record_hotkey: gate.press}
-    if stacks or stash:
-        from vaalstreet import clipboard
+    from vaalstreet import clipboard
 
-        clip = clipboard.open_clipboard()
-        tally = clipboard.Tally() if stash else None
+    clip = clipboard.open_clipboard()
+    if clip is None:
+        print("Ctrl+C over a stack is not read here: that needs Windows Python, next to the game. The record "
+              "key works as above.")
+    else:
+        tally = clipboard.Tally()
 
         def copied(since: int) -> None:
-            clipboard.handle_copy(clip, since, desk, tally=tally, why=why)
+            clipboard.handle_copy(clip, since, desk, tally=tally)
 
         # The counter is noted here, inside the key press, before the game has written the clipboard.
         hotkeys[clipboard.COPY_KEY] = lambda: gate.press(functools.partial(copied, clip.sequence()))
-        print("Stack check is on: while the game is the window in front, each press of Ctrl+C over an item reads "
-              "the clipboard once.")
-        print("It reads the item's name and the size of the stack, and shows what the stack is worth. Anything "
-              "else on the clipboard is dropped: never shown, never sent to the desk. You press the key; nothing is "
-              "sent to the game.")
-        if stash:
-            print("Each copied stack is also written to your stash list on the desk (--stash). A copy sets the "
-                  "item's line to the count read, replacing what the line held.")
-            print(f"The same item copied again within {clipboard.ROW_SECONDS / 60:g} minutes with a different count "
-                  "is another stack and adds; with the same count it is the same stack and changes nothing.")
-            print("A count above a full stack is the pile in a tab with one space for the item: it always sets the "
-                  "line, so loot dropped into it never doubles. Count the pile first, loose stacks after it.")
-            print("To start an item's count over, copy another item first, or edit the line on the Ledger page.")
-        else:
-            print("Nothing is saved. Start with --stash to write copied stacks to your stash list.")
+        print("While the desk's hideout window is open and the game is the window in front, each press of "
+              "Ctrl+C over an item reads the clipboard once and counts the stack into your stash list on the "
+              "desk. With no hideout window open, Ctrl+C is not read. Only the item's name and the size "
+              "of the stack are kept; anything else on the clipboard is dropped. You press the key; nothing "
+              "is sent to the game.")
+        print("A copy sets the item's line to the count read. The same item copied again within "
+              f"{clipboard.ROW_SECONDS / 60:g} minutes with a different count is another stack and adds; with "
+              "the same count it is the same stack and changes nothing.")
+        print("A count above a full stack is the pile in a tab with one space for the item: it always sets the "
+              "line, so loot dropped into it never doubles. Count the pile first, loose stacks after it.")
+        print("To start an item's count over, copy another item first, or edit the line on the Stash page.")
     print("Press Ctrl+C here to stop.")
     listener = keyboard.GlobalHotKeys(hotkeys)
     listener.start()
-    tell_state(desk, "listening", **keys)
+    tell_state(desk, "listening")
 
     def still_here() -> None:
         # Said again every few seconds, so the page can tell a companion that is gone from one that
-        # waits. A listener that has ended hears no key; that is said instead of "listening".
+        # works, and warn only about the first. A listener that has ended hears no key; that is said
+        # instead of "listening".
         while not gate.stopped.wait(STATE_SECONDS):
             if not listener.is_alive():
-                tell_state(desk, "off", "Its key listener stopped. Start the screen check again; in the Windows app, quit the app and open it again.", **keys)
+                tell_state(desk, "off", "Its key listener stopped. Start the screen check again; in the Windows "
+                                        "app, quit the app and open it again.")
             elif not gate.busy():
-                tell_state(desk, "listening", **keys)
+                tell_state(desk, "listening")
 
     threading.Thread(target=still_here, name="vaal-screen-state", daemon=True).start()
     try:
@@ -945,4 +957,4 @@ def run(root: Path, desk_url: str = DEFAULT_DESK, league: str | None = None,
     finally:
         gate.stop()
         listener.stop()
-        tell_state(desk, "off", "It was stopped.", **keys)
+        tell_state(desk, "off", "It was stopped. Start it again to record orders and count stacks.")

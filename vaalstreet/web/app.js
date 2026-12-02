@@ -1170,10 +1170,7 @@ const perHour = (v, unit) => v == null ? '<span class="dim">–</span>' : `${sig
 const both = (c, d, f = signedIn) => state.unit === 'divine' ? [f(d, 'divine'), f(c, 'chaos')] : [f(c, 'chaos'), f(d, 'divine')];
 const lineCount = n => `${n} line${n === 1 ? '' : 's'}`;
 const staleList = (stale, max = 40) => stale.slice(0, max).map(r => `${esc(r.name)} <span class="dim">(${itemCount(r.units)})</span>`).join(', ') + (stale.length > max ? ` and ${stale.length - max} more` : '');
-const STASH_EMPTY = `<div class="note" style="margin:0"><b>Your stash list is empty.</b> Fill it in any of three ways:
-  <br>· <b>In game:</b> turn on the stack check writing to your stash list (in the app, tick “Also write each copied stack to my stash list” under Screen check; from the command line, <code>screen --stash</code>), hover a stack and press Ctrl+C. Each copy sets that item’s line.
-  <br>· <b>Paste a list:</b> “Paste a list…” below reads one item per line, typed or from a spreadsheet or a CSV file.
-  <br>· <b>Type a line:</b> pick the item, enter how many you hold, press Set.</div>`;
+const STASH_EMPTY = `<p class="note" style="margin:0"><b>Your stash list is empty.</b> Open the hideout window, hover a stack in game and press Ctrl+C; or paste a list; or type a line below.</p>`;
 
 async function viewStash(main) {
   if (!state.summary) await loadDesk();
@@ -1206,8 +1203,13 @@ async function viewStash(main) {
 
   // 2. The stash list and its count round.
   const sp = panel('Your stash', 'c12', exportLink('stash'), `<p>Each line shows its worth at fair value (hover for the low and high), what the Chaos market and the Divine market would pay for it, which pays more and by how much, and how many hours of that market’s volume it is. Above three hours it says “thin market”: selling it all will push the price.</p>
-    <p>Lines still to count come first. <b>How to sell it</b>, under the table, plans a sell order for every line. <b>Export</b> saves the list as a CSV file.</p>`);
+    <p>Lines still to count come first. <b>How to sell it</b>, under the table, plans a sell order for every line. <b>Export</b> saves the list as a CSV file.</p>
+    <p><b>Counting in game:</b> while the hideout window is open, hover a stack in game and press Ctrl+C. The game must be the window in front and run in English. A copy sets the item’s line to the count read; the same item copied again right after with a different count is another stack and adds. A count above a full stack is the pile in your currency tab and always sets the line.</p>`);
   const roundBox = document.createElement('div'); roundBox.className = 'body stround';
+  // Shown by drawScreenNotes while no hideout window is open: Ctrl+C in game counts nothing then.
+  const hoAsk = document.createElement('p'); hoAsk.className = 'hoask'; hoAsk.hidden = true;
+  hoAsk.innerHTML = '<span class="gold">Counting with Ctrl+C works while the hideout window is open.</span> <button type="button" class="btn small" data-openho>Open hideout</button>';
+  hoAsk.querySelector('[data-openho]').onclick = () => openHideout();
   // Only the tally is redrawn; the snapshot form beside it stays in place, so a note being typed keeps its focus.
   const tallyEl = document.createElement('div');
   const snapForm = document.createElement('form'); snapForm.className = 'bar'; snapForm.autocomplete = 'off'; snapForm.style.margin = '10px 0 0';
@@ -1229,7 +1231,7 @@ async function viewStash(main) {
       <div id="stread"></div></form>`;
   const tableHost = document.createElement('div');
   sp.append(roundBox, formBox, tableHost, sellPlan());
-  roundBox.after(ask); roundBox.append(tallyEl, snapForm);
+  roundBox.after(ask); roundBox.append(hoAsk, tallyEl, snapForm);
   const setForm = $('[data-set]', formBox);
   let only = stored('stashOnlyStale', '0') === '1', asking = null;  // asking: null, 'snapshot' or 'remove'
 
@@ -1369,7 +1371,8 @@ async function viewStash(main) {
     catch { /* the next look tries again */ } finally { looking = false; }
   }, 3000);
 
-  $('#g', main).append(wn, sp, wealthPanel(snaps));
+  $('#g', main).append(screenNote(), wn, sp, wealthPanel(snaps));
+  drawScreenNotes();
 }
 
 // Your worth over time, from the snapshots you take. Each was valued at its own hour, so an amount in
@@ -1543,7 +1546,7 @@ function stashCountPanel() {
   const draw = r => {
     $('[data-sum]', p).textContent = r.lines ? `${r.counted} of ${r.lines} counted` : '';
     const n = r.not_recounted, done = r.lines ? Math.round(r.counted / r.lines * 100) : 0;
-    if (!r.lines) { body.innerHTML = '<p class="muted" style="margin:0">Your stash list is empty. Tick “Also write each copied stack to my stash list” under Screen check (or start it with <code>--stash</code>), then press Ctrl+C over a stack in game.</p>'; return; }
+    if (!r.lines) { body.innerHTML = '<p class="muted" style="margin:0">Your stash list is empty. Hover a stack in game and press Ctrl+C.</p>'; return; }
     const meter = r.since == null ? '' : `<div class="tallybar" title="${done}% counted since your last snapshot"><i style="width:${done}%"></i></div>`;
     const next = n ? `<div style="margin-top:6px"><span class="gold">${n} not recounted.</span> <span class="muted">Next:</span> ${staleList(r.stale, 5)}</div>
         <p class="muted" style="margin:6px 0 0">Copy them in game, or decide on the Stash page.</p>` : '';
@@ -1604,8 +1607,8 @@ function pasteStash(form, opener) {
 // A ledger table as a CSV file for a spreadsheet: the same rows, all of them. Saved on this machine, never uploaded.
 const exportLink = what => `<a href="${esc(withLeague('/api/export', { what }))}" download title="Save this table as a CSV file for a spreadsheet. It stays on this machine">Export</a>`;
 
-// The Ledger is for a trading session: one form records an order you posted or a trade you made, what
-// the screen check read sits under it, then the orders still to deal with. What is done (cancelled and
+// The Ledger is for a trading session: one form records an order you posted or a trade you made, then
+// the orders still to deal with (the screen check's record key adds to them, see watchScreen). What is done (cancelled and
 // collected orders, and the trades) waits behind "Show all", which this browser remembers.
 async function viewLedger(main) {
   if (!state.summary) await loadDesk();
@@ -1892,7 +1895,7 @@ async function viewLedger(main) {
   tr.append(tt);
   hist = [done, tr];
   showAll(stored('ledgerAll', '') === '1');
-  $('#g', main).append(fold(readingsPanel(names, 'c12'), 'ledger_read', true), ord, all, done, tr);
+  $('#g', main).append(screenNote(), ord, all, done, tr);
 }
 
 // ------------------------------------------------------------------ drawer
@@ -2084,13 +2087,13 @@ const TOUR = [
     <p>Mark ✓ or ✗ once you tried one in game, and add your own recipes and vendor prices at the bottom.</p>` },
   { page: 'ledger', title: 'Ledger', body: `<p>Record the orders you post and the trades you make, with the Gold they cost, in one form: type a price each or the two amounts of the order. This is what makes the desk yours:</p>
     <ul><li>It learns each item’s Gold fee from your records.</li><li>It tells you when an order should be re-priced, cancelled or collected.</li></ul><p>Orders still to deal with stay on top. “Show all” opens the finished orders and every trade; fix a trade with ✎. Recording a trade never changes your stash: that is the next page.</p>` },
-  { page: 'stash', title: 'Stash', body: `<p>What your stash is worth now and over time. Fill the list by copying stacks in game (Ctrl+C, with “Also write each copied stack to my stash list” ticked under Screen check, or <code>--stash</code>), pasting a list, or typing a line.</p>
+  { page: 'stash', title: 'Stash', body: `<p>What your stash is worth now and over time. Fill the list by opening the hideout window and pressing Ctrl+C over a stack in game, by pasting a list, or by typing a line.</p>
     <ul><li>After a snapshot, every line waits to be counted again: copy it, or answer “Still right” or “Gone”. The tally says how many are left.</li>
     <li>Take a snapshot when you have counted. The charts show your worth and what you gained per hour between snapshots.</li></ul>` },
   { page: 'league', title: 'Planning and practice', body: `<ul><li><b>League start</b> (this page): what past leagues did from today’s league day, and when Divines were cheapest. You can also <b>rehearse a past league</b> here, hour by hour, without touching your real ledger.</li></ul>` },
-  { title: 'While you play', body: `<ul><li><kbd>H</kbd> opens the hideout window: what the screen check read, the stash count, your orders, top flips and your watchlist in a small window that stays on top in Chrome, Edge and the Windows app. Run the game in windowed or borderless mode to see it over the game.</li>
-    <li>With the screen check running, <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>F10</kbd> in game reads the order you are posting and records it in the Ledger. The desk passes no judgement on an order: check it against the live order book in game.</li>
-    <li>With the stack check writing to your stash list, <kbd>Ctrl</kbd>+<kbd>C</kbd> over a stack writes its count there; the hideout window’s “Stash count” shows what is left to count.</li>
+  { title: 'While you play', body: `<ul><li><kbd>H</kbd> opens the hideout window: the stash count, your orders, top flips and your watchlist in a small window that stays on top in Chrome, Edge and the Windows app. Run the game in windowed or borderless mode to see it over the game.</li>
+    <li>While the hideout window is open, <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>F10</kbd> in game reads the order you are posting and records it in the Ledger. The desk passes no judgement on an order: check it against the live order book in game.</li>
+    <li>Also while it is open, <kbd>Ctrl</kbd>+<kbd>C</kbd> over a stack in game counts it into your stash list; the window’s “Stash count” shows what is left to count.</li>
     <li>A price in mind but the exchange wants whole numbers? Type it as the price each in the Ledger’s record form, or open the ratio helper under it, and the desk gives the ratio to type.</li>
     <li><kbd>?</kbd> brings this tour back.</li></ul>` },
 ];
@@ -2234,110 +2237,60 @@ function rehearsePanel() {
 }
 
 // ----------------------------------------------------------------- hideout
-// What the screen check read on its last presses, as the companion told the desk: the recognised lines
-// and what the desk understood, or why not; for an order, whether the record key wrote it or why not;
-// for a copied stack, what it is worth and what the stash list did. The desk keeps the last 10 in memory only. Recognised text
-// is untrusted, so every line goes through esc. A misread item name can be taught here: "when it reads
-// this, it means that item", saved in your ledger and used by the companion from its next press. An
-// understood reading can open the "posted" form (askPosted) with what the desk worked out: your own
-// amounts, the flip plan's order or the market ratio, in that order (`order` from the server).
-// A key as the companion names it, in the words on a keyboard: "<ctrl>+<alt>+<f10>" is Ctrl+Alt+F10.
-const keyWords = k => String(k || '').split('+').map(x => x.replace(/[<>]/g, '')).filter(Boolean).map(x => x.length > 1 ? x[0].toUpperCase() + x.slice(1) : x.toUpperCase()).join('+');
-// What the screen check says of itself (`screen` from the server): the one place the Windows app can
-// show that a press was heard, that a reading is on its way, or why there will be none.
-function screenStateLine(sc) {
-  const time = t => new Date(t * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  if (!sc) return ['muted', 'The screen check has not started yet. In the Windows app it starts with the desk, once the first market data is in.'];
-  if (sc.quiet) return ['down', `The screen check has not been heard from since ${time(sc.seen)}. It has probably stopped. Start it again; in the Windows app, quit the app and open it again.`];
-  if (sc.state === 'off') return ['down', `The screen check is off. ${sc.message || ''}`];
-  if (sc.state === 'waiting') return ['muted', `The screen check is not listening yet. ${sc.message || ''}`];
-  if (sc.state === 'reading') return ['gold', 'Key heard: reading the screen… The first reading after a start takes several seconds, later ones a second or two.'];
-  return ['gold', `Listening since ${time(sc.t)}. ${keyWords(sc.record_hotkey)} reads the order on screen and records it in your Ledger.${sc.stacks ? ' Ctrl+C in game values the stack under the cursor.' : ''}`];
-}
-function readingsPanel(names, cls = '', compact = false) {
-  const p = panel('What the screen check read', cls, '<button type="button" class="btn ghost small" data-rr title="Look for new readings">Refresh</button>', `<p>The screen check’s last presses: what it read, what the desk understood, and what came of it. The desk keeps the last 10 in memory only; the screenshot never leaves the screen check.</p>
-    <ul><li>${keyWords('<ctrl>+<alt>+<f10>')} (its record key, unless you set another) reads the order you are placing and records it in the Ledger. Not posted after all? Delete it under Orders.</li>
-    <li>With the stack check on, Ctrl+C over a stack in game shows what it is worth, and with “write to my stash list” also sets its line.</li>
-    <li>A misread item name? Click the line under “What it saw”, or “Teach a name…”, and say which item it means. The names you teach are kept in your ledger, and the screen check uses them from its next press.</li></ul>`);
-  const status = document.createElement('div'); status.className = 'body small'; status.style.paddingBottom = '0'; p.append(status);
-  const showState = sc => { const [tone, text] = screenStateLine(sc); status.innerHTML = `<span class="${tone}">●</span> <span class="${tone === 'down' ? 'down' : 'muted'}">${esc(text)}</span>`; };
-  const body = document.createElement('div'); body.className = 'body small readings'; p.append(body);
-  const known = [...new Set(['Chaos Orb', 'Divine Orb', ...names])];
-  let last = null, data = null;
-  const open = new Set();  // readings whose recognised lines you opened: they stay open when the list is drawn again
-  const clock = t => new Date(t * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-  // The text a correction is saved for, without the label the item may share its line with.
-  const bare = line => String(line).trim();
-  const reading = r => `<div class="rd" data-id="${r.id}">
-      ${compact ? '' : `<div class="rdh"><b>${clock(r.t)}</b> <span class="muted">${r.kind === 'stack' ? 'Copied stack' : 'Screen'} · ${ago(r.t)}</span></div>`}
-      ${r.said ? `<div>${compact ? '' : 'Understood: '}<b>${esc(r.said)}</b>${compact ? ` <span class="muted">· ${ago(r.t)}</span>` : ''}</div>` : ''}
-      ${r.error ? `<div class="down">${esc(r.error)}${compact ? ` <span class="muted">· ${ago(r.t)}</span>` : ''}</div>` : ''}
-      ${(r.worth || []).map(x => `<div class="muted">${esc(x)}</div>`).join('')}${r.stash ? `<div>${esc(r.stash)}</div>` : ''}
-      ${r.note && !r.recorded ? `<div class="muted">${esc(r.note)}</div>` : ''}
-      ${r.lines.length ? `<details class="rdl" data-lines="${r.id}"${open.has(r.id) ? ' open' : ''}><summary title="The lines the text recognition returned, for when a reading looks wrong">What it saw <span class="dim">(${r.lines.length} lines)</span></summary><pre class="ocr" title="Click a line to teach the desk which item it means.">${r.lines.map((l, i) => `<span data-line="${i}">${esc(l)}</span>`).join('\n')}</pre><button type="button" class="btn ghost small" data-copylines="${r.id}" title="Copy these lines, to paste them somewhere">Copy the lines</button></details>` : ''}
-      ${r.kind === 'screen' ? `<div class="bar" style="margin:0;gap:6px">${r.recorded ? `<span class="up" title="${esc(r.note || 'The record key wrote this order to your Ledger.')}">✓ Recorded in your Ledger</span><span class="muted">Not posted? Delete it under Orders.</span>` : r.order ? `<button type="button" class="btn small" data-post="${esc(JSON.stringify(r.order))}" title="Posted this order in game? Record it in your Ledger. Nothing is recorded until you press Record, and nothing is sent to the game.">Posted this order…</button>` : ''}${!compact || r.error ? `<button type="button" class="btn ghost small" data-teach="${r.id}" title="The recognition misread an item's name? Say which item it means.">Teach a name…</button>` : ''}</div>` : ''}
-    </div>`;
-  const draw = () => {
-    const d = data;
-    // The hideout window shows the last three and leaves the list of taught names to the Ledger page.
-    const rows = compact ? d.readings.slice(0, 3) : d.readings;
-    body.innerHTML = `${rows.length ? rows.map(reading).join('') : `<p class="muted" style="margin:0">Nothing read yet. ${compact ? 'Press the screen check’s record key in game.' : 'Press the screen check’s record key in game (see “Screen check” in the README), or copy a stack with --stacks on.'}</p>`}
-      <datalist id="rdnames">${known.map(n => `<option value="${esc(n)}">`).join('')}</datalist>${compact ? '' : `
-      <div class="muted" style="margin-top:8px">${d.corrections.length ? 'Names you taught it:' : 'No names taught yet.'}</div>
-      ${d.corrections.map(c => `<div class="rdc">When it reads <code>${esc(c.text)}</code>, it means <b>${esc(c.item)}</b> <button type="button" class="btn ghost small" data-uncorrect="${esc(c.key)}" title="Delete this">✕</button></div>`).join('')}`}`;
-  };
-  let asking = false;  // one look at a time: a slow answer must not pile up more of them
-  const load = async force => {
-    if (asking && !force) return;
-    asking = true;
-    try {
-      // With the newest id it has, the desk answers only "nothing new", without working out the order forms.
-      const d = await api('/api/readings' + (!force && data ? `?since=${last}` : ''));
-      showState(d.screen);  // the state line stays true even while a correction is being typed
-      if (!d.readings || body.querySelector('form.teach')) return;  // never redraw under a correction being typed
-      last = d.last; data = d; draw();
-    } finally { asking = false; }
-  };
-  const teach = (id, text) => {
-    body.querySelector('form.teach')?.remove();
-    const host = body.querySelector(`.rd[data-id="${id}"]`); if (!host) return;
-    const f = document.createElement('form'); f.className = 'teach bar'; f.autocomplete = 'off';
-    f.innerHTML = `<label class="f">When it reads<input type="text" name="text" value="${esc(text)}" style="width:170px"></label>
-      <label class="f">it means<input type="text" name="meant" list="rdnames" placeholder="Start typing…" style="width:190px"></label>
-      <button class="btn primary">Save</button><button type="button" class="btn ghost" data-cancel>Cancel</button>`;
-    host.append(f); f.elements.meant.focus();  // not `item`: that is the form's own item() method
-    f.onsubmit = async e => {
-      e.preventDefault();
-      try { data = await api('/api/screen_correction', { league: state.league, text: f.elements.text.value, item: f.elements.meant.value }); }
-      catch (err) { return toast(err.message, true); }
-      toast(`Saved: when the screen check reads "${f.elements.text.value.trim()}", it means ${f.elements.meant.value.trim()}.`);
-      f.remove(); draw();
-    };
-    f.querySelector('[data-cancel]').onclick = () => f.remove();
-  };
-  // `toggle` does not bubble, so it is caught on the way down.
-  p.addEventListener('toggle', e => { const id = +e.target.dataset?.lines; if (id) e.target.open ? open.add(id) : open.delete(id); }, true);
-  p.addEventListener('click', async e => {
-    const copy = e.target.closest('[data-copylines]');
-    if (copy) {
-      const r = data.readings.find(x => x.id === +copy.dataset.copylines);
-      return navigator.clipboard.writeText(r.lines.join('\n')).then(() => toast(`Copied ${r.lines.length} lines.`), () => toast('Could not copy: the browser refused.', true));
+// The screen check, heard from only when it did something or went wrong. Every window of the desk looks
+// every three seconds for what came of the latest presses (`/api/readings`, from memory). A press that
+// worked shows as a toast, and its result shows where it belongs: the order under Orders, the stack in
+// the stash list. A press that failed says what to do: as a toast, and in the hideout window as a line
+// that stays until the next press or until dismissed. A screen check that is not working shows one
+// warning line on the Ledger, the Stash page and the hideout window; one that works shows nothing.
+// With each look a hideout window also says it is open (a POST, which a web page elsewhere cannot send
+// to the desk), and it says when it closes: while one is open, the screen check's two keys work (the
+// record key, and a Ctrl+C in game that counts stacks into the stash list). The desk takes a window not heard from for HIDEOUT_SECONDS (15, in server.py) as closed.
+const SCREEN_LOOK_MS = 3000;
+const hideoutId = state.hideout ? Math.random().toString(36).slice(2, 12) : null;
+const screenNews = { last: null, failed: null, warning: null, hideout: null };
+let screenLooking = false;
+async function watchScreen() {
+  if (screenLooking) return;
+  screenLooking = true;
+  try {
+    const q = new URLSearchParams();
+    if (screenNews.last != null) q.set('since', screenNews.last);
+    if (hideoutId) await api('/api/hideout', { id: hideoutId, open: true });
+    const d = await api('/api/readings?' + q);
+    // The first look only learns where the list stands; a desk started again counts from zero.
+    const fresh = screenNews.last == null || d.last < screenNews.last ? [] : d.readings;
+    screenNews.last = d.last; screenNews.warning = d.screen?.warning || null; screenNews.hideout = !!d.hideout;
+    for (const r of fresh) {
+      if (r.ok || !state.hideout) toast(r.message, !r.ok);
+      screenNews.failed = r.ok ? null : r;
     }
-    if (e.target.closest('[data-rr]')) { body.querySelector('form.teach')?.remove(); return load(true).catch(err => toast(err.message, true)); }
-    const del = e.target.closest('[data-uncorrect]');
-    if (del) { try { data = await api('/api/screen_correction', { delete: del.dataset.uncorrect }); draw(); } catch (err) { toast(err.message, true); } return; }
-    const line = e.target.closest('[data-line]'), btn = e.target.closest('[data-teach]');
-    const rd = (line || btn)?.closest('.rd'); if (!rd || e.target.closest('form')) return;
-    const r = data.readings.find(x => x.id === +rd.dataset.id); if (!r || r.kind !== 'screen') return;
-    teach(r.id, line ? bare(r.lines[+line.dataset.line]) : (r.unmatched || ''));
-  });
-  load(true).catch(err => { body.innerHTML = `<div class="down">${esc(err.message)}</div>`; });
-  // A press posts a reading at any moment, and this window redraws only on a new hour; look every two
-  // seconds while the panel is on the page, so "key heard" shows while the press is still being read.
-  // The desk answers from memory.
-  const timer = setInterval(() => { if (!p.isConnected) clearInterval(timer); else load().catch(() => { status.innerHTML = '<span class="down">●</span> <span class="down">The desk does not answer, so this cannot say what the screen check is doing.</span>'; }); }, 2000);
-  return p;
+    drawScreenNotes();
+    // A recorded order shows on the page now, not at the next look at the status.
+    if (fresh.some(r => r.ok && r.kind === 'screen')) poll();
+  } catch { /* the next look tries again */ } finally { screenLooking = false; }
 }
+if (hideoutId) {
+  // Closing the window ends the screen check's keys at once; the desk's timeout is only the backstop.
+  window.addEventListener('pagehide', () => { fetch('/api/hideout', { method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: hideoutId, open: false }) }).catch(() => {}); });
+  window.addEventListener('pageshow', e => { if (e.persisted) watchScreen(); });
+}
+// A place on a page for those lines; empty, and hidden, while there is nothing to say.
+function screenNote() {
+  const el = document.createElement('div'); el.className = 'scnote c12';
+  drawScreenNotes(el);
+  return el;
+}
+function drawScreenNotes(only) {
+  const f = screenNews.failed, w = screenNews.warning;
+  const html = (w ? `<p class="scline"><span class="gold">●</span> <span>${esc(w)}</span></p>` : '')
+    + (state.hideout && f ? `<p class="scline" data-scfail><span class="down">${esc(f.message)}</span><button type="button" class="btn ghost small" data-scx title="Dismiss">✕</button></p>` : '');
+  for (const el of only ? [only] : document.querySelectorAll('.scnote')) el.innerHTML = html;
+  // The Stash page says why Ctrl+C counts nothing while no hideout window is open, and opens one.
+  const ask = screenNews.hideout === false && !state.hideout;
+  for (const el of document.querySelectorAll('.hoask')) el.hidden = !ask;
+}
+document.addEventListener('click', e => { if (e.target.closest('[data-scx]')) { screenNews.failed = null; drawScreenNotes(); } });
 // A panel of the hideout window that closes to its header with a click, so the ones you do not need
 // now take one line. Which are closed is remembered in this browser.
 function fold(p, key, shut = false) {
@@ -2350,8 +2303,8 @@ function fold(p, key, shut = false) {
   });
   return p;
 }
-// The hideout window is for a trading session next to the game: what the screen check just read, what
-// your orders need, and a short list of plans, each closable. Details live on the desk's own pages.
+// The hideout window is for a trading session next to the game: the stash count, what your orders need,
+// and a short list of plans, each closable. While it is open, Ctrl+C in game counts stacks (see watchScreen). Details live on the desk's own pages.
 const HO_LIQUID = [[0, 'any'], [20, '20+'], [100, '100+'], [500, '500+']];
 async function viewHideout(main) {
   const [d, f, led] = await Promise.all([loadDesk(), api(withLeague('/api/flips', { share: state.share, ...bankQuery() })), api(withLeague('/api/ledger'))]);
@@ -2399,7 +2352,7 @@ async function viewHideout(main) {
 
   const wp = panel('Watchlist', '', `<span class="muted small">${watched.length || 'no'} item${watched.length === 1 ? '' : 's'}</span>`);
   wp.append(table([{ h: 'Item', l: 1, f: r => esc(r.name) }, { h: 'Price', f: r => money(r.price) }, { h: '24h', f: r => pct(r.change_24h, 0) }], watched, { empty: 'Star items in Markets.' }));
-  main.append(fold(readingsPanel(d.market.map(r => r.name), '', true), 'read'), fold(stashCountPanel(), 'stash'), fold(op, 'orders'), fold(fp, 'flips'), fold(wp, 'watch', !watched.length));
+  main.append(screenNote(), fold(stashCountPanel(), 'stash'), fold(op, 'orders'), fold(fp, 'flips'), fold(wp, 'watch', !watched.length));
 }
 async function openHideout() {
   const url = '/?hideout=1';
@@ -2481,4 +2434,6 @@ showIcons();
 if (!state.hideout) enterPage();
 poll(true);
 setInterval(poll, 20000);
+watchScreen();
+setInterval(watchScreen, SCREEN_LOOK_MS);
 if (windows) windows.onmessage = () => poll();

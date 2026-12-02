@@ -21,7 +21,7 @@ from pathlib import Path
 
 import numpy as np
 
-from vaalstreet import archive, basket, calibrate, check, db, export, fees, items, ninja, screen, searchstring, wealth
+from vaalstreet import archive, basket, calibrate, check, db, export, fees, items, ninja, searchstring, wealth
 from vaalstreet.desk import PATIENCE, Costs, Desk, _num, session_plan
 from vaalstreet.ingest import ANCHORS, ingest
 from vaalstreet.leagues import LeagueBook
@@ -33,10 +33,14 @@ WEB = Path(__file__).parent / "web"
 HOUR = 3600
 REALM = "poe1"
 PASTE_LIMIT = 200_000  # characters in a pasted stash list: thousands of lines, and far under the request limit
-READINGS_KEPT = 10  # the screen check's last readings, kept in memory only
-STACK_LINES = 6  # what a copied stack is worth, in at most this many lines
+READINGS_KEPT = 10  # what came of the screen check's last presses, kept in memory only
 SCREEN_STATES = ("waiting", "listening", "reading", "off")  # what the screen check says of itself
 SCREEN_QUIET_SECONDS = 90  # it says so every 20 seconds; silent for this long, it is taken to be gone
+SCREEN_WAIT_WARN_SECONDS = 600  # a first download takes minutes; waiting for market data longer is not normal
+# A hideout window says it is open (a POST to /api/hideout) each time it looks for news, every 3 seconds
+# (`SCREEN_LOOK_MS` and `watchScreen` in app.js), and says it closed when it closes. Not heard from for this long, it is taken to be closed:
+# the backstop for a window that ended without a word. While one is open, Ctrl+C in game is read.
+HIDEOUT_SECONDS = 15
 
 
 class ApiError(Exception):
@@ -74,14 +78,15 @@ class App:
         self._stop = threading.Event()
         self._wake = threading.Event()
         self._backfill = threading.Event()
-        # What the screen check read on its last presses, so a misread can be seen on the page. In memory
-        # only: recognised text is not worth keeping, and it is gone when the desk restarts.
+        # What came of the screen check's last presses, one sentence each, so the page can say it. In memory
+        # only, and gone when the desk restarts.
         self._readings: collections.deque[dict] = collections.deque(maxlen=READINGS_KEPT)
         self._reading_id = 0
         self._screen_state: dict | None = None  # what the screen check last said of itself; memory only
-        # Its own lock, for the readings and the state: `_lock` is held for seconds while a league's desk
-        # is built, and neither the companion's press nor the page's look every two seconds should wait
-        # for that.
+        self._hideouts: dict[str, float] = {}  # open hideout windows: their id -> when last heard; memory only
+        # Its own lock, for the presses, the state and the hideout windows: `_lock` is held for seconds
+        # while a league's desk is built, and neither the companion's press nor the page's look every few
+        # seconds should wait for that.
         self._screen_lock = threading.Lock()
         if sync:
             threading.Thread(target=self._sync_loop, name="vaal-sync", daemon=True).start()
@@ -367,76 +372,46 @@ class App:
                 "corrections": {c["key"]: c["item"] for c in self.ledger.screen_corrections()}}
 
     def api_reading(self, body: dict) -> dict:
-        """Keep what one press of the screen check (or one copied stack) read, in memory, for the page.
+        """Keep what came of one press of the screen check (or one copied stack), in memory, for the page.
 
-        Everything is cut to size here: the lines are untrusted text, and the page escapes them. What
-        was understood is rebuilt from its fields, so that line is in the desk's own words. The few
-        sentences that say what came of a press (`note`; a stack's `worth` and `stash`) are the
-        companion's words about the desk's own answers, kept as sent but cut to size.
+        It is one sentence in the companion's words, built from what the desk itself answered: the order
+        recorded or the stack counted, or what to do now. Cut to size here; the page shows it as text.
+        A companion from before this sends more (the recognised lines, the reading); only its sentence
+        is kept.
         """
-        try:
-            kind = body.get("kind", "screen")
-            if kind not in ("screen", "stack"):
-                raise ValueError("kind must be screen or stack")
-            row: dict = {"kind": kind, "league": _clip(body.get("league"), 80), "error": _clip(body.get("error"), 300),
-                         "lines": [], "reading": None, "said": None, "unmatched": None,
-                         "recorded": body.get("recorded") is True, "note": _clip(body.get("note"), 300),
-                         "worth": [], "stash": None}
-            if kind == "screen":
-                lines = body.get("lines") or []
-                if not isinstance(lines, list):
-                    raise ValueError("lines must be a list")
-                row["lines"] = [str(line)[:screen.MAX_CHARS] for line in lines[:screen.MAX_LINES]]
-                row["unmatched"] = _clip(body.get("unmatched"), screen.MAX_CHARS)
-                got = body.get("reading")
-                if got:
-                    stock, want, have = got.get("stock"), got.get("want_amount"), got.get("have_amount")
-                    if want is None or have is None:
-                        want = have = None  # both amounts or neither, as the companion reads them
-                    reading = screen.Reading(
-                        str(got["item"])[:120], str(got["market"]), str(got["side"]),
-                        _positive(got["item_units"]), _positive(got["currency_units"]),
-                        _positive(stock) if stock not in (None, "") else None,
-                        _whole(want) if want is not None else None, _whole(have) if have is not None else None,
-                        _whole(got["gold"]) if got.get("gold") not in (None, "") else None)
-                    if reading.market not in ("chaos", "divine") or reading.side not in ("buy", "sell"):
-                        raise ValueError("market must be chaos or divine, side buy or sell")
-                    row["reading"], row["said"] = vars(reading), reading.describe()
-            else:
-                item, units = str(body["item"])[:120], _positive(body["units"])
-                row["reading"], row["said"] = {"item": item, "units": units}, f"{units:,g} {item}"
-                # What the stack is worth and what the stash list did, in the companion's words from
-                # the desk's own answers (`clipboard.stack_report`): a few short lines, cut like the rest.
-                worth = body.get("worth") or []
-                if not isinstance(worth, list):
-                    raise ValueError("worth must be a list")
-                row["worth"] = [_clip(line, 300) for line in worth[:STACK_LINES]]
-                row["stash"] = _clip(body.get("stash"), 300)
-        except (KeyError, ValueError, TypeError, AttributeError) as err:
-            raise ApiError(f"Bad request: {err}") from err
+        kind = body.get("kind", "screen")
+        if kind not in ("screen", "stack"):
+            raise ApiError("Bad request: kind must be screen or stack.")
+        if "ok" in body:
+            ok = body.get("ok") is True
+            message = body.get("message")
+        else:  # an older companion
+            ok = body.get("recorded") is True if kind == "screen" else not body.get("error")
+            message = body.get("note") or body.get("error") or body.get("stash") or body.get("said")
+        message = _clip(message, 300)
+        if not message:
+            raise ApiError("Bad request: message is required.")
         with self._screen_lock:
             self._reading_id += 1
-            row = {"id": self._reading_id, "t": int(time.time())} | row
+            row = {"id": self._reading_id, "t": int(time.time()), "kind": kind, "ok": ok, "message": message}
             self._readings.append(row)
         return {"ok": True, "id": row["id"]}
 
     def api_screen_state(self, body: dict) -> dict:
-        """Keep what the screen check says of itself, in memory, for the page.
+        """Keep what the screen check says of itself, in memory, so the page can warn when it is not working.
 
-        A press used to show nothing until its reading was done, and a screen check that had turned
-        itself off said so only in a console the Windows app does not have. So the companion says
-        when it waits for market data, listens, reads, or is off and why, and repeats it every few
-        seconds. Only these words, its keys and one clipped sentence are kept: nothing it read.
+        A screen check that had turned itself off said so only in a console the Windows app does not
+        have. So the companion says when it waits for market data, listens, or is off and why, and
+        repeats it every few seconds. Only the state and one clipped sentence are kept: nothing it read.
         """
         state = body.get("state")
         if state not in SCREEN_STATES:
             raise ApiError(f"Bad request: state must be one of {', '.join(SCREEN_STATES)}.")
         now = int(time.time())
-        told = {"state": state, "message": _clip(body.get("message"), 300),
-                "record_hotkey": _clip(body.get("record_hotkey"), 60), "stacks": body.get("stacks") is True}
+        told = {"state": state, "message": _clip(body.get("message"), 300)}
         with self._screen_lock:
             old = self._screen_state
-            # A press goes from listening to reading and back; it has listened all along.
+            # An older companion goes from listening to reading and back on a press; it listened all along.
             awake = ("listening", "reading")
             same = old is not None and (all(old[k] == v for k, v in told.items())
                                         or (old["state"] in awake and state in awake))
@@ -445,63 +420,66 @@ class App:
         return {"ok": True}
 
     def screen_state(self) -> dict | None:
-        """The screen check's own state for the page; `quiet` when it has stopped saying anything."""
+        """The screen check's own state for the page, and `warning`: one sentence when it is not working.
+
+        `quiet` when it has stopped saying anything. A screen check that works has no warning, and the
+        page then says nothing about it. None when no screen check ever talked to this desk: the desk
+        runs without one too.
+        """
         with self._screen_lock:
             state = dict(self._screen_state) if self._screen_state else None
-        if state:
-            state["quiet"] = state["state"] != "off" and time.time() - state["seen"] > SCREEN_QUIET_SECONDS
+        if not state:
+            return None
+        now = time.time()
+        state["quiet"] = state["state"] != "off" and now - state["seen"] > SCREEN_QUIET_SECONDS
+        state["warning"] = screen_warning(state, now)
         return state
 
-    def api_readings(self, q: dict) -> dict:
-        """The screen check's last readings, newest first, your corrections, and its own state.
+    def hideout_open(self) -> bool:
+        """True while a hideout window is open: one said so within `HIDEOUT_SECONDS` and has not closed."""
+        now = time.time()
+        with self._screen_lock:
+            for key in [k for k, t in self._hideouts.items() if now - t > HIDEOUT_SECONDS]:
+                del self._hideouts[key]
+            return bool(self._hideouts)
 
-        Each understood screen reading carries `order`: the "Posted this order…" form's prefill
-        (`posted_prefill`). With `since` equal to the newest reading's id the answer is only that
-        nothing changed, so the page can look often without the desk working out plans each time.
-        The state (`screen`, see `api_screen_state`) comes with every answer: it changes without a
-        new reading.
+    def api_hideout(self, q: dict) -> dict:
+        """Whether a hideout window is open, for the companion: it reads a Ctrl+C in game only then."""
+        return {"open": self.hideout_open()}
+
+    def api_hideout_post(self, body: dict) -> dict:
+        """A hideout window says it is open (`open: true`, every few seconds) or that it closed.
+
+        Each window sends its own id, so one closing does not end another. Only the id and the time are
+        kept, in memory.
         """
-        with self._screen_lock:  # not `_lock`: the look for "nothing new" must not wait for a desk being built
-            rows = [dict(r) for r in reversed(self._readings)]
-        last = rows[0]["id"] if rows else 0
-        if q.get("since") not in (None, "") and str(q["since"]) == str(last):
-            return {"readings": None, "last": last, "screen": self.screen_state()}
-        plans: dict[str | None, dict] = {}
-        for row in rows:
-            row["order"] = None
-            if row["kind"] != "screen" or not row["reading"]:
-                continue
-            try:
-                desk = self.desk(row["league"])
-                item = check.resolve(desk, row["reading"]["item"])
-                if desk.league not in plans:
-                    plans[desk.league] = plan_orders(desk.flips())
-            except (ApiError, LookupError, ValueError):
-                continue  # a league or an item this desk does not know: no prefill, the reading still shows
-            reading = row["reading"]
-            row["order"] = posted_prefill(reading, item, desk._name(item),
-                                          plans[desk.league].get((item, reading["side"], reading["market"])))
-        return {"readings": rows, "last": last, "corrections": self.ledger.screen_corrections(),
-                "screen": self.screen_state()}
+        key = _clip(body.get("id"), 40)
+        if not key:
+            raise ApiError("Bad request: id is required.")
+        with self._screen_lock:
+            if body.get("open") is True:
+                self._hideouts[key] = time.time()
+            else:
+                self._hideouts.pop(key, None)
+        return {"open": self.hideout_open()}
 
-    def api_screen_correction(self, body: dict) -> dict:
-        """Save "when the screen check reads this text, it means that item", or delete one by its key."""
-        if body.get("delete"):
-            self.ledger.delete_screen_correction(str(body["delete"]))
-            return self.api_readings({})
-        desk = self.desk(body.get("league"))
-        text = str(body.get("text") or "").strip()
-        key = screen.correction_key(text)
-        if len(key) < 3 or key in screen.LABELS:
-            raise ApiError("Bad request: give the text as the screen check read it, at least three letters or digits.")
-        names = {screen._key(n): str(n) for n in [screen.CHAOS, screen.DIVINE, *desk.panel.names]}
-        if key in names:
-            raise ApiError(f"Bad request: \"{text}\" already reads as {names[key]}, so there is nothing to correct.")
-        item = names.get(screen._key(str(body.get("item") or "")))
-        if item is None:
-            raise ApiError("Bad request: choose the item from the list of item names.")
-        self.ledger.set_screen_correction(key, text, item)
-        return self.api_readings({})
+    def api_readings(self, q: dict) -> dict:
+        """What came of the screen check's last presses, oldest first, its state, and whether a hideout
+        window is open.
+
+        With `since` (the newest id the page has) only newer presses come back, so a page can look every
+        few seconds and say each one once. A GET changes nothing: a hideout window says it is open with a
+        POST (`api_hideout_post`), which a web page elsewhere cannot send without a preflight the desk
+        refuses, while it could make the browser send a GET.
+        """
+        try:
+            since = int(q.get("since") or 0)
+        except ValueError as err:
+            raise ApiError("Bad request: since must be a whole number.") from err
+        with self._screen_lock:
+            rows = [dict(r) for r in self._readings if r["id"] > since]
+            last = self._reading_id
+        return {"readings": rows, "last": last, "screen": self.screen_state(), "hideout": self.hideout_open()}
 
     # ------------------------------------------------------------------ api
     def api_status(self, q: dict) -> dict:
@@ -971,7 +949,7 @@ class App:
             raise ApiError(str(err), 409) from err
         if new is None:
             raise ApiError("There is nothing to picture yet: put what you hold in the stash list first "
-                           "(copy stacks in game with the stack check, paste a list, or type a line).")
+                           "(open the hideout window and copy stacks in game, paste a list, or type a line).")
         return {"snapshot": new}
 
     def api_worth(self, q: dict) -> dict:
@@ -1268,72 +1246,25 @@ class App:
         return data
 
 
-def plan_orders(plans: list[dict]) -> dict[tuple[str, str, str], dict]:
-    """(item id, side, market) -> the order the best flip plan posts there. Plans come best first, and each
-    plan buys in one market and sells in the other (or the same), as `App._advise` reads them."""
-    markets = {"chaos": ("chaos", "chaos"), "divine": ("divine", "divine"), "cross": ("chaos", "divine")}
-    out: dict[tuple[str, str, str], dict] = {}
-    for plan in plans:
-        buy_market, sell_market = markets[plan["kind"]]
-        out.setdefault((plan["id"], "buy", buy_market), plan["buy_order"])
-        out.setdefault((plan["id"], "sell", sell_market), plan["sell_order"])
-    return out
+def screen_warning(state: dict, now: float) -> str | None:
+    """One sentence for the page when the screen check is not working; None when it is.
 
-
-def posted_prefill(reading: dict, item: str, name: str, plan_order: dict | None) -> dict:
-    """What the "Posted this order…" form opens with for a screen reading.
-
-    The ratio and the count come from, in this order: the amounts you typed into the window, if the
-    screen check read both (reduced to lowest terms; the count is the item amount); else the flip plan's
-    order for this item, side and market; else the market ratio read off the window, which is the
-    market's suggestion, not your order. In the last two cases (`editable`) the count is left empty,
-    typing starts there, and the lead sentence says where the numbers came from. The form lets
-    the ratio be changed in every case.
+    Its own words say why when it turned itself off; the rest are said here. Waiting for market data is
+    normal on a first start, so it is a warning only once it has lasted far longer than a download.
     """
-    side, market = reading["side"], reading["market"]
-    currency = "Divine" if market == "divine" else "Chaos"
-    base = {"item": item, "name": name, "side": side, "market": market, "currency": currency,
-            "title": f"{'Buy' if side == 'buy' else 'Sell'} order you posted"}
-    if reading.get("gold") is not None:
-        base["gold"] = reading["gold"]  # the fee the window showed; the form's Gold field starts from it
-    want, have = reading.get("want_amount"), reading.get("have_amount")
-    if want and have:
-        items, money = (want, have) if side == "buy" else (have, want)
-        common = math.gcd(int(items), int(money))
-        return base | {"source": "amounts", "item_units": int(items) // common, "currency_units": int(money) // common,
-                       "units": int(items),
-                       "lead": f"Read from the amounts in the exchange window: {int(items):,} {name} for "
-                               f"{int(money):,} {currency}. Check them against what you posted."}
-    change = "Change the ratio and the count to what you posted."
-    if plan_order:
-        return base | {"source": "plan", "editable": True, "item_units": plan_order["item_units"],
-                       "currency_units": plan_order["currency_units"],
-                       "lead": f"The ratio is the flip plan's for this item and market; the screen check did not "
-                               f"read your own amounts. {change}"}
-    # A ratio with a part of a unit in it cannot be posted: those fields are left empty to type in.
-    items, money = float(reading["item_units"]), float(reading["currency_units"])
-    return base | {"source": "market", "editable": True, "item_units": int(items) if items.is_integer() else None,
-                   "currency_units": int(money) if money.is_integer() else None,
-                   "lead": f"The ratio is the market ratio the screen check read, the market's suggestion, not "
-                           f"your order; it did not read your own amounts. {change}"}
-
-
-def _whole(value) -> int:
-    number = _positive(value)
-    if number != int(number):
-        raise ValueError("amounts must be whole numbers")
-    return int(number)
+    if state["state"] == "off":
+        return f"The screen check is off. {state.get('message') or 'Start it again.'}"
+    if now - state["seen"] > SCREEN_QUIET_SECONDS:
+        return ("The screen check has stopped answering, so your keys may not be heard. Start it again; in the "
+                "Windows app, quit the app and open it again.")
+    if state["state"] == "waiting" and now - state["t"] > SCREEN_WAIT_WARN_SECONDS:
+        return ("The screen check is still waiting for market data, so it does not hear your keys yet. It starts "
+                "by itself once the desk has the data.")
+    return None
 
 
 def _clip(value, limit: int) -> str | None:
     return str(value)[:limit] if value not in (None, "") else None
-
-
-def _positive(value) -> float:
-    number = float(value)
-    if not (math.isfinite(number) and number > 0):
-        raise ValueError("amounts must be more than zero")
-    return number
 
 
 def _status(found: dict | None) -> str:
@@ -1355,7 +1286,7 @@ GET_ROUTES = {
     "/api/stash_round": "api_stash_round",
     "/api/snapshots": "api_snapshots", "/api/snapshot_diff": "api_snapshot_diff",
     "/api/names": "api_names",
-    "/api/readings": "api_readings", "/api/rehearsal": "api_rehearsal", "/api/ratio": "api_ratio",
+    "/api/readings": "api_readings", "/api/hideout": "api_hideout", "/api/rehearsal": "api_rehearsal", "/api/ratio": "api_ratio",
     "/api/search_string": "api_search_string",
 }
 
@@ -1469,8 +1400,8 @@ def make_handler(app: App):
                 self._json(app.api_reading(body))
             elif url.path == "/api/screen_state":
                 self._json(app.api_screen_state(body))
-            elif url.path == "/api/screen_correction":
-                self._json(app.api_screen_correction(body))
+            elif url.path == "/api/hideout":
+                self._json(app.api_hideout_post(body))
             elif url.path == "/api/stash":
                 self._json(app.api_stash_post(body))
             elif url.path in ("/api/rehearsal", "/api/rehearsal/step"):
