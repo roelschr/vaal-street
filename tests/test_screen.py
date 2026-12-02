@@ -86,6 +86,9 @@ class FakeDesk:
     def names(self):
         return "New", NAMES
 
+    def hideout_open(self):
+        return True
+
     def order(self, reading, league):
         self.orders.append((reading, league))
         return {"ok": True}

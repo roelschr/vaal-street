@@ -198,8 +198,9 @@ function buildMenu() {
     ] },
     // Nothing to switch, only what the keys do. The page speaks of the screen check only when it went wrong.
     { label: 'Screen check', submenu: [
+      { label: 'Both keys work while the hideout window is open', enabled: false },
       { label: 'Ctrl+Alt+F10 reads the order on screen and records it in your Ledger', enabled: false },
-      { label: 'Ctrl+C over a stack in game counts it into your stash list while the hideout window is open', enabled: false },
+      { label: 'Ctrl+C over a stack in game counts it into your stash list', enabled: false },
     ] },
     { label: 'View', submenu: [
       { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { type: 'separator' }, { role: 'togglefullscreen' },

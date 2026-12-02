@@ -108,6 +108,9 @@ class RecordingDesk:
     def names(self):
         return "Covens", DECK
 
+    def hideout_open(self):
+        return True
+
     def reading(self, report):
         self.reports.append(report)
 

@@ -2092,8 +2092,8 @@ const TOUR = [
     <li>Take a snapshot when you have counted. The charts show your worth and what you gained per hour between snapshots.</li></ul>` },
   { page: 'league', title: 'Planning and practice', body: `<ul><li><b>League start</b> (this page): what past leagues did from today’s league day, and when Divines were cheapest. You can also <b>rehearse a past league</b> here, hour by hour, without touching your real ledger.</li></ul>` },
   { title: 'While you play', body: `<ul><li><kbd>H</kbd> opens the hideout window: the stash count, your orders, top flips and your watchlist in a small window that stays on top in Chrome, Edge and the Windows app. Run the game in windowed or borderless mode to see it over the game.</li>
-    <li>With the screen check running, <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>F10</kbd> in game reads the order you are posting and records it in the Ledger. The desk passes no judgement on an order: check it against the live order book in game.</li>
-    <li>While the hideout window is open, <kbd>Ctrl</kbd>+<kbd>C</kbd> over a stack in game counts it into your stash list; the window’s “Stash count” shows what is left to count.</li>
+    <li>While the hideout window is open, <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>F10</kbd> in game reads the order you are posting and records it in the Ledger. The desk passes no judgement on an order: check it against the live order book in game.</li>
+    <li>Also while it is open, <kbd>Ctrl</kbd>+<kbd>C</kbd> over a stack in game counts it into your stash list; the window’s “Stash count” shows what is left to count.</li>
     <li>A price in mind but the exchange wants whole numbers? Type it as the price each in the Ledger’s record form, or open the ratio helper under it, and the desk gives the ratio to type.</li>
     <li><kbd>?</kbd> brings this tour back.</li></ul>` },
 ];
@@ -2244,8 +2244,8 @@ function rehearsePanel() {
 // that stays until the next press or until dismissed. A screen check that is not working shows one
 // warning line on the Ledger, the Stash page and the hideout window; one that works shows nothing.
 // With each look a hideout window also says it is open (a POST, which a web page elsewhere cannot send
-// to the desk), and it says when it closes: while one is open, a Ctrl+C in game counts stacks into the
-// stash list. The desk takes a window not heard from for HIDEOUT_SECONDS (15, in server.py) as closed.
+// to the desk), and it says when it closes: while one is open, the screen check's two keys work (the
+// record key, and a Ctrl+C in game that counts stacks into the stash list). The desk takes a window not heard from for HIDEOUT_SECONDS (15, in server.py) as closed.
 const SCREEN_LOOK_MS = 3000;
 const hideoutId = state.hideout ? Math.random().toString(36).slice(2, 12) : null;
 const screenNews = { last: null, failed: null, warning: null, hideout: null };
@@ -2271,7 +2271,7 @@ async function watchScreen() {
   } catch { /* the next look tries again */ } finally { screenLooking = false; }
 }
 if (hideoutId) {
-  // Closing the window ends the stack check at once; the desk's timeout is only the backstop.
+  // Closing the window ends the screen check's keys at once; the desk's timeout is only the backstop.
   window.addEventListener('pagehide', () => { fetch('/api/hideout', { method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: hideoutId, open: false }) }).catch(() => {}); });
   window.addEventListener('pageshow', e => { if (e.persisted) watchScreen(); });
 }

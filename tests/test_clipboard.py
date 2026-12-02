@@ -111,7 +111,7 @@ class FakeDesk:
         self.asked, self.readings, self.kept, self._worth, self._stash = [], [], [], worth, stash or {}
         self.hideout, self.hideout_asks = hideout, 0
 
-    def stacks_wanted(self):
+    def hideout_open(self):
         self.hideout_asks += 1
         if isinstance(self.hideout, Exception):
             raise self.hideout
@@ -499,15 +499,15 @@ def test_worth_endpoint_values_a_holding_and_saves_nothing(server):
 def test_the_hideout_window_switches_the_stack_check_through_the_real_api(server, monkeypatch):
     client, said = screen.DeskClient(server), []
     # No hideout window has been seen: a press reads nothing at all.
-    assert client.stacks_wanted() is False
+    assert client.hideout_open() is False
     clip = FakeClip()
     assert handle_copy(clip, 7, client, said.append, Tally()) is None
     assert clip.reads == 0 and call(f"{server}/api/stash")[1]["rows"] == []
     # A GET cannot switch it on: any web page can make the browser send one, without an Origin.
-    assert call(f"{server}/api/readings?hideout=one")[1]["hideout"] is False and client.stacks_wanted() is False
+    assert call(f"{server}/api/readings?hideout=one")[1]["hideout"] is False and client.hideout_open() is False
     # A hideout window says it is open: the next press reads once and counts.
     assert hideout(server, key="one")
-    assert call(f"{server}/api/readings")[1]["hideout"] is True and client.stacks_wanted() is True
+    assert call(f"{server}/api/readings")[1]["hideout"] is True and client.hideout_open() is True
     clip = FakeClip()
     assert handle_copy(clip, 7, client, said.append, Tally())["units"] == 100
     assert clip.reads == 1 and [r["units"] for r in call(f"{server}/api/stash")[1]["rows"]] == [100]
@@ -515,14 +515,14 @@ def test_the_hideout_window_switches_the_stack_check_through_the_real_api(server
     assert (row["kind"], row["ok"], row["message"]) == ("stack", True, "Counted: 100 Test Orb.")
     # A second window closing does not end the first; the first closing does, at once.
     assert hideout(server, key="two") and hideout(server, open=False, key="two") is True
-    assert hideout(server, open=False, key="one") is False and client.stacks_wanted() is False
+    assert hideout(server, open=False, key="one") is False and client.hideout_open() is False
     clip = FakeClip()
     assert handle_copy(clip, 7, client, said.append, Tally()) is None and clip.reads == 0
     # A window that ends without a word is taken to be closed once it has not looked for a while.
     assert hideout(server, key="three")
     now = server_module.time.time()
     monkeypatch.setattr(server_module.time, "time", lambda: now + server_module.HIDEOUT_SECONDS + 1)
-    assert client.stacks_wanted() is False
+    assert client.hideout_open() is False
     clip = FakeClip()
     assert handle_copy(clip, 7, client, said.append, Tally()) is None and clip.reads == 0
     # Only from this machine, and only with an id.

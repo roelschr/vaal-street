@@ -793,8 +793,9 @@ def main(argv: list[str] | None = None) -> None:
         "app", help="run the desk and the screen check together, as the Windows app does",
         description="One process that runs the desk and, when its optional libraries are installed, the screen "
                     "check next to it. The Windows app starts this for you; run it by hand under Windows Python "
-                    "to get the same without the app window. While the desk's hideout window is open, a Ctrl+C "
-                    "over a stack in game counts it into your stash list.",
+                    "to get the same without the app window. Its keys work while the desk's hideout window is open: "
+                    "Ctrl+Alt+F10 records the order on screen in your Ledger, and a Ctrl+C over a stack in game "
+                    "counts it into your stash list.",
         epilog="The first line printed is VAAL-DESK-READY and the desk's address. The process stops when its "
                "standard input closes, or on Ctrl+C.")
     p.add_argument("--port", type=int, default=int(os.environ.get("PORT", 3000)),
@@ -881,10 +882,10 @@ def main(argv: list[str] | None = None) -> None:
 
     p = commands.add_parser(
         "screen", help="press a key to read the order you post off the exchange window and record it (optional extra)",
-        description="A companion to run next to the game, under Windows Python. Each press of the record key takes "
+        description="A companion to run next to the game, under Windows Python. Its keys work while the desk's "
+                    "hideout window is open. Each press of the record key takes "
                     "one screenshot (your whole screen, or the area you set with --calibrate), reads the order's "
-                    "items, ratio, amounts and Gold, and records it in your Ledger; what it read shows here. While the "
-                    "desk's hideout window is open, a press of the game's own copy key (Ctrl+C) over a stack counts "
+                    "items, ratio, amounts and Gold, and records it in your Ledger; what it read shows here. A press of the game's own copy key (Ctrl+C) over a stack counts "
                     "the stack into your stash list on the desk. It sends nothing to the game and keeps no screenshot.",
         epilog='Needs the optional libraries: pip install "vaalstreet[screen]". The desk itself '
                "(vaalstreet serve) can run in WSL; this companion reaches it at http://localhost:<port>.")

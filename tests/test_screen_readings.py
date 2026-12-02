@@ -43,6 +43,9 @@ class TellingDesk:
     def names(self):
         return "New", NAMES
 
+    def hideout_open(self):
+        return True
+
     def order(self, reading, league):
         self.orders.append(reading)
 
@@ -231,3 +234,30 @@ def test_a_ledger_file_from_before_opens_and_keeps_corrections(tmp_path):
     ledger.close()
     (row,) = Ledger(tmp_path).screen_corrections()
     assert (row["key"], row["text"], row["item"]) == ("orbofa", "Orb ofA", "Orb of Augmentation")
+
+
+def test_the_record_key_reads_nothing_while_no_hideout_window_is_open():
+    # The hideout window is the switch for both of the companion's keys. With none open, no
+    # screenshot is taken and nothing is recorded; the page gets one sentence saying what to do.
+    for answer in (False, RuntimeError("the desk cannot be asked")):
+        desk, shots = TellingDesk(), []
+
+        def closed(answer=answer):
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        desk.hideout_open = closed
+        assert screen.handle_press(lambda: shots.append(1), lambda image: TYPED, desk, lambda s: None) is None
+        assert shots == [] and desk.orders == []
+        assert desk.readings == [{"kind": "screen", "ok": False, "league": None, "message": screen.NO_HIDEOUT}]
+
+
+def test_a_desk_that_does_not_know_the_hideout_question_means_no():
+    class OldDesk:
+        def names(self):
+            raise AssertionError("not asked for names: nothing is read")
+
+    shots = []
+    assert screen.handle_press(lambda: shots.append(1), lambda image: TYPED, OldDesk(), lambda s: None) is None
+    assert shots == []
