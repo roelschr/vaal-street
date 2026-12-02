@@ -26,4 +26,4 @@ The "Measure first" ideas are claims about the market. We test seven or more of 
 - *Lead and lag.* Item A's 6-hour move in fair value is correlated with item B's error against fair value over the next 6 hours. The correlation must be at least 0.1 in size, with the same sign in each league.
 - *Baskets.* The daily changes in fair value of two items are correlated at 0.6 or more.
 
-**Report-only measurements** (`spread`, `queue-vs-share`, `ladder-rates`) describe the data and the desk's own models. They do not claim that a signal predicts anything, so they have no pass rule and print "report only". The spread estimate still needs checks in game before it is trusted.
+**Report-only measurements** (`spread`, `queue-vs-share`) describe the data and the desk's own models. They do not claim that a signal predicts anything, so they have no pass rule and print "report only". The spread estimate still needs checks in game before it is trusted.

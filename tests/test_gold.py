@@ -268,3 +268,31 @@ def test_gold_for_vendor_swaps_divine_stops_and_your_recipes(desk):
     row = next(r for r in desk.conversions(fixed=mine, costs=costs) if r["how"] == "yours")
     assert row["gold"] == pytest.approx(4 + 0.5 * row["proceeds"], rel=1e-3) and row["orders"] == 3
     assert {s["id"] for s in row["gold_sources"]} == {CARD, OTHER, CHAOS}
+
+
+def test_a_replay_is_scaled_to_the_stake_up_to_the_capital_it_used():
+    from vaalstreet.desk import replayed_rate
+
+    # A 1,000 Chaos replay that only ever used 500 earns the same on 500, and half as much on 250.
+    fixed = {"return": 0.5, "capital": 500.0, "hours": 100, "divines": 0.0}
+    assert replayed_rate(fixed, 500, against_divine=False) == pytest.approx(5.0)
+    assert replayed_rate(fixed, 1000, against_divine=False) == pytest.approx(5.0), "flat above the capital used"
+    assert replayed_rate(fixed, 250, against_divine=False) == pytest.approx(2.5)
+    # Against Divines that rose 25%: (stake + profit) / 1.25 - stake.
+    assert replayed_rate(fixed | {"divines": 0.25}, 500) == pytest.approx(((500 + 500) / 1.25 - 500) / 100)
+
+
+def test_session_plan_carries_last_weeks_rates(flat_root):
+    from vaalstreet.db import connect
+
+    con = connect(flat_root)
+    try:
+        desk = Desk.build(con, NEW, root=flat_root)
+        plan = session_plan(desk.flips(bankroll=1000), 1000)
+    finally:
+        con.close()
+    assert plan["flips"]
+    for p in plan["flips"]:
+        # The flat archive's Divine does not rise, so the rate against Divines equals the rate in Chaos.
+        assert p["replayed_per_hour"] is not None and p["replayed_vs_divine_per_hour"] == pytest.approx(p["replayed_per_hour"])
+    assert plan["replayed_per_hour"] == pytest.approx(sum(p["replayed_per_hour"] for p in plan["flips"]))

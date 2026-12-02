@@ -13,9 +13,8 @@ import shutil
 import pytest
 
 from conftest import BLITZ, H0, HOUR, ITEM, NEW, NEW_HOURS, NEW_START, OLD, OTHER, all_hours, call, write_raw
-from vaalstreet import ladder
 from vaalstreet.db import connect
-from vaalstreet.desk import Desk
+from vaalstreet.desk import Desk, session_plan
 from vaalstreet.ingest import ingest
 from vaalstreet.leagues import LeagueBook
 from vaalstreet.rehearsal import Rehearsal
@@ -49,13 +48,19 @@ def _same(a, b):
     assert json.loads(json.dumps(a, default=str)) == json.loads(json.dumps(b, default=str))
 
 
+def _purse_views(desk: Desk, purse: float) -> dict:
+    plans = desk.flips(min_margin=0.0, bankroll=purse)
+    return {"flips": plans, "session": session_plan(plans, purse)}
+
+
 def _desk_views(desk: Desk) -> dict:
     return {
         "summary": desk.summary(), "market": desk.market(), "flips": desk.flips(min_margin=0.0),
         "conversions": desk.conversions(), "loops": desk.loops(min_edge=0.0), "replay": sorted(map(str, desk.replay().items())),
-        # The cycle-time promise and the replay at each pick's own stake, through the ladder.
-        "ladder": ladder.ladder(desk),
-        "replay_at": desk.replay_at([p | {"stake": 50.0} for p in desk.flips(min_margin=0.0)]),
+        # The Flips page's session plan, for a small purse and a large one: plans re-cut to the purse,
+        # the cycle-time promise and last week's replay scaled to each pick's stake.
+        **{f"{name}_{purse}": view for purse in (25, 5000)
+           for name, view in _purse_views(desk, purse).items()},
     }
 
 
@@ -71,6 +76,9 @@ def test_as_of_desk_equals_a_desk_from_an_archive_that_ends_there(cut, con, cuts
         _same(views, _desk_views(Desk.build(cut_con, league, root=archive_root)))
         if cut == (NEW, 95):  # not an empty comparison: by day 3 there are plans and round trips to compare
             assert views["market"] and views["flips"] and views["conversions"] and views["loops"]
+            # Plans re-cut to both purses. The session plans stay empty on this archive (its Divine rises
+            # faster than any flip made, see `flat_root`), so they compare only their counts and reasons.
+            assert views["flips_25"] and views["flips_5000"]
     finally:
         cut_con.close()
 

@@ -322,21 +322,19 @@ def cycle_hours(plan: dict) -> float:
 def replayed_rate(replay: dict | None, stake: float, against_divine: bool = True) -> float | None:
     """Chaos an hour a plan's rule made in its replay, scaled to `stake`. None if it was never replayed.
 
-    A replay at the stake itself (`Desk.replay_at`) is taken as it is. One measured on another stake
-    (`Desk.replay` uses `REPLAY_STAKE`) is scaled: profit grows with the stake only up to the most
-    capital the replay ever tied up, and stays flat above it. That is rough at small stakes, which
-    is why the ladder replays at the stake. Against Divines (the default), the whole stake is also measured against holding Divines
-    over the same hours, so a rising Divine counts against Chaos that sat idle as well as against
-    the flip.
+    The replay is measured on another stake (`Desk.replay` uses `REPLAY_STAKE`), so it is scaled:
+    profit grows with the stake only up to the most capital the replay ever tied up, and stays flat
+    above it. That is rough at small stakes. Against Divines (the default), the whole stake is also
+    measured against holding Divines over the same hours, so a rising Divine counts against Chaos
+    that sat idle as well as against the flip.
     """
     if not replay or replay.get("return") is None:
         return None
     hours = replay.get("hours") or REPLAY_DAYS * DAY
     measured = replay.get("stake") or REPLAY_STAKE
     profit = replay["return"] * measured
-    if not replay.get("at_stake"):
-        used = replay.get("capital")
-        profit *= min(1.0, stake / used) if used else min(stake, measured) / measured
+    used = replay.get("capital")
+    profit *= min(1.0, stake / used) if used else min(stake, measured) / measured
     if not against_divine:
         return profit / hours
     divines = replay.get("divines") or 0.0
@@ -1034,58 +1032,6 @@ class Desk:
                             **_per_hour(r, divines, REPLAY_STAKE, hours),
                         }
         self._replays[key] = out
-        self._replays[("model", days)] = base
-        return out
-
-    def replay_at(self, picks: list[dict], share: float = 0.1, days: int = REPLAY_DAYS) -> list[dict | None]:
-        """Each pick's rule replayed over the last `days` days at the pick's own stake, in whole lots.
-
-        `replay` measures every plan on 1,000 Chaos. A small purse differs in two ways that matter:
-        it cannot buy a lot it cannot afford, and it can turn over much faster than 1,000 Chaos of
-        inventory that the market takes only slowly. Picks with the same kind and patience share one
-        run, each item's buying held to its own stake (valued at fair value, so stock bought cheap and
-        marked up can tie up more than the stake at cost). Entries look like `replay`'s, with `return` measured on
-        the pick's `stake`. A pick that never filled gets a zero entry rather than None.
-        """
-        from vaalstreet import backtest
-
-        self.replay(share, days)  # fits the model once; every run here reuses it
-        base = self._replays[("model", days)]
-        window = base.panel
-        n, T = len(window.items), len(window.hours)
-        start = min(SWING_WINDOW, T - 1)
-        hours = max(T - 1 - start, 1)
-        b0, b1 = float(window.bridge[start]), float(window.bridge[-1])
-        divines = b1 / b0 - 1 if math.isfinite(b0) and math.isfinite(b1) and b0 > 0 else 0.0
-        groups: dict[tuple[str, float], list[tuple[int, int, float]]] = {}
-        for k, pick in enumerate(picks):
-            i = window._by_id.get(pick["id"])
-            if i is not None and pick.get("stake", 0) > 0 and pick.get("reach") in PATIENCE:
-                groups.setdefault((pick["kind"], pick["reach"]), []).append((k, i, float(pick["stake"])))
-        out: list[dict | None] = [None] * len(picks)
-        legs = {kind: (buy, sell) for kind, buy, sell in PLAN_LEGS}
-        for (kind, reach), members in groups.items():
-            memo = ("at", round(share, 4), days, kind, reach, tuple((i, round(s, 2)) for _, i, s in members))
-            if memo not in self._replays:
-                total = sum(s for _, _, s in members)
-                per_item = np.zeros(n)
-                for _, i, s in members:
-                    per_item[i] = s / total
-                sim = backtest.Simulation(window, capital=total, participation=share, attention=4, whole_lots=True,
-                                          model_from=base)
-                sim.run(backtest.Swing(top=n, per_item=per_item, buy_leg=legs[kind][0], sell_leg=legs[kind][1],
-                                       min_margin=0.02, reach=reach, warmup=start))
-                profit = sim.profit()
-                self._replays[memo] = {i: {
-                    "return": _num(profit[i] / s, 3), "sales": int(sim.sales[i]),
-                    "realized": _num(sim.realized[i] / s, 3), "capital": _num(sim.peak_cost[i], 4),
-                    "stake": _num(s, 4), "hours": hours, "divines": _num(divines, 3),
-                    "vs_divine": _num((1 + profit[i] / s) / (1 + divines) - 1, 3), "whole_lots": True,
-                    **_per_hour(profit[i] / s, divines, s, hours),
-                    "at_stake": True,  # measured at this pick's stake: never rescaled
-                } for _, i, s in members}
-            for k, i, _ in members:
-                out[k] = self._replays[memo][i]
         return out
 
     # ------------------------------------------------------------- arbitrage
