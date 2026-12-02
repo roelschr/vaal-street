@@ -126,7 +126,7 @@ def _serve(args: argparse.Namespace) -> None:
 def _app(args: argparse.Namespace) -> None:
     from vaalstreet import desktop
 
-    options = {"hotkey": args.hotkey, "record_hotkey": args.record_hotkey,
+    options = {"record_hotkey": args.record_hotkey,
                "stacks": args.stacks or args.stash, "stash": args.stash}
     try:
         desktop.run(args.port, sync=not args.no_sync, screen_check=not args.no_screen, options=options)
@@ -247,26 +247,6 @@ def _fills(args: argparse.Namespace) -> None:
         print(f"  {r['name']} ({r['market'].title()}): {r['reading']}")
 
 
-def _check(args: argparse.Namespace) -> None:
-    from vaalstreet import check
-    from vaalstreet.desk import Desk
-
-    con = connect()
-    desk = Desk.build(con, _league(con, args))
-    item_units, currency_units = check.parse_ratio(args.ratio, args.market)
-    r = check.check(desk, args.item, args.market, args.side, item_units, currency_units, args.stock)
-    print(f"{r['name']}: {args.side} {item_units:g} for {currency_units:g} {args.market.title()} "
-          f"in {desk.league} (Divine {desk.bridge:.1f}c)")
-    print(f"\n  {r['verdict'].upper()}\n")
-    for reason in r["reasons"]:
-        print(f"  - {reason}")
-    if r.get("ladder"):
-        print("\n  Where it sits (Chaos each, dearest first):")
-        for row in r["ladder"]:
-            note = f"  ({row['note']})" if row["note"] else ""
-            print(f"  {'>' if row['offer'] else ' '} {row['price']:>10.4g}  {row['label']}{note}")
-
-
 def _ratio(args: argparse.Namespace) -> None:
     from vaalstreet import check
 
@@ -297,7 +277,7 @@ def _screen(args: argparse.Namespace) -> None:
     from vaalstreet import screen
 
     try:
-        screen.run(data_dir(), args.desk, args.hotkey, args.league, args.calibrate, args.region, args.stacks or args.stash,
+        screen.run(data_dir(), args.desk, args.league, args.calibrate, args.region, args.stacks or args.stash,
                    args.stash, args.why, record_hotkey=args.record_hotkey)
     except (RuntimeError, ValueError) as err:
         sys.exit(str(err))
@@ -802,8 +782,8 @@ def main(argv: list[str] | None = None) -> None:
                    help="the desk's port (default %(default)s); 0 takes any free port")
     p.add_argument("--no-sync", action="store_true", help="do not download new hours in the background")
     p.add_argument("--no-screen", action="store_true", help="run the desk alone, without the screen check")
-    p.add_argument("--hotkey", help="the screen check's key, in pynput's form (default <ctrl>+<alt>+<f9>)")
-    p.add_argument("--record-hotkey", help="the key that also records the order shown (default <ctrl>+<alt>+<f10>)")
+    p.add_argument("--record-hotkey", help="the screen check's key, which reads the order shown and records it in "
+                                           "your Ledger, in pynput's form (default <ctrl>+<alt>+<f10>)")
     p.add_argument("--stacks", action="store_true",
                    help="also value the stack under the cursor when you press Ctrl+C in game (see `screen -h`)")
     p.add_argument("--stash", action="store_true",
@@ -878,22 +858,6 @@ def main(argv: list[str] | None = None) -> None:
     p.set_defaults(run=_fills)
 
     p = commands.add_parser(
-        "check", help="go / no-go for an offer you see in the in-game order window",
-        description="Type an offer from the order window and see whether taking it is a good idea, "
-                    "against that market's fair value, the flip plan and the market's volume.",
-        epilog='The ratio is always items first, then currency: "64:1" with --market divine means 64 items for '
-               '1 Divine; "1:140" with --market chaos means 1 item for 140 Chaos. You can also write '
-               '"64 items = 1 divine" or "1 = 140 chaos".')
-    p.add_argument("item", help='item name or ID, e.g. "Orb of Alteration"')
-    p.add_argument("--market", choices=["chaos", "divine"], required=True, help="which currency the offer is priced in")
-    p.add_argument("--side", choices=["buy", "sell"], required=True,
-                   help="buy: you would pay currency for the items; sell: you would give items for currency")
-    p.add_argument("--ratio", required=True, help='items first, e.g. "64:1" or "64 items = 1 divine"')
-    p.add_argument("--stock", type=float, help="how many items are on offer at that ratio, if the window shows it")
-    p.add_argument("--league")
-    p.set_defaults(run=_check)
-
-    p = commands.add_parser(
         "ratio", help="the whole-number ratio to type for a price per item, e.g. 9.5 -> 19 Chaos for 2",
         description="The exchange takes whole numbers only. Give the price you want per item and see the "
                     "smallest ratio within 2%% of it (the one flip plans post), how far it is off, and a "
@@ -905,18 +869,17 @@ def main(argv: list[str] | None = None) -> None:
     p.set_defaults(run=_ratio)
 
     p = commands.add_parser(
-        "screen", help="press a key to read an offer off the exchange window and check it (optional extra)",
-        description="A companion to run next to the game, under Windows Python. Each press of the hotkey takes "
-                    "one screenshot (your whole screen, or the area you set with --calibrate), reads the offer's "
-                    "items, ratio, amounts and Gold, and shows the desk's verdict here and in the desk's hideout window. It sends "
-                    "nothing to the game and keeps no screenshot. With --stacks it also says what a stack is "
-                    "worth when you press the game's own copy key (Ctrl+C) over it.",
+        "screen", help="press a key to read the order you post off the exchange window and record it (optional extra)",
+        description="A companion to run next to the game, under Windows Python. Each press of the record key takes "
+                    "one screenshot (your whole screen, or the area you set with --calibrate), reads the order's "
+                    "items, ratio, amounts and Gold, and records it in your Ledger. What it read shows here and in "
+                    "the desk's hideout window. It sends nothing to the game and keeps no screenshot. With --stacks "
+                    "it also says what a stack is worth when you press the game's own copy key (Ctrl+C) over it.",
         epilog='Needs the optional libraries: pip install "vaalstreet[screen]". The desk itself '
                "(vaalstreet serve) can run in WSL; this companion reaches it at http://localhost:<port>.")
     p.add_argument("--desk", default="http://localhost:3000", help="the desk's address (default %(default)s)")
-    p.add_argument("--hotkey", help="the key to press, in pynput's form (default <ctrl>+<alt>+<f9>)")
-    p.add_argument("--record-hotkey", help="the key that also records the order shown, with your amounts and its Gold, "
-                                           "in your Ledger (default <ctrl>+<alt>+<f10>)")
+    p.add_argument("--record-hotkey", help="the key to press, in pynput's form: it reads the order shown and records "
+                                           "it, with your amounts and its Gold, in your Ledger (default <ctrl>+<alt>+<f10>)")
     p.add_argument("--calibrate", action="store_true", help="capture once, then save the area around the exchange window")
     p.add_argument("--region", help='save this area and use it: "left top width height" in pixels')
     p.add_argument("--stacks", action="store_true",

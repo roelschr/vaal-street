@@ -1,27 +1,32 @@
-"""Screen check: read one offer off the Currency Exchange window when you press a key, and judge it.
+"""Screen check: read the order you are placing off the Currency Exchange window when you press a
+key, and record it in your Ledger.
 
-This is the companion to the typed trade check (`check.py`). It runs as its own small process,
-`vaalstreet screen`, next to the game, under Windows Python, because a Python inside WSL can neither
+It runs as its own small process, `vaalstreet screen` (or inside the Windows app's one process,
+`desktop.py`), next to the game, under Windows Python, because a Python inside WSL can neither
 see the Windows screen nor hear Windows hotkeys. It talks to the desk over `http://localhost:<port>`
 (WSL2 forwards localhost) and never opens the desk's archive or ledger itself.
 
 GGG's rules for tools that read the screen shape the whole design (see docs/data-sources.md):
 - One capture per manual key press; its text is recognised, and the offer's own row a second time,
   enlarged, from the same picture (`make_recognise`). There is no timer, no polling
-  and no trigger on window or log changes. Presses that arrive while a check is still running are
+  and no trigger on window or log changes. Presses that arrive while a reading is still running are
   dropped, not queued, so a held key cannot turn into a stream of captures.
-- The player knows what is read: the console says which rectangle is captured, and every verdict
+- The player knows what is read: the console says which rectangle is captured, and every press
   echoes what was read ("buy 64 Orb of Alteration for 1 Divine"), so a misread digit is caught.
-- Nothing is sent to the game: no keys, clicks, chat or mouse moves. The verdict appears in the
-  companion's console and as a desk event, which the hideout window shows and can read aloud.
+- Nothing is sent to the game: no keys, clicks, chat or mouse moves.
 - No game memory or files are read, and the screenshot lives in memory only.
+- Each press writes the order read, with the amounts typed and its Gold, to the Ledger through the
+  desk's API (`record_order`); the player posts the order in game. It needs both amounts read
+  without doubt, and the same order read again within a minute is not written twice.
 - After each press the companion tells the local desk what the recognition returned: the text
-  lines (at most `MAX_LINES` of `MAX_CHARS`), what it understood or why not. The page shows the last
-  few, so a misread can be seen and taught (a correction: "when it reads this, it means that item").
-  The desk keeps them in memory only. The screenshot itself is never sent, stored or shown.
-- An understood reading can be recorded as an order you posted: by a click on the desk's page, or
-  by the record key, which writes the order with the amounts typed and its Gold through the desk's
-  API (`record_order`). Either way the player posts the order in game; nothing is sent to it.
+  lines (at most `MAX_LINES` of `MAX_CHARS`), what it understood or why not, and whether the order
+  was recorded or why not. The page shows the last few, so a misread can be seen and taught (a
+  correction: "when it reads this, it means that item"), and an order the key could not record can
+  be recorded there with a click. The desk keeps them in memory only. The screenshot itself is never
+  sent, stored or shown.
+
+The desk's prices are an hour behind the game, so the companion passes no judgement on the order:
+the player checks it against the live order book in game.
 
 The parser is the testable core. It is a pure function from recognised text lines to one offer,
 matched against the desk's item names. The layout is the game's own, read from the live window in
@@ -30,7 +35,7 @@ one row with the wanted item's name, its amount, the ratio, the other amount and
 name, then the Gold above "Place Order". Text recognition often drops spaces ("OrbofAlteration"),
 and a whole-screen capture holds other text too (minimap names, the desk's own page). When the
 parser is not sure, it fails with a message that tells the player to press again or type the offer,
-rather than guessing a verdict.
+rather than guessing.
 
 The companion can also value a stack you copy in game with the game's own copy key
 (`--stacks`, off unless you ask for it). That reads the clipboard, not the screen, once per press,
@@ -63,7 +68,6 @@ CURRENCIES = {"chaosorb": "chaos", "divineorb": "divine"}
 CHAOS, DIVINE = "Chaos Orb", "Divine Orb"
 # Ctrl+Alt+C is the game's own "copy item with advanced details", and the listener does not swallow
 # keys (the game sees every press too), so the default stays clear of the game's bindings.
-DEFAULT_HOTKEY = "<ctrl>+<alt>+<f9>"
 DEFAULT_RECORD_HOTKEY = "<ctrl>+<alt>+<f10>"
 RECORD_AGAIN_SECONDS = 60.0  # the same order read again this soon is the same press repeated, not a second order
 STATE_SECONDS = 20.0  # how often the companion tells the desk it is still there
@@ -77,7 +81,7 @@ NAME_MARGIN = 0.06
 MAX_LINES = 60
 MAX_CHARS = 120
 LABELS = ("iwant", "ihave")
-TRY_AGAIN = "press the key again, or type the offer with `vaalstreet check`."
+TRY_AGAIN = "press the key again, or record the order by hand on the desk's Ledger page."
 INSTALL = ('The screen check needs its optional libraries. On Windows, in the Python you run it with:\n'
            '    pip install "vaalstreet[screen]"\n'
            '(from a checkout: pip install -e ".[screen]"). See "Screen check (optional)" in the README.')
@@ -265,7 +269,7 @@ def parse_screen(text: str | Iterable[str], names: Iterable[str],
 
     ratio_at = _label(lines, "marketratio")
     search = lines[ratio_at:] if ratio_at is not None else lines
-    # The offer to judge is the player's own: the amounts typed either side of the ratio on the names'
+    # The offer read is the player's own: the amounts typed either side of the ratio on the names'
     # row, else that row's ratio (the market's suggestion until the player types). Only when neither
     # is read does the market's ratio at the top of the window count.
     want_amount, have_amount = _row_amounts(lines, want_k, have_k)
@@ -292,7 +296,7 @@ def parse_screen(text: str | Iterable[str], names: Iterable[str],
         want_units, have_units = own
     else:
         if not rows and any(_key(ln) == "nostock" for ln in search):
-            raise ScreenError("The window shows \"No Stock\" for this pair, so there is no market ratio to check. "
+            raise ScreenError("The window shows \"No Stock\" for this pair, so there is no market ratio to read. "
                               "Type your own amounts on both sides and press the key again.")
         if not rows:
             raise ScreenError(f"Couldn't read the ratio; {TRY_AGAIN}")
@@ -310,11 +314,11 @@ def parse_screen(text: str | Iterable[str], names: Iterable[str],
     elif want_cur:
         item, market, side = have, want_cur, "sell"
     else:
-        raise ScreenError(f"Neither side is Chaos or Divine ({want} for {have}); the desk only judges offers "
+        raise ScreenError(f"Neither side is Chaos or Divine ({want} for {have}); the desk only records orders "
                           "priced in Chaos or Divine.")
     item_side, money_side = (want_units, have_units) if side == "buy" else (have_units, want_units)
     ratio = f"{item_side:g}:{money_side:g}"
-    item_units, currency_units = parse_ratio(ratio, market)  # the typed check's own ratio rules
+    item_units, currency_units = parse_ratio(ratio, market)  # the same rules as a ratio typed on the desk
     return Reading(item, market, side, item_units, currency_units, None, want_amount, have_amount,
                    _gold_fee(lines, have_k))
 
@@ -374,22 +378,6 @@ def _amount(token: str) -> int | None:
     return int(value) if value == int(value) and value > 0 else None
 
 
-# ------------------------------------------------------------------ verdict
-def verdict_title(result: dict) -> str:
-    """A short spoken line, e.g. "Go: Chaos Orb at 140, 3% under the market"."""
-    word = {"go": "Go", "caution": "Caution", "no-go": "No go"}.get(result.get("verdict"), "Check")
-    price = result.get("price")
-    tail = ""
-    if result.get("gap") is not None:
-        tail = f", {abs(result['gap']):.0%} {'under' if result['gap'] < 0 else 'over'} the market"
-    at = f" at {price:.3g}" if price else ""
-    room = 60 - len(word) - 2 - len(at) - len(tail)
-    name = result.get("name") or ""
-    if len(name) > room:
-        name = name[: max(room - 1, 3)].rstrip() + "…"
-    return f"{word}: {name}{at}{tail}"
-
-
 # ------------------------------------------------------------------ desk client
 class DeskClient:
     """The desk's local HTTP API, with the standard library only."""
@@ -423,10 +411,6 @@ class DeskClient:
         self.corrections = dict(out.get("corrections") or {})  # an older desk sends none
         return out["league"], out["names"]
 
-    def check(self, reading: Reading, league: str) -> dict:
-        body = dataclasses.asdict(reading) | {"league": league}
-        return self._call("/api/check", body)
-
     def worth(self, item: str, units: float) -> dict:
         """What a holding is worth, for the stack check. Nothing is saved on the desk."""
         query = {"item": item, "units": f"{units:g}"} | ({"league": self.league} if self.league else {})
@@ -435,9 +419,6 @@ class DeskClient:
     def set_stash(self, item: str, units: float, league: str) -> dict:
         """Set one line of the stash list (the stack check with --stash); answers with the list, valued."""
         return self._call("/api/stash", {"league": league, "item": item, "units": units})
-
-    def event(self, title: str, body: str, league: str) -> dict:
-        return self._call("/api/event", {"title": title, "body": body, "league": league})
 
     def order(self, reading: "Reading", league: str) -> dict:
         """Record the order a reading shows, with its amounts, in the Ledger (the record key)."""
@@ -458,14 +439,15 @@ class DeskClient:
 
 
 def reading_report(lines: Iterable[str], reading: Reading | None, error: str | None, league: str,
-                   unmatched: str | None = None, recorded: bool = False) -> dict:
+                   unmatched: str | None = None, recorded: bool = False, note: str | None = None) -> dict:
     """What the desk is told about one press: the recognised lines, cut to `MAX_LINES` of `MAX_CHARS`,
-    in the order the recognition returned them, and what was understood or why not. Never the screenshot."""
+    in the order the recognition returned them, what was understood or why not, and whether the order
+    was recorded (`note` says what was written, or why nothing was). Never the screenshot."""
     kept = [str(line)[:MAX_CHARS] for line in list(lines)[:MAX_LINES]]
     return {"kind": "screen", "league": league, "lines": kept,
             "reading": dataclasses.asdict(reading) if reading else None,
             "said": reading.describe() if reading else None, "error": error, "recorded": bool(recorded),
-            "unmatched": unmatched[:MAX_CHARS] if unmatched else None}
+            "note": note, "unmatched": unmatched[:MAX_CHARS] if unmatched else None}
 
 
 def tell_desk(desk, report: dict) -> bool:
@@ -501,46 +483,48 @@ def tell_state(desk, state: str, message: str | None = None, **keys) -> bool:
 
 # ------------------------------------------------------------------ one press
 def record_order(reading: Reading, desk, league: str, say: Callable[[str], None], recent: dict | None = None,
-                 clock: Callable[[], float] = time.monotonic) -> bool:
-    """The record key: write the order the window shows to the Ledger through the desk. True if written.
+                 clock: Callable[[], float] = time.monotonic) -> tuple[bool, str]:
+    """Write the order the window shows to the Ledger through the desk: (written, what happened in words).
 
     It needs both amounts, read without doubt. The same order read again within a minute is the same
     press repeated and is not written twice. Nothing is sent to the game: the player posts the order.
     """
+    def told(written: bool, words: str) -> tuple[bool, str]:
+        say(f"  {words}")
+        return written, words
+
     if reading.want_amount is None or reading.have_amount is None:
-        say("  Not recorded: couldn't read an amount on both sides of the ratio. Type both amounts in the "
-            "window and press the key again, or use \"Posted this order…\" on the desk.")
-        return False
+        return told(False, "Not recorded: couldn't read an amount on both sides of the ratio. Type both amounts in "
+                           "the window and press the key again, or use \"Posted this order…\" on the desk.")
     key = (league, reading.item, reading.side, reading.market, reading.want_amount, reading.have_amount)
     now = clock()
     if recent is not None and now - recent.get(key, -1e9) < RECORD_AGAIN_SECONDS:
-        say("  Not recorded again: this is the order recorded a moment ago. For a second order like it, wait a "
-            "minute or use \"Posted this order…\" on the desk.")
-        return False
+        return told(False, "Not recorded again: this is the order recorded a moment ago. For a second order like "
+                           "it, wait a minute or use \"Posted this order…\" on the desk.")
     try:
         desk.order(reading, league)
     except RuntimeError as err:
-        say(f"  Not recorded: {err}")
-        return False
+        return told(False, f"Not recorded: {err}")
     if recent is not None:
         recent[key] = now
     items, money = ((reading.want_amount, reading.have_amount) if reading.side == "buy"
                     else (reading.have_amount, reading.want_amount))
     gold = f", {reading.gold:,} Gold" if reading.gold is not None else ", no Gold read"
-    say(f"  Recorded in your Ledger: {'buying' if reading.side == 'buy' else 'selling'} {items:,} {reading.item} "
-        f"for {money:,} {reading.market.title()}{gold}. Didn't post it? Delete it under Orders on the Ledger page.")
-    return True
+    return told(True, f"Recorded in your Ledger: {'buying' if reading.side == 'buy' else 'selling'} {items:,} "
+                      f"{reading.item} for {money:,} {reading.market.title()}{gold}. Didn't post it? Delete it "
+                      "under Orders on the Ledger page.")
 
 
 def handle_press(capture: Callable[[], object], recognise: Callable[[object], list[str]],
-                 desk: DeskClient, say: Callable[[str], None] = print, record: bool = False,
-                 recent: dict | None = None) -> dict | None:
-    """Everything one key press does: one capture, one recognition of it, one check, one event.
+                 desk: DeskClient, say: Callable[[str], None] = print,
+                 recent: dict | None = None) -> Reading | None:
+    """Everything one key press does: one capture, one recognition of it, one order recorded, one report.
 
     The screenshot is a local variable and is dropped when this returns; nothing is written to disk.
-    The desk is told the recognised lines and what they were understood as, success or not, so the
-    player can see a misread on the page; the screenshot itself is never sent. With `record` (the
-    record key) the order read is also written to the Ledger (`record_order`).
+    The order read is written to the Ledger (`record_order`). The desk is then told the recognised
+    lines, what they were understood as and whether the order was recorded, success or not, so the
+    player can see a misread and its outcome on the page; the screenshot itself is never sent.
+    Returns what was read, or None when nothing could be.
     """
     try:
         image = capture()
@@ -563,33 +547,16 @@ def handle_press(capture: Callable[[], object], recognise: Callable[[object], li
         tell_desk(desk, reading_report(lines, None, str(err), league))
         raise
     say(f"  Read: {reading.describe()}")
-    recorded = record_order(reading, desk, league, say, recent) if record else False
-    told = tell_desk(desk, reading_report(lines, reading, None, league, recorded=recorded))
-    hint = ("  Posting this order? Press the record key once it is posted, or record it from the desk's hideout "
-            "window: \"Posted this order…\" under \"What the screen check read\".")
-    try:
-        result = desk.check(reading, league)
-    except RuntimeError as err:
-        say(f"  The desk could not check it: {err}")
-        if told and not record:
-            say(hint)
-        return None
-    title = verdict_title(result)
-    say(f"  {title}")
-    for reason in result.get("reasons", []):
-        say(f"    - {reason}")
-    if told and not record:
-        say(hint)
-    desk.event(("Recorded. " if recorded else "") + title,
-               f"Read: {reading.describe()}. " + " ".join(result.get("reasons", [])[:2]), league)
-    return result
+    recorded, words = record_order(reading, desk, league, say, recent)
+    tell_desk(desk, reading_report(lines, reading, None, league, recorded=recorded, note=words))
+    return reading
 
 
 class PressGate:
     """Hands hotkey presses to the main thread, one at a time.
 
     The hotkey callback runs inside the system keyboard hook, where slow work lags all input, so it
-    only sets a flag. The main thread does the work. A press that arrives while a check is running
+    only sets a flag. The main thread does the work. A press that arrives while a reading is running
     is dropped, so one press is always one capture and nothing captures on its own.
 
     A press may bring its own job, as the copy key does for the stack check. It goes through the
@@ -603,7 +570,7 @@ class PressGate:
         self.stopped = threading.Event()
 
     def press(self, job: Callable[[], object] | None = None) -> bool:
-        """Called from a hotkey; True if the press was taken, False if a check was already running.
+        """Called from a hotkey; True if the press was taken, False if a reading was already running.
 
         `job` is what this press should do instead of the work `serve` was given.
         """
@@ -874,10 +841,13 @@ def calibrate(root: Path, mss, ask: Callable[[str], str] = input) -> dict:
     return settings
 
 
-def run(root: Path, desk_url: str = DEFAULT_DESK, hotkey: str | None = None, league: str | None = None,
+def run(root: Path, desk_url: str = DEFAULT_DESK, league: str | None = None,
         do_calibrate: bool = False, region: str | None = None, stacks: bool = False, stash: bool = False,
         why: bool = False, record_hotkey: str | None = None, gate: PressGate | None = None) -> None:
-    """The companion: wait for the hotkey, and do one check per press until Ctrl+C.
+    """The companion: wait for the record key, and read and record one order per press until Ctrl+C.
+
+    A "hotkey" left in the settings file by an older version (the key that only read the offer) is
+    not used: that key is gone.
 
     A caller that runs the companion on a thread of its own (`desktop.py`) passes its `gate` and ends
     the companion with `gate.stop()`, since no Ctrl+C reaches that thread.
@@ -893,7 +863,6 @@ def run(root: Path, desk_url: str = DEFAULT_DESK, hotkey: str | None = None, lea
     if region:
         settings["region"] = parse_region(region)
         save_settings(root, settings)
-    hotkey = hotkey or settings.get("hotkey") or DEFAULT_HOTKEY
     area = settings.get("region")
     desk = DeskClient(desk_url, league)
     league_name, names = desk.names()  # fail early if the desk is not running
@@ -902,11 +871,13 @@ def run(root: Path, desk_url: str = DEFAULT_DESK, hotkey: str | None = None, lea
     where = (f"the rectangle {area['width']} x {area['height']} at {area['left']}, {area['top']}"
              if area else "your whole main screen")
     print(f"Screen check for {league_name}, talking to the desk at {desk.base_url}.")
-    print(f"Each press of {hotkey} takes one screenshot of {where}, reads its text, and checks the offer.")
-    print("The screenshot stays in memory and is dropped after the check. Nothing is sent to the game.")
-    gate = gate or PressGate()
     record_hotkey = record_hotkey or settings.get("record_hotkey") or DEFAULT_RECORD_HOTKEY
-    keys = {"hotkey": hotkey, "record_hotkey": record_hotkey, "stacks": bool(stacks or stash)}
+    print(f"Each press of {record_hotkey} takes one screenshot of {where}, reads the order you are placing, and "
+          "records it in your Ledger with the amounts you typed and its Gold.")
+    print("Press it when you post the order; you still post it yourself. The screenshot stays in memory and is "
+          "dropped after the reading. Nothing is sent to the game.")
+    gate = gate or PressGate()
+    keys = {"record_hotkey": record_hotkey, "stacks": bool(stacks or stash)}
 
     def capture_then_tell():
         # The screenshot comes first, so it is of the moment of the press whatever the desk is busy
@@ -916,25 +887,16 @@ def run(root: Path, desk_url: str = DEFAULT_DESK, hotkey: str | None = None, lea
         tell_state(desk, "reading", **keys)
         return image
 
-    def read(record: bool) -> None:
+    recent: dict = {}  # the orders recorded lately, so one press repeated is not a second order
+
+    def work():
+        print("\nReading the screen to record the order…")
         try:
-            handle_press(capture_then_tell, recognise, desk, record=record, recent=recent if record else None)
+            handle_press(capture_then_tell, recognise, desk, recent=recent)
         finally:
             tell_state(desk, "listening", **keys)
 
-    def work():
-        print("\nReading the screen…")
-        read(False)
-
-    recent: dict = {}
-
-    def work_and_record():
-        print("\nReading the screen to record the order…")
-        read(True)
-
-    hotkeys = {hotkey: gate.press, record_hotkey: lambda: gate.press(work_and_record)}
-    print(f"Each press of {record_hotkey} does the same and also records the order shown, with the amounts you "
-          "typed and its Gold, in your Ledger. Press it when you post the order; you still post it yourself.")
+    hotkeys = {record_hotkey: gate.press}
     if stacks or stash:
         from vaalstreet import clipboard
 

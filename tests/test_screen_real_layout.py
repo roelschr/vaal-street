@@ -84,7 +84,7 @@ TYPED = ["MARKETRATIO", "IWANT", "1:3.42", "I HAVE", "Kir", "a", "Hel", "Stacked
 DECK = ["Stacked Deck"]
 
 
-def test_typed_amounts_are_the_offer_judged_and_the_gold_is_read():
+def test_typed_amounts_are_the_offer_read_and_the_gold_is_read():
     r = screen.parse_screen(TYPED, DECK)
     # Known answer: your own order, 13 for 43, not the market's 1 : 3.42.
     assert (r.item, r.side, r.item_units, r.currency_units) == ("Stacked Deck", "buy", 13, 43)
@@ -108,12 +108,6 @@ class RecordingDesk:
     def names(self):
         return "Covens", DECK
 
-    def check(self, reading, league):
-        return {"verdict": "go", "reasons": []}
-
-    def event(self, *a):
-        pass
-
     def reading(self, report):
         self.reports.append(report)
 
@@ -121,23 +115,24 @@ class RecordingDesk:
         self.orders.append((league, reading.item, reading.side, reading.want_amount, reading.have_amount, reading.gold))
 
 
-def test_the_record_key_writes_one_order_and_the_check_key_none():
+def test_the_record_key_writes_one_order():
     desk, recent = RecordingDesk(), {}
-    screen.handle_press(lambda: "image", lambda image: TYPED, desk, desk.said.append)
-    assert desk.orders == [] and desk.reports[-1]["recorded"] is False
-    screen.handle_press(lambda: "image", lambda image: TYPED, desk, desk.said.append, record=True, recent=recent)
+    screen.handle_press(lambda: "image", lambda image: TYPED, desk, desk.said.append, recent=recent)
     assert desk.orders == [("Covens", "Stacked Deck", "buy", 13, 43, 455)] and desk.reports[-1]["recorded"] is True
     assert any("Recorded in your Ledger: buying 13 Stacked Deck for 43 Chaos, 455 Gold" in s for s in desk.said)
-    # The same press repeated does not write a second order.
-    screen.handle_press(lambda: "image", lambda image: TYPED, desk, desk.said.append, record=True, recent=recent)
-    assert len(desk.orders) == 1 and "Not recorded again" in desk.said[-3] + desk.said[-2] + desk.said[-1]
+    assert desk.reports[-1]["note"].startswith("Recorded in your Ledger: buying 13 Stacked Deck")
+    # The same press repeated does not write a second order, and the page is told why.
+    screen.handle_press(lambda: "image", lambda image: TYPED, desk, desk.said.append, recent=recent)
+    assert len(desk.orders) == 1 and "Not recorded again" in desk.said[-1]
+    assert desk.reports[-1]["recorded"] is False and desk.reports[-1]["note"].startswith("Not recorded again")
 
 
 def test_the_record_key_needs_both_amounts():
     desk = RecordingDesk()
     lines = [ln for ln in TYPED if ln != "13"]
-    screen.handle_press(lambda: "image", lambda image: lines, desk, desk.said.append, record=True, recent={})
+    screen.handle_press(lambda: "image", lambda image: lines, desk, desk.said.append, recent={})
     assert desk.orders == [] and any("Not recorded" in s for s in desk.said)
+    assert "couldn't read an amount on both sides" in desk.reports[-1]["note"]
 
 
 def test_the_desk_records_an_order_sent_by_name_with_its_gold(archive_root, tmp_path):
@@ -170,7 +165,7 @@ def test_no_stock_says_so_and_amounts_still_read():
 
 
 def test_amounts_that_do_not_give_the_shown_ratio_are_not_amounts():
-    # "11" read for "1": 11 for 43 is not 1 : 3.31, so no amounts, and the row's own ratio is judged.
+    # "11" read for "1": 11 for 43 is not 1 : 3.31, so no amounts, and the row's own ratio is read.
     lines = [("11" if ln == "13" else ln) for ln in TYPED]
     r = screen.parse_screen(lines, DECK)
     assert (r.want_amount, r.have_amount) == (None, None) and (r.item_units, r.currency_units) == (1, 3.31)

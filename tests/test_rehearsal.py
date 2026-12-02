@@ -210,15 +210,14 @@ def test_practice_trades_never_reach_the_real_ledger(archive_root, tmp_path):
     assert app.ledger.positions(NEW)[OTHER]["realized"] == pytest.approx(2 * 60 - 10 * 10)
     app.api_post("/api/trade", {"delete": app.ledger.trades(NEW)[-1]["id"]})
     app.api_post("/api/made", {"delete": app.ledger.made(NEW)[0]["id"]})
-    app.api_post("/api/alert", {"league": NEW, "item": ITEM, "field": "price", "op": "above", "threshold": 1})
     app.api_post("/api/session", {"league": NEW})
     [practice_trade] = app.ledger.trades(NEW)
     assert practice_trade["t"] == app.rehearsal.hour + HOUR - 1, "stamped at the rehearsal's hour"
     app.rehearsal.step(24)
     result = app.stop_rehearsal()["result"]
     assert result["trades"] == 1
-    # The real ledger: only the trade made before, no alert, no session.
-    assert [t["units"] for t in real.trades(NEW)] == [1] and real.alerts(NEW) == [] and real.sessions(NEW) == []
+    # The real ledger: only the trade made before, no session.
+    assert [t["units"] for t in real.trades(NEW)] == [1] and real.sessions(NEW) == []
     assert real.made(NEW) == []
     assert Ledger(tmp_path).trades(NEW)[0]["units"] == 1
     # A new rehearsal starts from an empty practice ledger.

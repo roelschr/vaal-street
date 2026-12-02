@@ -1,4 +1,4 @@
-"""Typed trade check and stash valuation, against the synthetic archive's known prices.
+"""Stash valuation, pasted lists and ratios, against the synthetic archive's known prices.
 
 In the fixture's New league, at its last hour, the test orb's Chaos market is worth about 9.75 Chaos
 and its Divine market about 10.71 Chaos (the Divine market pays 10% more by construction). The
@@ -28,52 +28,11 @@ def desk(archive_root):
     con.close()
 
 
-@pytest.fixture(scope="module")
-def plans(desk):
-    return desk.flips(min_margin=0.0)
-
-
 def test_known_prices(desk):
     i = desk.panel.index(ITEM)
     assert desk.legs["r"].fair[-1, i] == pytest.approx(9.75, rel=0.01)
     assert desk.legs["b"].fair[-1, i] == pytest.approx(10.71, rel=0.01)
     assert desk.bridge == pytest.approx(147.75)
-
-
-@pytest.mark.parametrize("ratio, side, verdict", [
-    ("1:9", "buy", "go"),           # 9 Chaos each: 8% under the Chaos market's 9.75
-    ("1:9", "sell", "no-go"),       # ...which a seller should not accept
-    ("4:39", "buy", "caution"),     # 9.75 each: right on the value
-    ("4:39", "sell", "caution"),
-    ("1:11", "sell", "go"),         # 11 each: 13% over
-    ("1:11", "buy", "no-go"),
-])
-def test_chaos_market_verdicts(desk, plans, ratio, side, verdict):
-    items, currency = check.parse_ratio(ratio, "chaos")
-    r = check.check(desk, "test orb", "chaos", side, items, currency, plans=plans)
-    assert r["verdict"] == verdict, r["reasons"]
-    assert r["id"] == ITEM and r["trusted"] and r["reasons"]
-
-
-def test_divine_market_is_converted_and_judged_on_its_own_value(desk, plans):
-    items, currency = check.parse_ratio("14 items = 1 divine", "divine")
-    r = check.check(desk, "Test Orb", "divine", "buy", items, currency, stock=2000, plans=plans)
-    assert r["price"] == pytest.approx(147.75 / 14, rel=1e-4)
-    # 10.55 each is over the item's blended value, but under the Divine market's own 10.71: about fair.
-    assert r["vs_fair"] > 0 and r["verdict"] == "caution"
-    assert r["stock_hours"] == pytest.approx(0.5, rel=0.01), "2000 on offer against 4000 an hour"
-    assert r["plan"]["status"] in {"beats", "matches", "misses"}
-    cheap = check.check(desk, "Test Orb", "divine", "buy", *check.parse_ratio("16:1", "divine"), plans=plans)
-    assert cheap["verdict"] == "go", "9.23 Chaos each in the Divine market is a bargain"
-
-
-def test_plan_level_comparison(desk, plans):
-    level = check._plan_level(plans, ITEM, "buy", "chaos")
-    order = level["order"]
-    r = check.check(desk, ITEM, "chaos", "buy", order["item_units"], order["currency_units"], plans=plans)
-    assert r["plan"]["status"] == "matches"
-    r = check.check(desk, ITEM, "chaos", "buy", 1, 12, plans=plans)
-    assert r["plan"]["status"] == "misses"
 
 
 def test_unknown_item_and_bad_ratios(desk):
@@ -83,8 +42,6 @@ def test_unknown_item_and_bad_ratios(desk):
         check.parse_ratio("64 items = 1 divine", "chaos")
     with pytest.raises(ValueError):
         check.parse_ratio("sixty-four", "chaos")
-    with pytest.raises(ValueError):
-        check.check(desk, "Divine Orb", "divine", "buy", 1, 1)
     assert check.parse_ratio("1 item = 140 chaos", "chaos") == (1, 140)
 
 
@@ -164,15 +121,7 @@ def test_api_stash_says_how_long_ago_each_line_was_counted(archive_root, tmp_pat
     assert all("counted_ago" not in row for row in app.api_stash({"league": NEW, "source": "ledger"})["rows"])
 
 
-def test_api_check_and_stash(server):
-    status, r = call(f"{server}/api/check", {"item": "Test Orb", "market": "chaos", "side": "buy", "ratio": "1:9"})
-    assert status == 200 and r["verdict"] == "go"
-    status, r = call(f"{server}/api/check", {"item": "Test Orb", "market": "divine", "side": "sell",
-                                             "item_units": 14, "currency_units": 1, "stock": 100})
-    assert status == 200 and r["price"] == pytest.approx(147.75 / 14, rel=1e-4) and r["stock_hours"]
-    assert call(f"{server}/api/check", {"item": "Test Orbb", "market": "chaos", "side": "buy", "ratio": "1:9"})[0] == 404
-    assert call(f"{server}/api/check", {"item": "Test Orb", "market": "chaos", "side": "buy", "ratio": "x"})[0] == 400
-
+def test_api_stash(server):
     assert call(f"{server}/api/stash")[1]["rows"] == []
     status, out = call(f"{server}/api/stash", {"item": "test orb", "units": 100})
     assert status == 200 and out["rows"][0]["id"] == ITEM and out["rows"][0]["units"] == 100
@@ -185,7 +134,7 @@ def test_api_check_and_stash(server):
     assert ledger["source"] == "ledger" and ledger["rows"][0]["units"] == 10
 
 
-def test_cli_check_and_stash(archive_root, tmp_path, monkeypatch, capsys):
+def test_cli_stash(archive_root, tmp_path, monkeypatch, capsys):
     import shutil
 
     from vaalstreet import cli
@@ -194,9 +143,6 @@ def test_cli_check_and_stash(archive_root, tmp_path, monkeypatch, capsys):
     root = tmp_path / "data"
     shutil.copytree(archive_root, root, ignore=shutil.ignore_patterns("desk.sqlite*"))
     monkeypatch.setenv("VAAL_DATA_DIR", str(root))
-    cli.main(["check", "Test Orb", "--market", "chaos", "--side", "buy", "--ratio", "1 = 9 chaos", "--stock", "500"])
-    out = capsys.readouterr().out
-    assert "GO" in out and "0.5 hours" in out
     cli.main(["stash", "set", "Test Orb", "40"])
     out = capsys.readouterr().out
     assert "Test Orb" in out and "Divine +" in out
@@ -314,11 +260,3 @@ def test_cli_stash_import_shows_first_and_writes_with_yes(archive_root, tmp_path
     cli.main(["stash", "import", str(listing), "--yes"])
     assert "Wrote 2 lines" in capsys.readouterr().out
     assert Ledger(root).stash(NEW) == {ITEM: 40, CARD: 6, OTHER: 7}
-
-
-def test_check_reasons_use_plain_words(desk):
-    # The synthetic orb has a cross plan; its name must reach the player as words, not the code's "cross".
-    r = check.check(desk, "Test Orb", "chaos", "buy", 10, 100)
-    text = " ".join(r["reasons"])
-    assert "cross" not in text and "flip plan" not in text
-    assert "The flip that buys for Chaos and sells for Divines buys at" in text or "Chaos-market flip" in text

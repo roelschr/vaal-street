@@ -20,6 +20,8 @@ GGG's rules for tools that read the clipboard shape the design, as they do for t
   and anything on the clipboard that is not item text is dropped: never printed, never sent to the
   desk. Only the item's name and the size of the stack leave this module, to the valuation and to
   the desk's list of recent readings (`stack_report`), which the page shows so a misread is seen.
+  That report also carries the desk's own answers in words: what the stack is worth and, with
+  `--stash`, what was written to the stash list. Nothing else from the copied text is in it.
 
 With `--stash` each copied stack is also written to the stash list on the desk, so the list fills
 without typing. One item can sit in several stacks, and the copied text does not say which stack it
@@ -122,14 +124,11 @@ def parse_item(text: str) -> Stack:
 
 
 # ------------------------------------------------------------------ wording
-TITLE_ROOM = 60  # the desk cuts an event's title here; a spoken line should be short anyway
-
-
-def _money(chaos: float, bridge: float | None, both: bool = True) -> str:
-    """Chaos, or Divines (with the Chaos after it, if `both`) once the amount is worth a Divine or more."""
+def _money(chaos: float, bridge: float | None) -> str:
+    """Chaos, or Divines with the Chaos after them once the amount is worth a Divine or more."""
     in_chaos = f"{chaos:,.0f} Chaos" if chaos >= 100 else f"{chaos:.3g} Chaos"
     if bridge and chaos >= bridge:
-        return f"{chaos / bridge:.3g} Divine" + (f" ({in_chaos})" if both else "")
+        return f"{chaos / bridge:.3g} Divine ({in_chaos})"
     return in_chaos
 
 
@@ -139,19 +138,17 @@ def _hours(hours: float) -> str:
     return f"about {hours:.0f} hour{'s' if round(hours) != 1 else ''}"
 
 
-def describe_worth(stack: Stack, worth: dict) -> tuple[str, list[str]]:
-    """A short line that can be read aloud, and the lines the console shows under it."""
+def describe_worth(worth: dict) -> list[str]:
+    """What a stack is worth, in the lines the console and the desk's list of readings show."""
     if worth.get("value") is None:
-        note = worth.get("note") or "The desk has no price for it."
-        return f"{stack.describe()}: no price", [note]
+        return [worth.get("note") or "The desk has no price for it."]
     bridge = worth.get("bridge")
     lines = [f"Worth {_money(worth['value'], bridge)} at fair value "
              f"({_money(worth['low'], bridge)} to {_money(worth['high'], bridge)})."]
-    best, tail = worth.get("best"), ""
+    best = worth.get("best")
     if best:
         other = "divine" if best == "chaos" else "chaos"
         if worth.get("best_by") is not None and worth.get(other):
-            tail = f", {worth['best_by']:.0%} more for {'Divines' if best == 'divine' else 'Chaos'}"
             lines.append(f"The {best.title()} market pays {worth['best_by']:.0%} more: "
                          f"{_money(worth[best]['value'], bridge)} against {_money(worth[other]['value'], bridge)}.")
         else:
@@ -167,12 +164,7 @@ def describe_worth(stack: Stack, worth: dict) -> tuple[str, list[str]]:
             lines.append(f"Selling it all there: {_hours(hours)} of that market's volume.")
     else:
         lines.append("Neither of its markets trades steadily, so that value is a rough guide.")
-    rest = f": {_money(worth['value'], bridge, both=False)}{tail}"
-    name = stack.item
-    room = TITLE_ROOM - len(f"{stack.units:,} ") - len(rest)
-    if len(name) > room:  # a long name gives way, so the amount and the better market are never cut
-        name = name[: max(room - 1, 3)].rstrip() + "…"
-    return f"{stack.units:,} {name}{rest}", lines
+    return lines
 
 
 # ------------------------------------------------------------------ the stash
@@ -204,7 +196,7 @@ class Tally:
         self._last = None
 
 
-def keep(stack: Stack, league: str, desk, tally: Tally, say: Callable[[str], None]) -> str | None:
+def keep(stack: Stack, league: str, desk, tally: Tally, say: Callable[[str], None]) -> str:
     """Write the copied stack to the stash list by the tally's rule; the words for what happened."""
     total, before = tally.plan(stack)
     if total is None:
@@ -221,8 +213,9 @@ def keep(stack: Stack, league: str, desk, tally: Tally, say: Callable[[str], Non
     try:
         out = desk.set_stash(stack.item, total, league)
     except RuntimeError as err:
-        say(f"    The stash was not changed: {err}")
-        return None  # the tally has not moved, so copying the stack again tries again
+        words = f"The stash was not changed: {err}"
+        say(f"    {words}")
+        return words  # the tally has not moved, so copying the stack again tries again
     tally.done(stack, total)
     if before is not None:
         words = f"Stash: {stack.item} {before:,} + {stack.units:,} = {total:,} (another stack)."
@@ -244,13 +237,15 @@ def keep(stack: Stack, league: str, desk, tally: Tally, say: Callable[[str], Non
 
 
 # ------------------------------------------------------------------ one press
-def stack_report(stack: Stack, league: str | None, error: str | None = None) -> dict:
-    """What the desk's list of readings is told about a copy: the name and the count, nothing else.
+def stack_report(stack: Stack, league: str | None, error: str | None = None,
+                 worth: list[str] | None = None, stash: str | None = None) -> dict:
+    """What the desk's list of readings is told about a copy: the name and the count, and the desk's own
+    answers in words, what it is worth (`describe_worth`) and what the stash list did (`keep`).
 
     The copied text itself is never part of it: the clipboard can hold anything.
     """
     return {"kind": "stack", "league": league, "item": stack.item, "units": stack.units,
-            "said": stack.describe(), "error": error}
+            "said": stack.describe(), "error": error, "worth": worth or [], "stash": stash}
 
 
 def wait_changed(sequence: Callable[[], int], since: int, timeout: float = WAIT, tick: float = TICK,
@@ -269,13 +264,14 @@ def wait_changed(sequence: Callable[[], int], since: int, timeout: float = WAIT,
 
 def handle_copy(clip, since: int, desk, say: Callable[[str], None] = print,
                 tally: Tally | None = None, why: bool = False) -> dict | None:
-    """Everything one press of the copy key does: at most one clipboard read, one valuation, one event.
+    """Everything one press of the copy key does: at most one clipboard read, one valuation, one report.
 
     `clip` is the clipboard (`WindowsClipboard`, or a stand-in in tests); `since` is its change
     counter from the moment the key went down. Nothing is read unless the game is in front and the
     clipboard changed after the press. Text that is not an item is dropped without being shown.
     With a `tally` (`--stash`) the stack is also written to the stash list; without one, nothing is
-    saved on the desk. With `why` (`--why`, for checking the setup) a press that is ignored because
+    saved on the desk. The desk's list of readings is told what was read and what came of it, once
+    the valuation (and the stash write) is done. With `why` (`--why`, for checking the setup) a press that is ignored because
     another window is in front says so, with that window's class name; the clipboard is still not read.
     """
     if not clip.game_in_front():
@@ -308,12 +304,11 @@ def handle_copy(clip, since: int, desk, say: Callable[[str], None] = print,
         if tally is not None and not isinstance(err, DeskUnreachable):
             tally.forget()
         return None
-    tell_desk(desk, stack_report(stack, worth["league"]))
-    title, lines = describe_worth(stack, worth)
+    lines = describe_worth(worth)
     for line in lines:
         say(f"    {line}")
     kept = keep(stack, worth["league"], desk, tally, say) if tally is not None else None
-    desk.event(title, f"Read: {stack.describe()}. " + " ".join(lines[:2] + ([kept] if kept else [])), worth["league"])
+    tell_desk(desk, stack_report(stack, worth["league"], worth=lines, stash=kept))
     return worth
 
 

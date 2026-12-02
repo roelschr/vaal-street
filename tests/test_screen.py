@@ -79,47 +79,52 @@ def test_name_matching_needs_a_clear_winner():
     assert screen.match_name("Glassblower's Bauble", NAMES) is None
 
 
-def test_verdict_title_is_short_and_keeps_the_verdict():
-    title = screen.verdict_title({"verdict": "go", "name": "Chaos Orb", "price": 140, "gap": -0.031})
-    assert title == "Go: Chaos Orb at 140, 3% under the market"
-    long = screen.verdict_title({"verdict": "no-go", "name": "Blessing of Uul-Netol, the Breachlord's Gift",
-                                 "price": 1234.5, "gap": 0.12})
-    assert len(long) <= 60 and long.startswith("No go: ") and long.endswith("at 1.23e+03, 12% over the market")
-
-
 class FakeDesk:
     def __init__(self):
-        self.checks, self.events = [], []
+        self.orders, self.readings = [], []
 
     def names(self):
         return "New", NAMES
 
-    def check(self, reading, league):
-        self.checks.append((reading, league))
-        return {"verdict": "go", "name": reading.item, "price": 0.6, "gap": -0.05, "reasons": ["Cheap.", "Busy."]}
+    def order(self, reading, league):
+        self.orders.append((reading, league))
+        return {"ok": True}
 
-    def event(self, title, body, league):
-        self.events.append((title, body, league))
-
-
-LINES = exchange("OrbofAlteration", "DivineOrb", "64:1")
+    def reading(self, report):
+        self.readings.append(report)
 
 
-def test_one_press_is_one_capture_one_check_one_event():
+# 64 Orb of Alteration for 1 Divine, with both amounts typed and the Gold read.
+LINES = exchange("OrbofAlteration", "DivineOrb", "64:1", amounts=(64, 1), gold="1,200")
+
+
+def test_one_press_is_one_capture_one_order_one_report():
     desk, shots, said = FakeDesk(), [], []
-    result = screen.handle_press(lambda: shots.append(1) or "image", lambda image: LINES, desk, said.append)
-    assert shots == [1] and result["verdict"] == "go"
-    assert desk.checks == [(Reading("Orb of Alteration", "divine", "buy", 64, 1), "New")]
-    (title, body, league), = desk.events
-    assert title == "Go: Orb of Alteration at 0.6, 5% under the market" and league == "New"
-    assert body.startswith("Read: buy 64 Orb of Alteration for 1 Divine.")
+    reading = screen.handle_press(lambda: shots.append(1) or "image", lambda image: LINES, desk, said.append, recent={})
+    assert shots == [1] and (reading.item, reading.market, reading.side) == ("Orb of Alteration", "divine", "buy")
+    (order, league), = desk.orders
+    assert league == "New" and (order.want_amount, order.have_amount, order.gold) == (64, 1, 1200)
+    (report,), = [desk.readings]
+    assert report["recorded"] and report["said"] == "buy 64 Orb of Alteration for 1 Divine"
+    assert report["note"].startswith("Recorded in your Ledger: buying 64 Orb of Alteration for 1 Divine, 1,200 Gold.")
     assert any("Read: buy 64" in s for s in said)
+
+
+def test_a_press_without_both_amounts_reports_why_it_did_not_record():
+    desk, said = FakeDesk(), []
+    reading = screen.handle_press(lambda: "image", lambda image: exchange("OrbofAlteration", "DivineOrb", "64:1"),
+                                  desk, said.append, recent={})
+    assert reading is not None and desk.orders == []
+    (report,) = desk.readings
+    assert not report["recorded"] and report["note"].startswith("Not recorded: couldn't read an amount on both sides")
 
 
 def test_unreadable_press_posts_nothing():
     desk, said = FakeDesk(), []
     assert screen.handle_press(lambda: "image", lambda image: ["IWant", "?"], desk, said.append) is None
-    assert desk.checks == [] and desk.events == [] and "press the key again" in said[0]
+    assert desk.orders == [] and "press the key again" in said[0]
+    (report,) = desk.readings
+    assert report["error"] and not report["recorded"] and report["note"] is None
 
 
 def test_gate_captures_only_on_presses_and_drops_presses_while_busy():
@@ -137,10 +142,10 @@ def test_gate_captures_only_on_presses_and_drops_presses_while_busy():
     assert not started.wait(0.3) and captures == []
     assert gate.press()
     assert started.wait(5)
-    # A held key or a second press while the check runs is dropped, not queued.
+    # A held key or a second press while the reading runs is dropped, not queued.
     assert not gate.press() and not gate.press()
     release.set()
-    for _ in range(100):  # let the check finish
+    for _ in range(100):  # let the reading finish
         if not gate._busy.locked():
             break
         threading.Event().wait(0.01)
@@ -153,26 +158,23 @@ def test_gate_captures_only_on_presses_and_drops_presses_while_busy():
     assert captures == [1, 1] and not thread.is_alive()
 
 
-def test_event_endpoint_reaches_the_hideout_poll(server):
-    league = call(f"{server}/api/names")[1]["league"]
-    status, names = call(f"{server}/api/names")
-    assert status == 200 and "Test Orb" in names["names"]
-    status, event = call(f"{server}/api/event", {"title": "Go: Test Orb at 9, 3% under the market " + "x" * 80,
-                                                 "body": "Read: buy 1 Test Orb for 9 Chaos.", "league": league})
-    assert status == 200 and len(event["title"]) <= 60
-    events = call(f"{server}/api/events?league={league}")[1]["events"]
-    assert events[-1]["title"] == event["title"] and events[-1]["body"].startswith("Read: buy 1")
-    assert call(f"{server}/api/event", {"body": "no title"})[0] == 400
-    # Still local only: a page on another site cannot post events.
-    assert call(f"{server}/api/event", {"title": "x"}, headers={"Origin": "https://evil.example"})[0] == 403
-
-
-def test_desk_client_checks_through_the_real_api(server):
+def test_desk_client_records_through_the_real_api(server):
     client = screen.DeskClient(server)
     league, names = client.names()
-    reading = parse_screen(exchange("TestOrb", "ChaosOrb", "1:9"), names)
-    result = client.check(reading, league)
-    assert result["verdict"] == "go" and result["name"] == "Test Orb"
+    reading = parse_screen(exchange("TestOrb", "ChaosOrb", "1:9", amounts=(2, 18)), names)
+    said = []
+    assert screen.record_order(reading, client, league, said.append) == (True, said[0].strip())
+    ledger = call(f"{server}/api/ledger?league={league}")[1]
+    mine = [o for o in ledger["orders"] if o["name"] == "Test Orb" and o["units"] == 2]
+    assert mine, "the record key wrote the order"
+    for o in mine:  # leave the shared desk as it was
+        call(f"{server}/api/order", {"delete": o["id"]})
+
+
+def test_the_removed_endpoints_are_gone(server):
+    # The verdict and the event channel are gone: the companion only records and reports.
+    assert call(f"{server}/api/check", {"item": "Test Orb", "market": "chaos", "side": "buy", "ratio": "1:9"})[0] == 404
+    assert call(f"{server}/api/event", {"title": "x"})[0] == 404
 
 
 def test_cli_explains_the_missing_extra(monkeypatch, capsys, tmp_path):
@@ -196,6 +198,6 @@ def test_settings_and_region(tmp_path):
     assert screen.parse_region("600, 200 700 500") == {"left": 600, "top": 200, "width": 700, "height": 500}
     with pytest.raises(ValueError):
         screen.parse_region("600 200 700")
-    screen.save_settings(tmp_path, {"region": None, "hotkey": "<f8>"})
-    assert screen.load_settings(tmp_path)["hotkey"] == "<f8>"
+    screen.save_settings(tmp_path, {"region": None, "record_hotkey": "<f8>"})
+    assert screen.load_settings(tmp_path)["record_hotkey"] == "<f8>"
     assert screen.load_settings(tmp_path / "none") == {}

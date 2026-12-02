@@ -1,7 +1,8 @@
 """What the screen check read, shown on the desk, and the corrections a player teaches it.
 
-The companion tells the desk what each press recognised, success or failure, so a misread can be
-seen. The desk keeps the last 10 in memory only. A correction ("when it reads this, it means that
+The companion tells the desk what each press recognised, success or failure, and what came of it
+(the order recorded or why not; for a copied stack, its worth and the stash list's change), so a
+misread can be seen and nothing the player needs is only in a console the Windows app does not have. The desk keeps the last 10 in memory only. A correction ("when it reads this, it means that
 item") lives in the ledger file, is a fact about the player's setup (kept during a rehearsal in the
 real ledger), and is used by `match_name` before its similarity match, for that exact text only.
 """
@@ -30,18 +31,14 @@ class TellingDesk:
     """A desk stand-in that also takes readings, and can hand out corrections with the names."""
 
     def __init__(self, corrections=None):
-        self.checks, self.events, self.readings = [], [], []
+        self.orders, self.readings = [], []
         self.corrections = corrections or {}
 
     def names(self):
         return "New", NAMES
 
-    def check(self, reading, league):
-        self.checks.append(reading)
-        return {"verdict": "go", "name": reading.item, "price": 0.6, "gap": -0.05, "reasons": ["Cheap."]}
-
-    def event(self, title, body, league):
-        self.events.append(title)
+    def order(self, reading, league):
+        self.orders.append(reading)
 
     def reading(self, report):
         self.readings.append(report)
@@ -54,6 +51,8 @@ def test_a_press_tells_the_desk_what_it_read_on_success():
     assert report["kind"] == "screen" and report["lines"] == GOOD and report["error"] is None
     assert report["said"] == "buy 64 Orb of Alteration for 1 Divine"
     assert report["reading"]["item"] == "Orb of Alteration" and report["reading"]["market"] == "divine"
+    # No amounts typed in the window: nothing recorded, and the report says why.
+    assert not report["recorded"] and "couldn't read an amount" in report["note"] and desk.orders == []
     assert "image" not in repr(report), "the screenshot is never sent"
 
 
@@ -63,7 +62,7 @@ def test_a_press_tells_the_desk_what_it_read_on_failure():
     (report,) = desk.readings
     assert report["reading"] is None and "couldn't tell which item" in report["error"].casefold()
     assert report["lines"] == DAMAGED and report["unmatched"] == "Orb of Altrtn"
-    assert desk.checks == [] and desk.events == []
+    assert desk.orders == []
 
 
 def test_the_report_is_capped():
@@ -73,14 +72,15 @@ def test_the_report_is_capped():
     assert all(len(line) <= screen.MAX_CHARS == 120 for line in report["lines"])
 
 
-def test_a_desk_that_cannot_take_readings_does_not_stop_the_check():
+def test_a_desk_that_cannot_take_readings_does_not_stop_the_record_key():
     class OldDesk(TellingDesk):
         def reading(self, report):
             raise RuntimeError("Unknown endpoint.")
 
     desk = OldDesk()
-    assert screen.handle_press(lambda: "image", lambda image: GOOD, desk, lambda s: None)["verdict"] == "go"
-    assert len(desk.checks) == 1 and len(desk.events) == 1
+    typed = exchange("OrbofAlteration", "DivineOrb", "64:1", amounts=(64, 1))
+    assert screen.handle_press(lambda: "image", lambda image: typed, desk, lambda s: None).item == "Orb of Alteration"
+    assert len(desk.orders) == 1, "the order is still recorded"
 
 
 def test_a_correction_changes_what_is_understood_and_nothing_else():
@@ -100,10 +100,10 @@ def test_a_correction_changes_what_is_understood_and_nothing_else():
 def test_the_companion_uses_the_corrections_it_was_given():
     desk = TellingDesk({"orbofaltrtn": "Orb of Alteration"})
     screen.handle_press(lambda: "image", lambda image: DAMAGED, desk, lambda s: None)
-    assert desk.checks[0].item == "Orb of Alteration"
+    assert desk.readings[0]["reading"]["item"] == "Orb of Alteration"
 
 
-def test_the_stack_check_sends_only_the_name_and_the_count():
+def test_the_stack_check_sends_only_the_name_the_count_and_the_desks_answer():
     from test_clipboard import ORBS, FakeClip, FakeDesk
 
     class Desk(FakeDesk):
@@ -117,8 +117,10 @@ def test_the_stack_check_sends_only_the_name_and_the_count():
     desk = Desk()
     clipboard.handle_copy(FakeClip(), 7, desk, lambda s: None)
     (report,) = desk.readings
+    worth = clipboard.describe_worth(desk._worth)
     assert report == {"kind": "stack", "league": "New", "item": "Test Orb", "units": 100,
-                      "said": "100 Test Orb", "error": None}
+                      "said": "100 Test Orb", "error": None, "worth": worth, "stash": None}
+    assert worth[0].startswith("Worth 6.67 Divine")
     # Nothing of the copied text beyond the name and the count.
     for line in ORBS.splitlines():
         if line.strip() and line.strip() != "Test Orb":
@@ -154,12 +156,18 @@ def test_the_desk_cuts_and_rebuilds_what_it_is_sent(tmp_path):
     row = app.api_readings({})["readings"][0]
     assert len(row["lines"]) == 60 and all(len(line) == 120 for line in row["lines"])
     assert row["said"] == "buy 1 Test Orb for 9 Chaos" and "extra" not in row["reading"]
+    app.api_reading({"kind": "screen", "lines": [], "note": "n" * 900})
+    assert len(app.api_readings({})["readings"][0]["note"]) == 300
+    app.api_reading({"kind": "stack", "item": "Test Orb", "units": 3, "worth": ["w" * 900] * 20, "stash": "s" * 900})
+    stack = app.api_readings({})["readings"][0]
+    assert len(stack["worth"]) == 6 and all(len(line) == 300 for line in stack["worth"]) and len(stack["stash"]) == 300
     from vaalstreet.server import ApiError
 
     for bad in ({"kind": "other"}, {"reading": {"item": "x", "market": "gold", "side": "buy", "item_units": 1,
                                                 "currency_units": 1}},
                 {"reading": {"item": "x", "market": "chaos", "side": "buy", "item_units": 0, "currency_units": 1}},
-                {"kind": "stack", "item": "x"}, {"lines": "not a list"}):
+                {"kind": "stack", "item": "x"}, {"lines": "not a list"},
+                {"kind": "stack", "item": "x", "units": 1, "worth": "not a list"}):
         with pytest.raises(ApiError):
             app.api_reading(bad)
 

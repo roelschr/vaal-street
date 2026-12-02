@@ -25,7 +25,7 @@ from vaalstreet import archive, basket, calibrate, check, db, export, fees, item
 from vaalstreet.desk import PATIENCE, Costs, Desk, _num, session_plan
 from vaalstreet.ingest import ANCHORS, ingest
 from vaalstreet.leagues import LeagueBook
-from vaalstreet.ledger import ALERT_FIELDS, ALERT_KINDS, SETTINGS, Ledger, describe_alert, describe_key, recipe_key
+from vaalstreet.ledger import SETTINGS, Ledger, describe_key, recipe_key
 from vaalstreet.paths import data_dir, icons_dir
 from vaalstreet.rehearsal import PRACTICE_FILE, PracticeLedger, Rehearsal, league_hours
 
@@ -34,6 +34,7 @@ HOUR = 3600
 REALM = "poe1"
 PASTE_LIMIT = 200_000  # characters in a pasted stash list: thousands of lines, and far under the request limit
 READINGS_KEPT = 10  # the screen check's last readings, kept in memory only
+STACK_LINES = 6  # what a copied stack is worth, in at most this many lines
 SCREEN_STATES = ("waiting", "listening", "reading", "off")  # what the screen check says of itself
 SCREEN_QUIET_SECONDS = 90  # it says so every 20 seconds; silent for this long, it is taken to be gone
 
@@ -57,7 +58,6 @@ class App:
         self.ninja_state = {"last_run": None, "league_id": None, "types": [], "errors": []}
         self._ledger = Ledger(self.root)
         self.rehearsal: Rehearsal | None = None
-        self._rehearsal_alerts: int | None = None  # the rehearsal hour practice alerts were last checked at
         self._thread = threading.local()  # the sync thread marks itself: it always works on the live desk
         self.bootstrap_days = bootstrap_days
         self._lock = threading.RLock()
@@ -348,12 +348,6 @@ class App:
 
     def _after_refresh(self) -> None:
         try:
-            desk = self.desk()
-            rows = {row["id"]: row for row in desk.market()}
-            self.ledger.evaluate_alerts(desk.league, rows, desk.as_of, self._alert_context(desk))
-        except ApiError:
-            pass
-        try:
             self._auto_snapshots()
         except Exception:  # a snapshot must never take the refresh down, nor mark the sync as failed
             traceback.print_exc()
@@ -395,59 +389,6 @@ class App:
         except Exception:  # warming is a convenience; never let it take the refresh down
             traceback.print_exc()
 
-    def _alert_context(self, desk) -> dict:
-        """What the plan, round-trip, order and precedent alerts look at, computed only for kinds in use.
-
-        Each piece is computed on its own, so one failing model call skips only its own alerts.
-        """
-        alerts = [a for a in self.ledger.alerts(desk.league) if a["active"]]
-        kinds = {a.get("kind") or "price" for a in alerts}
-        out: dict = {}
-
-        def attempt(key, fn):
-            try:
-                out[key] = fn()
-            except Exception:  # an alert must never take the refresh down
-                traceback.print_exc()
-
-        if "plan" in kinds:
-            low = min(a["params"]["min_margin"] for a in alerts if a.get("kind") == "plan") / 100
-            # The same calibrated shares as the Flips page, so an alert names the plan you see there.
-            attempt("flips", lambda: desk.flips(min_margin=low, costs=self.costs(desk.league),
-                                                share_by_item=calibrate.shares(self.fill_calibration(desk))))
-        if "trip" in kinds:
-            low = min(a["params"]["min_edge"] for a in alerts if a.get("kind") == "trip") / 100
-            attempt("loops", lambda: desk.loops(min_edge=low, fixed=self.ledger.fixed_conversions(),
-                                                costs=self.costs(desk.league)))
-        if "order" in kinds:
-            attempt("orders", lambda: self._advise(desk))
-        precedents = [a["params"] for a in alerts if a.get("kind") == "precedent"]
-        if any(p["mode"] == "standing" for p in precedents):
-            attempt("standing", lambda: self.book().standing(desk.league)["items"])
-        horizons = {p["horizon"] for p in precedents if p["mode"] == "playbook"}
-        if horizons:
-            attempt("playbook", lambda: {h: self.book().playbook(desk.league, h)["items"] for h in horizons})
-        return out
-
-    def _alerts(self, desk) -> list[dict]:
-        alerts = self.ledger.alerts(desk.league)
-        names = {a["item"]: desk._name(a["item"]) for a in alerts if a["item"]}
-        return [dict(a, description=describe_alert(a, names), name=names.get(a["item"])) for a in alerts]
-
-    def api_alerts(self, q: dict) -> dict:
-        desk = self.desk(q.get("league"))
-        return {"alerts": self._alerts(desk), "kinds": ALERT_KINDS, "alert_fields": ALERT_FIELDS}
-
-    def api_events(self, q: dict) -> dict:
-        """New events after event id `since`, for notifications; cheap enough to poll every few seconds."""
-        league = q.get("league") or self.default_league()
-        try:
-            since = int(q.get("since") or 0)
-        except ValueError as err:
-            raise ApiError("since must be an event number.") from err
-        events = self.ledger.events_since(league, since)
-        return {"events": events, "last": events[-1]["id"] if events else since}
-
     def api_names(self, q: dict) -> dict:
         """The league's item names, for the screen check, which matches recognised text against them,
         and your corrections (normalised text -> item name), which it uses before its similarity match."""
@@ -458,8 +399,10 @@ class App:
     def api_reading(self, body: dict) -> dict:
         """Keep what one press of the screen check (or one copied stack) read, in memory, for the page.
 
-        Everything is cut and rebuilt here rather than stored as sent: the lines are untrusted text, and
-        what was understood is rebuilt from its fields, so the page's words are the desk's own.
+        Everything is cut to size here: the lines are untrusted text, and the page escapes them. What
+        was understood is rebuilt from its fields, so that line is in the desk's own words. The few
+        sentences that say what came of a press (`note`; a stack's `worth` and `stash`) are the
+        companion's words about the desk's own answers, kept as sent but cut to size.
         """
         try:
             kind = body.get("kind", "screen")
@@ -467,7 +410,8 @@ class App:
                 raise ValueError("kind must be screen or stack")
             row: dict = {"kind": kind, "league": _clip(body.get("league"), 80), "error": _clip(body.get("error"), 300),
                          "lines": [], "reading": None, "said": None, "unmatched": None,
-                         "recorded": body.get("recorded") is True}
+                         "recorded": body.get("recorded") is True, "note": _clip(body.get("note"), 300),
+                         "worth": [], "stash": None}
             if kind == "screen":
                 lines = body.get("lines") or []
                 if not isinstance(lines, list):
@@ -491,6 +435,13 @@ class App:
             else:
                 item, units = str(body["item"])[:120], _positive(body["units"])
                 row["reading"], row["said"] = {"item": item, "units": units}, f"{units:,g} {item}"
+                # What the stack is worth and what the stash list did, in the companion's words from
+                # the desk's own answers (`clipboard.stack_report`): a few short lines, cut like the rest.
+                worth = body.get("worth") or []
+                if not isinstance(worth, list):
+                    raise ValueError("worth must be a list")
+                row["worth"] = [_clip(line, 300) for line in worth[:STACK_LINES]]
+                row["stash"] = _clip(body.get("stash"), 300)
         except (KeyError, ValueError, TypeError, AttributeError) as err:
             raise ApiError(f"Bad request: {err}") from err
         with self._screen_lock:
@@ -505,13 +456,13 @@ class App:
         A press used to show nothing until its reading was done, and a screen check that had turned
         itself off said so only in a console the Windows app does not have. So the companion says
         when it waits for market data, listens, reads, or is off and why, and repeats it every few
-        seconds. Only these words, its two keys and one clipped sentence are kept: nothing it read.
+        seconds. Only these words, its keys and one clipped sentence are kept: nothing it read.
         """
         state = body.get("state")
         if state not in SCREEN_STATES:
             raise ApiError(f"Bad request: state must be one of {', '.join(SCREEN_STATES)}.")
         now = int(time.time())
-        told = {"state": state, "message": _clip(body.get("message"), 300), "hotkey": _clip(body.get("hotkey"), 60),
+        told = {"state": state, "message": _clip(body.get("message"), 300),
                 "record_hotkey": _clip(body.get("record_hotkey"), 60), "stacks": body.get("stacks") is True}
         with self._screen_lock:
             old = self._screen_state
@@ -582,14 +533,6 @@ class App:
         self.ledger.set_screen_correction(key, text, item)
         return self.api_readings({})
 
-    def api_event(self, body: dict) -> dict:
-        """Post an event (the screen check's verdict), so the hideout window shows it and can read it aloud."""
-        league = body.get("league") or self.default_league()
-        try:
-            return self.ledger.add_event(str(league), body["title"], body.get("body", ""))
-        except (KeyError, ValueError, TypeError) as err:
-            raise ApiError(f"Bad request: {err}") from err
-
     # ------------------------------------------------------------------ api
     def api_status(self, q: dict) -> dict:
         have = archive.have(self.root, REALM)
@@ -609,8 +552,6 @@ class App:
             try:
                 out["leagues"] = self.leagues()
                 out["league"] = self.default_league()
-                events = self.ledger.events(out["league"], 1)
-                out["last_event"] = events[0] if events else None
             except ApiError:
                 out["ready"] = False
         return out
@@ -628,7 +569,6 @@ class App:
         return {
             "summary": desk.summary() | {"league_day": day},
             "market": market,
-            "events": self.ledger.events(desk.league),
         }
 
     def api_item(self, q: dict) -> dict:
@@ -640,7 +580,7 @@ class App:
         plans = [p for p in desk.flips(share=float(q.get("share", 0.1)), min_margin=0.0) if p["id"] == series["id"]]
         sets = [c for c in desk.conversions() if series["id"] in (c["id"], c["reward_id"])]
         return {"series": series, "flips": plans, "conversions": sets,
-                "meta": desk.meta.get(series["id"], {}), "alerts": self.ledger.alerts(desk.league),
+                "meta": desk.meta.get(series["id"], {}),
                 "orders": [o for o in self._posted(desk.league) if o["item"] == series["id"]]}
 
     def _posted(self, league: str) -> list[dict]:
@@ -869,15 +809,14 @@ class App:
             "league": desk.league, "bridge": _num(desk.bridge), "positions": positions, "trades": trades[::-1][:200],
             "made": made[::-1][:200],
             "totals": totals,
-            "watchlist": self.ledger.watchlist(desk.league), "alerts": self._alerts(desk),
+            "watchlist": self.ledger.watchlist(desk.league),
             "fill_calibration": self.fill_calibration(desk, share),
-            "alert_fields": ALERT_FIELDS, "alert_kinds": ALERT_KINDS,
             # `table` is what the fee table says, and `disputed` whether the desk keeps to the table
             # because too few of your records disagree with it by too much (`Costs.fee`).
             "gold_fees": [{"id": k, "name": desk._name(k), **v, "table": costs.table.get(k),
                            "disputed": "disputed" in costs.fee(k)[1]} for k, v in sorted(fees.items())],
             # Newest first on the page: the order you just posted is the one you look for, and it must not
-            # sit under a long list. The alert check keeps the order they were posted in.
+            # sit under a long list.
             "orders": self._advise(desk, share)[::-1], "sessions": self.ledger.sessions(desk.league),
             # For the "Record items you made" form: what each item is made from, by name.
             "made_from": {desk._name(out): [{"inputs": [[desk._name(i), n] for i, n in r["inputs"]], "gives": r["gives"]}
@@ -929,20 +868,6 @@ class App:
         return {"trade": {"id": trade_id,
                           "merges": [self._made_row(desk, m) for m in self.ledger.merges_for(trade_id)],
                           "uncovered": _num(self.ledger.uncovered(desk.league).get(("trade", trade_id)))}}
-
-    def api_check(self, body: dict) -> dict:
-        """Go / no-go for an offer typed from the order window. The ratio is items first."""
-        desk = self.desk(body.get("league"))
-        try:
-            market = str(body["market"]).lower()
-            if body.get("ratio") is not None:
-                item_units, currency_units = check.parse_ratio(str(body["ratio"]), market)
-            else:
-                item_units, currency_units = float(body["item_units"]), float(body["currency_units"])
-            stock = float(body["stock"]) if body.get("stock") not in (None, "") else None
-            return check.check(desk, str(body["item"]), market, str(body["side"]), item_units, currency_units, stock)
-        except (KeyError, ValueError, TypeError) as err:
-            raise ApiError(f"Bad request: {err}") from err
 
     def api_ratio(self, q: dict) -> dict:
         """The whole-number ratio to type for a price per item. Needs no league: it is arithmetic."""
@@ -1351,20 +1276,6 @@ class App:
                 answer = self.api_snapshot_post(league, body)
             elif path == "/api/watch":
                 self.ledger.watch(league, body["item"], bool(body.get("on", True)))
-            elif path == "/api/alert":
-                if body.get("delete"):
-                    self.ledger.delete_alert(body["delete"])
-                else:
-                    kind = body.get("kind", "price")
-                    if kind == "price":
-                        if not all(body.get(k) not in (None, "") for k in ("item", "field", "op", "threshold")):
-                            raise ApiError("A price alert needs an item, a field, a direction and a threshold.")
-                        self.ledger.add_alert(league, body["item"], body["field"], body["op"], body["threshold"])
-                    else:
-                        params = body.get("params") or {}
-                        if not isinstance(params, dict):
-                            raise ApiError("The alert's rule must be a set of named values.")
-                        self.ledger.add_alert(league, kind=kind, params=params)
             elif path == "/api/settings":
                 for key, value in body.items():
                     if key not in SETTINGS:
@@ -1393,18 +1304,9 @@ class App:
 
     # ------------------------------------------------------------- rehearsal
     def rehearsal_banner(self) -> dict | None:
-        """What every answer carries during a rehearsal; also checks practice alerts once per new hour."""
+        """What every answer carries during a rehearsal."""
         practice = self.rehearsal
-        if not practice:
-            return None
-        banner = practice.banner()
-        if self._rehearsal_alerts != banner["hour"]:
-            self._rehearsal_alerts = banner["hour"]
-            try:
-                self._after_refresh()  # the request thread: desk and ledger are the practice ones
-            except Exception:  # an alert must never take an answer down
-                traceback.print_exc()
-        return banner
+        return practice.banner() if practice else None
 
     def api_rehearsal(self, q: dict) -> dict:
         practice = self.rehearsal
@@ -1446,7 +1348,7 @@ class App:
         practice = Rehearsal(self.root, league, first, last, start, realm=REALM, speed=speed, bankroll=bankroll,
                              ledger_path=self._ledger.path.with_name(PRACTICE_FILE))
         with self._lock:
-            self.rehearsal, self._rehearsal_alerts = practice, None
+            self.rehearsal = practice
         return self.api_rehearsal({}) | {"previous": ended}
 
     def stop_rehearsal(self) -> dict:
@@ -1564,7 +1466,7 @@ GET_ROUTES = {
     "/api/cross_league": "api_cross_league",
     "/api/ledger": "api_ledger", "/api/stash": "api_stash", "/api/stash_plan": "api_stash_plan", "/api/worth": "api_worth",
     "/api/snapshots": "api_snapshots", "/api/snapshot_diff": "api_snapshot_diff",
-    "/api/alerts": "api_alerts", "/api/events": "api_events", "/api/names": "api_names",
+    "/api/names": "api_names",
     "/api/readings": "api_readings", "/api/rehearsal": "api_rehearsal", "/api/ratio": "api_ratio",
     "/api/search_string": "api_search_string",
 }
@@ -1671,14 +1573,10 @@ def make_handler(app: App):
                 raise ApiError("Body must be JSON.") from err
             if "json" not in (self.headers.get("Content-Type") or ""):
                 raise ApiError("Content-Type must be application/json.", 415)
-            if url.path == "/api/check":
-                self._json(app.api_check(body))
-            elif url.path == "/api/stash/paste":
+            if url.path == "/api/stash/paste":
                 self._json(app.api_stash_paste(body))
             elif url.path == "/api/basket":
                 self._json(app.api_basket(body))
-            elif url.path == "/api/event":
-                self._json(app.api_event(body))
             elif url.path == "/api/reading":
                 self._json(app.api_reading(body))
             elif url.path == "/api/screen_state":

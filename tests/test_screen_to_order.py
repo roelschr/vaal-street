@@ -94,24 +94,9 @@ def test_each_reading_carries_its_prefill_from_the_synthetic_archive(server):
     assert call(f"{server}/api/ledger")[1]["orders"] == []
 
 
-def test_the_console_says_where_to_record_the_order():
-    from test_screen_readings import GOOD, TellingDesk
-
-    said = []
-    screen.handle_press(lambda: "image", lambda image: GOOD, TellingDesk(), said.append)
-    assert any("Posted this order" in s and "hideout" in s for s in said)
-    said = []
-
-    class Silent(TellingDesk):
-        reading = None  # a desk that does not take readings has no button to point at
-
-    screen.handle_press(lambda: "image", lambda image: GOOD, Silent(), said.append)
-    assert not any("Posted this order" in s for s in said)
-
-
 def test_a_ratio_the_ratio_rules_refuse_still_reaches_the_page():
-    # Found while finishing this branch: "0:1" (a misread "O:1") is refused by the typed check's ratio
-    # rules with a plain ValueError, not a ScreenError, and was not posted to the desk.
+    # Found while finishing this branch: "0:1" (a misread "O:1") is refused by the ratio rules
+    # (`check.parse_ratio`) with a plain ValueError, not a ScreenError, and was not posted to the desk.
     from test_screen_readings import TellingDesk
 
     desk = TellingDesk()
@@ -120,7 +105,7 @@ def test_a_ratio_the_ratio_rules_refuse_still_reaches_the_page():
         screen.handle_press(lambda: "image", lambda image: lines, desk, lambda s: None)
     (report,) = desk.readings
     assert report["reading"] is None and "more than zero" in report["error"] and report["lines"] == lines
-    assert desk.checks == [] and desk.events == []
+    assert desk.orders == []
 
 
 def test_every_ledger_write_is_counted_so_other_windows_can_redraw(server):

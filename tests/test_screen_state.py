@@ -42,10 +42,11 @@ def wait_for(test, seconds=10.0):
 def test_the_desk_keeps_the_state_it_is_told_and_nothing_else(server):
     assert state_of(server) is None  # no companion has talked to this desk
     assert call(f"{server}/api/screen_state", {"state": "dancing"})[0] == 400
-    keys = {"hotkey": "<ctrl>+<alt>+<f9>", "record_hotkey": "<ctrl>+<alt>+<f10>"}
+    keys = {"hotkey": "<ctrl>+<alt>+<f9>", "record_hotkey": "<ctrl>+<alt>+<f10>"}  # an older companion's two keys
     assert call(f"{server}/api/screen_state", {"state": "listening", **keys, "lines": ["secret"], "message": "x" * 900})[0] == 200
     state = state_of(server)
-    assert state["state"] == "listening" and state["hotkey"] == "<ctrl>+<alt>+<f9>" and not state["quiet"]
+    assert state["state"] == "listening" and state["record_hotkey"] == "<ctrl>+<alt>+<f10>" and not state["quiet"]
+    assert "hotkey" not in state, "the key that only read the offer is gone"
     assert len(state["message"]) == 300 and "lines" not in state  # clipped, and only the known fields
     # The short answer for "nothing new" carries the state too: it changes without a new reading.
     assert call(f"{server}/api/screen_state", {"state": "reading", **keys})[0] == 200
@@ -190,11 +191,14 @@ def test_the_companion_says_it_listens_reads_and_stops(server, tmp_path, monkeyp
         go_on.wait(10)
         return GOOD
 
+    # An older version saved its read-only key here; it is ignored without a word.
+    screen.save_settings(tmp_path, {"hotkey": "<ctrl>+<alt>+<f9>"})
     keys, gate, worker = run_companion(server, tmp_path, monkeypatch, capture, recognise)
     try:
         state = state_of(server)
-        assert (state["hotkey"], state["record_hotkey"], state["stacks"]) == (screen.DEFAULT_HOTKEY, screen.DEFAULT_RECORD_HOTKEY, False)
-        keys.listener.hotkeys[screen.DEFAULT_HOTKEY]()  # one press
+        assert (state["record_hotkey"], state["stacks"]) == (screen.DEFAULT_RECORD_HOTKEY, False)
+        assert list(keys.listener.hotkeys) == [screen.DEFAULT_RECORD_HOTKEY], "one key, the record key"
+        keys.listener.hotkeys[screen.DEFAULT_RECORD_HOTKEY]()  # one press
         assert reading.wait(10)
         go_on.set()
         assert wait_for(lambda: call(f"{server}/api/readings")[1]["readings"])
@@ -202,6 +206,7 @@ def test_the_companion_says_it_listens_reads_and_stops(server, tmp_path, monkeyp
         assert wait_for(lambda: state_of(server)["state"] == "listening")
         (row,) = call(f"{server}/api/readings")[1]["readings"]
         assert row["said"] and not row["error"]
+        assert not row["recorded"] and "couldn't read an amount" in row["note"], "no amounts typed: not recorded, and why"
     finally:
         go_on.set()
         gate.stop()
@@ -216,10 +221,10 @@ def test_a_reading_that_fails_does_not_leave_the_page_on_reading(server, tmp_pat
 
     keys, gate, worker = run_companion(server, tmp_path, monkeypatch, lambda: "image", recognise)
     try:
-        keys.listener.hotkeys[screen.DEFAULT_HOTKEY]()
+        keys.listener.hotkeys[screen.DEFAULT_RECORD_HOTKEY]()
         assert wait_for(lambda: call(f"{server}/api/readings")[1]["readings"])  # the press shows, with its reason
         assert wait_for(lambda: state_of(server)["state"] == "listening")
-        keys.listener.hotkeys[screen.DEFAULT_HOTKEY]()  # and the next press is still heard
+        keys.listener.hotkeys[screen.DEFAULT_RECORD_HOTKEY]()  # and the next press is still heard
         assert wait_for(lambda: len(call(f"{server}/api/readings")[1]["readings"]) == 2)
     finally:
         gate.stop()

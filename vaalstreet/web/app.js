@@ -87,9 +87,8 @@ const order = (o, buying) => buying
   : `${o.item_units} <span class="dim">for</span> ${o.currency_units} ${curWord(o.currency)}`;
 // The same, as plain text for toasts and sentences: "8 Chaos for 1" buying, "1 for 8 Chaos" selling.
 const ratioWords = (side, itemUnits, currencyUnits, currency) => side === 'buy' ? `${currencyUnits} ${currency} for ${itemUnits}` : `${itemUnits} for ${currencyUnits} ${currency}`;
-// Small icons for the buttons used most: weigh an offer, and the hideout window.
+// A small icon for the button used most: the hideout window.
 const BI = {
-  check: '<svg class="bi" viewBox="0 0 24 24"><path d="M12 4v16M7 20h10M4 8h16M6.5 8l-3 6.5a3.2 3.2 0 006 0L6.5 8zM17.5 8l-3 6.5a3.2 3.2 0 006 0L17.5 8z"/></svg>',
   hideout: '<svg class="bi" viewBox="0 0 24 24"><path d="M4 5h16v14H4zM4 9h16M13 13h4v3h-4z"/></svg>',
 };
 // What to do with an order you posted, as the Ledger and the hideout window word it.
@@ -182,7 +181,7 @@ function renderNav(page) {
     <span class="spacer"></span>
     <button class="railbtn" id="railBtn" title="${rail ? 'Show the menu labels' : 'Fold the menu into icons'}" aria-label="${rail ? 'Show the menu labels' : 'Fold the menu into icons'}">${FOLD}<span class="lb">Fold the menu</span></button>
     <div class="footwrap"><button class="info" aria-label="Shortcuts and credits" title="Shortcuts and credits">${INFO}</button>
-    <div class="foot"><kbd>/</kbd> search &nbsp; <kbd>H</kbd> hideout<br><kbd>C</kbd> check an offer<br><kbd>?</kbd> <a href="#" id="tourLink">tour of the desk</a><br>${ninjaLine()}${feesLine()}Not affiliated with Grinding Gear Games.</div></div>`;
+    <div class="foot"><kbd>/</kbd> search &nbsp; <kbd>H</kbd> hideout<br><kbd>?</kbd> <a href="#" id="tourLink">tour of the desk</a><br>${ninjaLine()}${feesLine()}Not affiliated with Grinding Gear Games.</div></div>`;
   $('#tourLink').onclick = e => { e.preventDefault(); openTour(); };
   $('#railBtn').onclick = () => { try { localStorage.navRail = rail ? '0' : '1'; } catch { /* stays as it is */ } renderNav(page); };
 }
@@ -261,7 +260,7 @@ document.addEventListener('keydown', e => {
 // -------------------------------------------------------------------- views
 async function loadDesk() {
   const d = await api(withLeague('/api/desk'));
-  state.summary = d.summary; state.bridge = d.summary.bridge; state.league = d.summary.league; state.market = d.market; state.events = d.events;
+  state.summary = d.summary; state.bridge = d.summary.bridge; state.league = d.summary.league; state.market = d.market;
   return d;
 }
 
@@ -323,18 +322,12 @@ async function viewDesk(main) {
     down.append(table(cols, pb.filter(r => r.median < 0).reverse().slice(0, 6), { onRow: r => openItem(r.id) }));
     g.append(up, down);
   }
-
-  if (d.events.length) {
-    const ev = panel('Alerts fired', 'c12');
-    ev.innerHTML += `<div class="body">${d.events.slice(0, 8).map(e => `<div><b>${esc(e.title)}</b> <span class="muted">${esc(e.body)} · ${ago(e.t)}</span></div>`).join('')}</div>`;
-    g.append(ev);
-  }
 }
 
 async function viewMarkets(main) {
   const d = await loadDesk(); renderTop();
   const f = state.filters, cats = [...new Set(d.market.map(r => r.category))].sort();
-  main.innerHTML = `<div class="head"><div><h1>Markets</h1><p>Every item that trades on the exchange. Price is the model's fair value; “vs Chaos” and “vs Divine” are what the two markets for the item are actually paying.</p></div><span class="grow"></span><button class="btn" id="tcBtn" title="Is an offer in the order window a good deal? (C)">${BI.check}Check an offer</button></div>
+  main.innerHTML = `<div class="head"><div><h1>Markets</h1><p>Every item that trades on the exchange. Price is the model's fair value; “vs Chaos” and “vs Divine” are what the two markets for the item are actually paying.</p></div></div>
     <div class="bar">
       <label class="f">Search<input type="search" id="q" placeholder="Item name" value="${esc(f.q)}"></label>
       <label class="f">Category<select id="cat"><option value="">All</option>${cats.map(c => `<option ${c === f.category ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></label>
@@ -370,7 +363,6 @@ async function viewMarkets(main) {
     });
     $('#tbl', main).replaceChildren(t);
   };
-  $('#tcBtn', main).onclick = () => openCheck();
   $('#q', main).oninput = e => { f.q = e.target.value; draw(); };
   $('#cat', main).onchange = e => { f.category = e.target.value; draw(); };
   $('#minv', main).onchange = e => { f.minValue = +e.target.value || 0; draw(); };
@@ -555,7 +547,7 @@ async function viewArbitrage(main) {
   onCheck(sets);
   // Card sets whose reward the exchange does not trade: the reward's price is a poe.ninja listing, kept apart.
   const nj = panel('Card sets for items not on the exchange', 'c12', `<span class="muted small">Reward ${esc(d.ninja_credit || 'prices from poe.ninja')} (stash listings, not the exchange)</span>`);
-  nj.insertAdjacentHTML('beforeend', `<div class="body" style="padding-bottom:0"><p class="note">These cards turn into a unique, a gem or a base type. The cards are priced from the exchange; the reward from poe.ninja’s listings, which are weaker evidence than trades, so there is no “in a hurry” figure and these prices never enter fair value, round trips or alerts. Check what the reward really sells for before buying a set.</p></div>`);
+  nj.insertAdjacentHTML('beforeend', `<div class="body" style="padding-bottom:0"><p class="note">These cards turn into a unique, a gem or a base type. The cards are priced from the exchange; the reward from poe.ninja’s listings, which are weaker evidence than trades, so there is no “in a hurry” figure and these prices never enter fair value or round trips. Check what the reward really sells for before buying a set.</p></div>`);
   nj.append(table([
     { h: 'Turn in', l: 1, f: r => itemCell(r, `${r.need} → ${r.gives} ${esc(r.reward)}`), s: r => r.name },
     { h: 'Cost', f: r => money(r.cost), s: r => r.cost, title: 'Fair value of the cards for one set, from the exchange' },
@@ -1247,73 +1239,6 @@ function pasteStash(form, opener) {
   };
 }
 
-// Every kind of alert the desk can watch, with its form fields in plain words.
-const ALERT_FORMS = {
-  price: { hint: 'Rings when a value of one item crosses your line.', fields: [
-    ['what', 'Item', 'item', true], ['field', 'Watch', { price: 'Fair value', chaos: 'Chaos-market price', divine: 'Divine-market price', premium: 'Divine premium', change_24h: '24h change' }],
-    ['op', 'When it', { above: 'rises above', below: 'falls below' }], ['threshold', 'Line (Chaos; premium and change as 0.1 = 10%)', 'number']] },
-  plan: { hint: 'Rings when a flip plan reaches your margin and profit per hour.', fields: [
-    ['what', 'Item (empty: any item)', 'item'], ['min_margin', 'Margin at least (%)', 'number', 2], ['min_profit', 'Profit per hour at least (c)', 'number', 0]] },
-  trip: { hint: 'Rings when a round trip reaches your edge and orders worth taking are waiting at its thinnest swap.', fields: [
-    ['what', 'Starting item (empty: any)', 'item'], ['min_edge', 'Edge at least (%)', 'number', 3], ['min_resting', 'Orders waiting worth at least (c)', 'number', 0]] },
-  order: { hint: 'Rings when one of the orders you recorded should be re-priced, cancelled or collected. Nothing to set.', fields: [] },
-  precedent: { hint: 'Rings when an item stands out against the same day of past leagues.', fields: [
-    ['what', 'Item', 'item', true], ['mode', 'Look at', { standing: 'its price against past leagues today', playbook: 'what past leagues did next' }]],
-    standing: [['direction', 'When it is', { cheap: 'cheaper', dear: 'dearer' }], ['min_gap', 'than usual by at least (%)', 'number', 20]],
-    playbook: [['direction', 'When past leagues moved it', { up: 'up', down: 'down' }], ['min_move', 'by a median of at least (%)', 'number', 20], ['horizon', 'over the next days', 'number', 7]] },
-};
-function alertsPanel(d, names) {
-  const al = panel('Alerts', 'c12', '<span class="muted small">Checked once an hour when new prices arrive. Each rings once when its condition starts, then waits for it to clear.</span>');
-  const form = document.createElement('form'); form.className = 'body'; form.autocomplete = 'off';
-  let kind = localStorage.alertKind && ALERT_FORMS[localStorage.alertKind] ? localStorage.alertKind : 'price', mode = 'standing';
-  const field = ([key, label, type, def]) => type === 'item'
-    ? `<label class="f">${label}<input type="text" name="${key}" list="items" placeholder="Start typing…" style="width:220px"></label>`
-    : type === 'number' ? `<label class="f">${label}<input type="number" name="${key}" step="any" min="0" value="${def ?? ''}"></label>`
-    : `<label class="f">${label}<select name="${key}">${Object.entries(type).map(([v, l]) => `<option value="${v}" ${key === 'mode' && v === mode ? 'selected' : ''}>${l}</option>`).join('')}</select></label>`;
-  const draw = () => {
-    const spec = ALERT_FORMS[kind], fields = [...spec.fields, ...(kind === 'precedent' ? spec[mode] : [])];
-    form.innerHTML = `<div class="bar" style="margin-bottom:8px"><div class="seg" id="ak">${Object.entries(d.alert_kinds || {}).filter(([k]) => ALERT_FORMS[k]).map(([k, l]) => `<button type="button" data-k="${k}" class="${k === kind ? 'on' : ''}">${esc(l)}</button>`).join('')}</div><span class="muted small">${spec.hint}</span></div>
-      <div class="bar" style="margin:0">${fields.map(field).join('')}<button class="btn primary">Add alert</button></div>`;
-    $('#ak', form).onclick = e => { const k = e.target.dataset.k; if (k) { kind = localStorage.alertKind = k; draw(); } };
-    const m = form.elements.mode; if (m) m.onchange = () => { mode = m.value; const item = form.elements.what.value; draw(); form.elements.what.value = item; };
-  };
-  draw();
-  form.onsubmit = async e => {
-    e.preventDefault();
-    const val = k => form.elements[k]?.value.trim() ?? '';
-    let item = '';
-    if (form.elements.what && val('what')) {
-      const row = state.market.find(r => r.name.toLowerCase() === val('what').toLowerCase());
-      if (!row) return toast('Pick an item from the list.', true);
-      item = row.id;
-    }
-    let body;
-    if (kind === 'price') {
-      if (!item || val('threshold') === '') return toast('A price alert needs an item and a line.', true);
-      body = { kind, item, field: val('field'), op: val('op'), threshold: +val('threshold') };
-    } else {
-      const params = item ? { item } : {};
-      for (const k of ['min_margin', 'min_profit', 'min_edge', 'min_resting', 'mode', 'direction', 'min_gap', 'min_move', 'horizon']) if (form.elements[k] && val(k) !== '') params[k] = val(k);
-      body = { kind, params };
-    }
-    try {
-      await api('/api/alert', { league: state.league, ...body });
-      toast('Alert added. It is checked when the next hour’s prices arrive.');
-      if (window.Notification?.permission === 'default') Notification.requestPermission();
-      route();
-    } catch (err) { toast(err.message, true); }
-  };
-  const at = table([
-    { h: 'Kind', l: 1, f: r => `<span class="tag">${esc((d.alert_kinds || {})[r.kind || 'price'] || r.kind)}</span>` },
-    { h: 'Rule', l: 1, f: r => esc(r.description || `${(d.alert_fields || {})[r.field] || r.field} ${r.op} ${r.threshold}`) },
-    { h: 'Now', l: 1, f: r => !r.active ? '<span class="dim">Off</span>' : r.hot ? '<span class="gold">Holding now</span>' : 'Waiting', title: '“Holding now” means it has rung and its condition still holds; it rings again only after it clears' },
-    { h: '', f: r => `<button class="btn ghost" data-del="${r.id}" title="Delete this alert">✕</button>` },
-  ], d.alerts, { empty: 'No alerts yet. Add one above, or from an item’s window.' });
-  at.onclick = async e => { const b = e.target.closest('[data-del]'); if (b) { await api('/api/alert', { delete: +b.dataset.del }); route(); } };
-  al.append(form, at);
-  return al;
-}
-
 // A ledger table as a CSV file for a spreadsheet: the same rows, all of them. Saved on this machine, never uploaded.
 const exportLink = what => `<a href="${esc(withLeague('/api/export', { what }))}" download title="Save this table as a CSV file for a spreadsheet. It stays on this machine">Export</a>`;
 
@@ -1346,7 +1271,7 @@ async function viewLedger(main) {
       <span class="muted small" id="mfrom" style="align-self:center"></span>
       <label class="f">Note<input type="text" id="mn" placeholder="optional" style="width:160px"></label>
       <button class="btn primary">Add</button></div></form></section>
-    <section class="panel" style="margin-bottom:14px"><header><h2>Record an order you posted</h2></header><div class="body bar" style="margin:0">
+    <section class="panel" id="oform" style="margin-bottom:14px"><header><h2>Record an order you posted</h2></header><div class="body bar" style="margin:0">
       <label class="f">Item<input type="text" id="oi" list="items" placeholder="Start typing…" style="width:240px"></label>
       <div class="seg" id="oside"><button data-s="buy" class="on">Buying</button><button data-s="sell">Selling</button></div>
       <label class="f">Items<input type="number" id="oiu" min="1" step="1" title="The ratio as posted: this many items…"></label>
@@ -1354,7 +1279,7 @@ async function viewLedger(main) {
       <div class="seg" id="omkt"><button data-m="chaos" class="on">Chaos</button><button data-m="divine">Divine</button></div>
       <label class="f">Total items<input type="number" id="ou" min="0" step="any"></label>
       <label class="f">Gold paid<input type="number" id="og" min="0" step="any" placeholder="optional"></label>
-      <button class="btn primary" id="oadd">Add</button></div></section>
+      <button class="btn primary" id="oadd">Add</button></div><div class="body" style="padding-top:0">${ratioHelperHtml()}</div></section>
     <div class="grid" id="g"></div>`;
   let side = 'buy', editing = null;  // editing: the trade loaded into the form by its ✎ button
   const setSide = s => {
@@ -1435,7 +1360,13 @@ async function viewLedger(main) {
   };
   let oside = 'buy', omkt = 'chaos';
   $('#oside', main).onclick = e => { const s = e.target.dataset.s; if (s) { oside = s; main.querySelectorAll('#oside button').forEach(b => b.classList.toggle('on', b.dataset.s === s)); } };
-  $('#omkt', main).onclick = e => { const m = e.target.dataset.m; if (m) { omkt = m; main.querySelectorAll('#omkt button').forEach(b => b.classList.toggle('on', b.dataset.m === m)); } };
+  const setMarket = m => { omkt = m; main.querySelectorAll('#omkt button').forEach(b => b.classList.toggle('on', b.dataset.m === m)); };
+  $('#omkt', main).onclick = e => { const m = e.target.dataset.m; if (m) setMarket(m); };
+  // A ratio chosen in the helper fills this form's ratio and market; the item, side and count stay yours.
+  ratioHelper($('#oform .rh', main), r => {
+    $('#oiu', main).value = r.item_units; $('#ocu', main).value = r.currency_units; setMarket(r.market);
+    ($('#oi', main).value.trim() ? $('#ou', main) : $('#oi', main)).focus();
+  });
   $('#oadd', main).onclick = async () => {
     const row = state.market.find(r => r.name === $('#oi', main).value);
     if (!row) return toast('Pick an item from the list.', true);
@@ -1591,7 +1522,6 @@ async function viewLedger(main) {
   ], d.made, { empty: 'Nothing recorded. A sale records the merges it needs; record a merge you keep under "Record items you made" above.' });
   mt.onclick = e => { const b = e.target.closest('[data-del]'); if (b) post('/api/made', { delete: +b.dataset.del }); };
   mk.append(mt);
-  const al = alertsPanel(d, names);
   const cal = panel('How much of the flow your orders got', 'c12', '<span class="muted small">From the orders you recorded and their fills, against the volume that traded through your price. Flips use these shares where they exist.</span>');
   cal.append(table([
     { h: 'Item', l: 1, f: r => esc(r.name) }, { h: 'Market', l: 1, f: r => marketTag(r.market) },
@@ -1601,7 +1531,7 @@ async function viewLedger(main) {
     { h: 'What it means', l: 1, f: r => esc(r.reading) },
   ], d.fill_calibration || [], { empty: 'Record orders you post and their fills; the desk then measures how much of the flow you really get.' }));
   const [wealth, stash] = await Promise.all([wealthPanel(), stashPanel(names)]);
-  $('#g', main).append(ses, ord, cal, pos, wealth, stash, tr, mk, fee, rc, al, readingsPanel(names, 'c12'));
+  $('#g', main).append(ses, ord, cal, pos, wealth, stash, tr, mk, fee, rc, readingsPanel(names, 'c12'));
 }
 
 // ------------------------------------------------------------------ drawer
@@ -1626,16 +1556,12 @@ async function openItem(id, hours = 168) {
     </div>
     ${row.move != null ? `<p class="note">The model reads this item as moving about ±${(row.move * 100).toFixed(1)}% an hour for real, with prints bouncing ±${(row.noise * 100).toFixed(1)}% around that. ${row.z != null && Math.abs(row.z) >= 2 ? `The latest print was ${Math.abs(row.z).toFixed(1)} deviations ${row.z > 0 ? 'above' : 'below'} what the model expected.` : ''}</p>` : ''}
     <div class="bar"><div class="seg" id="rg">${[[48, '2 days'], [168, '7 days'], [720, '30 days']].map(([h, l]) => `<button data-h="${h}" class="${h === hours ? 'on' : ''}">${l}</button>`).join('')}</div>
-      <span class="grow"></span><button class="btn" id="tcItem" title="Is an offer for this item a good deal? (C)">${BI.check}Check an offer</button><button class="btn" id="watchBtn">${row.watched ? '★ Watching' : '☆ Watch'}</button></div>
+      <span class="grow"></span><button class="btn" id="watchBtn">${row.watched ? '★ Watching' : '☆ Watch'}</button></div>
     <div class="legend"><span><i style="background:var(--fair)"></i>Fair value</span><span title="How sure the model is about the value now. Not a forecast: single trades often land outside."><i style="background:color-mix(in srgb,var(--fair) 25%,transparent);height:8px"></i>How sure the model is</span><span><i style="background:var(--chaos)"></i>Chaos market, hourly average</span><span><i style="background:var(--divine)"></i>Divine market, hourly average</span><span><i style="background:color-mix(in srgb,var(--vol) 19%,transparent)"></i>Value traded</span></div>
     <div id="pc"></div>
     <h2 style="margin:18px 0 8px">Flip plans</h2><div class="orders" id="plans"></div>
     ${d.conversions.length ? `<h2 style="margin:18px 0 8px">Sets</h2><div class="orders">${d.conversions.map(c => `<div class="order"><b>${c.need} ${esc(c.name)}</b> → ${c.gives} ${esc(c.reward)}<div class="big">${pct(c.margin)}</div><span class="muted small">Costs ${money(c.cost)}, worth ${money(c.proceeds)}</span></div>`).join('')}</div>` : ''}
-    <h2 style="margin:18px 0 8px">Same league day, past leagues <span class="muted" style="font-weight:400">(${div ? 'in Divine' : 'in Chaos'})</span></h2><div id="lgl"></div><div id="lc"></div>
-    <h2 style="margin:18px 0 8px">Alert me when</h2>
-    <div class="bar"><select id="af">${Object.entries({ price: 'Fair value', chaos: 'Chaos-market price', divine: 'Divine-market price', premium: 'Divine premium', change_24h: '24h change' }).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select>
-      <select id="ao"><option value="above">rises above</option><option value="below">falls below</option></select>
-      <input type="number" id="at" step="any" placeholder="${row.price ?? ''}"><button class="btn" id="aa">Add alert</button><span class="muted small">Prices in Chaos; premium and change as fractions (0.1 = 10%).</span></div>`;
+    <h2 style="margin:18px 0 8px">Same league day, past leagues <span class="muted" style="font-weight:400">(${div ? 'in Divine' : 'in Chaos'})</span></h2><div id="lgl"></div><div id="lc"></div>`;
   drawChart($('#pc', drawer), {
     series: [
       { label: 'Fair value', color: css('--fair'), x: s.t, y: conv(s.fair), width: 2, bridge: true },
@@ -1653,71 +1579,17 @@ async function openItem(id, hours = 168) {
   if (cur.length) $('#lgl', drawer).innerHTML = leagueChart($('#lc', drawer), curve.curve, state.league, div ? 'price_div' : 'price', yf);
   else $('#lc', drawer).innerHTML = '<div class="muted">No league history for this item.</div>';
   $('.close', drawer).onclick = closeDrawer;
-  $('#tcItem', drawer).onclick = () => openCheck(s.name);
   $('#rg', drawer).onclick = e => { const h = +e.target.dataset.h; if (h) openItem(id, h); };
   $('#watchBtn', drawer).onclick = async () => { row.watched = !row.watched; await api('/api/watch', { league: state.league, item: s.id, on: row.watched }); $('#watchBtn', drawer).textContent = row.watched ? '★ Watching' : '☆ Watch'; };
-  $('#aa', drawer).onclick = async () => {
-    const threshold = $('#at', drawer).value; if (threshold === '') return toast('Enter a threshold.', true);
-    try {
-      await api('/api/alert', { league: state.league, item: s.id, field: $('#af', drawer).value, op: $('#ao', drawer).value, threshold: +threshold });
-      toast('Alert added. It fires when a new hour crosses the threshold.');
-      if (window.Notification?.permission === 'default') Notification.requestPermission();
-    }
-    catch (err) { toast(err.message, true); }
-  };
 }
 function closeDrawer() { $('#drawer').hidden = true; $('#drawer').innerHTML = ''; }
 
-// --------------------------------------------------------------- trade check
-// A small panel outside #main, so a refresh of the page under it never wipes what you typed.
-const VERDICT = { go: ['up', 'Go'], caution: ['gold', 'Caution'], 'no-go': ['down', 'No-go'] };
-function openCheck(item) {
-  let host = $('#tc');
-  if (!host) { host = document.createElement('aside'); host.id = 'tc'; document.body.append(host); }
-  const mkt = localStorage.tcMarket || 'chaos', side = localStorage.tcSide || 'buy';
-  const names = (state.market || []).map(r => r.name);
-  host.hidden = false;
-  host.innerHTML = `<form autocomplete="off">
-    <header><h2>Check an offer</h2><span class="grow"></span><span class="muted small"><kbd>Enter</kbd> check · <kbd>Esc</kbd> close</span><button type="button" class="btn ghost" data-x title="Close (Esc)">✕</button></header>
-    <label class="f">Item<input type="text" name="what" list="tcItems" placeholder="Start typing…" value="${esc(item || '')}"><datalist id="tcItems">${names.map(n => `<option value="${esc(n)}">`).join('')}</datalist></label>
-    <div class="row">
-      <div class="seg" data-g="side" title="Would you buy the item or sell it?">${[['buy', 'I buy'], ['sell', 'I sell']].map(([k, l]) => `<button type="button" data-v="${k}" class="${side === k ? 'on' : ''}">${l}</button>`).join('')}</div>
-      <div class="seg" data-g="market" title="Which market the offer is in">${[['chaos', 'Chaos market'], ['divine', 'Divine market']].map(([k, l]) => `<button type="button" data-v="${k}" class="${mkt === k ? 'on' : ''}">${l}</button>`).join('')}</div>
-    </div>
-    <div class="row"><label class="f">Items<input type="number" name="iu" min="1" step="1" placeholder="64"></label><span class="muted" style="padding-bottom:6px">for</span>
-      <label class="f"><span data-cur>${mkt === 'divine' ? 'Divine' : 'Chaos'}</span><input type="number" name="cu" min="1" step="1" placeholder="1"></label>
-      <label class="f">Stock (optional)<input type="number" name="stock" min="0" step="1" placeholder="on offer"></label></div>
-    <button class="btn primary">Check</button>
-    <div data-out></div></form>
-    ${ratioHelperHtml()}`;
-  const form = $('form', host), out = $('[data-out]', host);
-  const pick = g => $(`[data-g="${g}"] .on`, form).dataset.v;
-  form.onclick = e => {
-    if (e.target.closest('[data-x]')) return closeCheck();
-    const b = e.target.closest('[data-g] button'); if (!b) return;
-    b.parentNode.querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b));
-    localStorage[b.parentNode.dataset.g === 'side' ? 'tcSide' : 'tcMarket'] = b.dataset.v;
-    $('[data-cur]', form).textContent = pick('market') === 'divine' ? 'Divine' : 'Chaos';
-  };
-  form.onkeydown = e => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeCheck(); } };
-  form.onsubmit = async e => {
-    e.preventDefault();
-    const v = name => form.elements[name].value.trim();
-    if (!v('what') || !(+v('iu') > 0) || !(+v('cu') > 0)) { out.innerHTML = '<p class="muted">Give the item and both sides of the ratio, items first.</p>'; return; }
-    out.innerHTML = '<p class="muted">Checking…</p>';
-    try {
-      const r = await api('/api/check', { league: state.league, item: v('what'), market: pick('market'), side: pick('side'), item_units: Math.round(+v('iu')), currency_units: Math.round(+v('cu')), stock: v('stock') || null });
-      const [cls, word] = VERDICT[r.verdict] || ['muted', r.verdict];
-      out.innerHTML = `<div class="verdict ${cls}">${word} <span class="muted small">${esc(r.name)} at ${fmt(r.price)}${CUR.c} each${r.trusted ? '' : ' · this market barely trades'}</span></div>
-        ${offerLadder(r)}<ul>${r.reasons.map(x => `<li>${esc(x)}</li>`).join('')}</ul>`;
-    } catch (err) { out.innerHTML = `<p class="down">${esc(err.message)}</p>`; }
-  };
-  ratioHelper(host, form);
-  (item ? form.elements.iu : form.elements.what).focus();
-}
-// The ratio helper: a price per item in, the whole-number ratio to type out. It sits outside the
-// check form, so Enter in its fields and its buttons never send a check. The rounding is the server's
-// (/api/ratio), the same flip plans post with, so the page never searches ratios on its own.
+// ------------------------------------------------------------- ratio helper
+// The ratio helper: a price per item in, the whole-number ratio to type out. The rounding is the
+// server's (/api/ratio), the same flip plans post with, so the page never searches ratios on its own.
+// It is self-contained: ratioHelperHtml() is its markup, a folded <details>, and ratioHelper(box, onPick)
+// wires it, calling onPick({ item_units, currency_units, market }) when the player chooses a ratio. Its
+// fields are not form fields of the page around it, so Enter in them never submits anything.
 function ratioHelperHtml() {
   const cur = localStorage.rhCur === 'divine' ? 'divine' : 'chaos';
   return `<details class="rh"${localStorage.rhOpen === '1' ? ' open' : ''}><summary>Ratio helper <span class="muted small">a price each → the ratio to type</span></summary>
@@ -1727,8 +1599,8 @@ function ratioHelperHtml() {
       <label class="f">I can pay (optional)<input type="number" name="rpay" min="1" step="1" placeholder="${cur === 'divine' ? 'Divines' : 'Chaos'}"></label></div>
     <div data-rout></div></details>`;
 }
-function ratioHelper(host, form) {
-  const box = $('.rh', host), out = $('[data-rout]', box);
+function ratioHelper(box, onPick) {
+  const out = $('[data-rout]', box);
   const field = name => $(`input[name="${name}"]`, box);
   let answer = null, choices = [], pick = null, lots = 1, asked = 0, timer = null;
   const cur = () => $('[data-rc] .on', box).dataset.v;
@@ -1748,7 +1620,7 @@ function ratioHelper(host, form) {
         <button type="button" class="btn" data-lot="1" ${most != null && lots >= most ? 'disabled' : ''}>+</button>
         ${most != null ? `<span class="muted small">up to ${most} with what you hold and can pay</span>` : ''}</div>
       ${choices.length > 1 ? `<div class="rhalt"><span class="muted small">Choices</span>${choices.map((a, k) => `<button type="button" class="btn ghost${a === pick ? ' on' : ''}" data-alt="${k}" title="${a.kind === 'posted' ? 'The ratio flip plans would post' : a.kind === 'rounder' ? 'Smaller lots, further off' : 'Closer, in bigger lots'}">${a.currency_units} for ${a.item_units} <span class="dim">${a.error > 0 ? '+' : ''}${(a.error * 100).toFixed(1)}%</span></button>`).join('')}</div>` : ''}
-      <button type="button" class="btn" data-use>Check this offer</button>`;
+      <button type="button" class="btn" data-use title="Put this ratio and its market in the order form above">Use this ratio</button>`;
   };
   const ask = async () => {
     const price = field('rp').value.trim(), id = ++asked;
@@ -1765,9 +1637,13 @@ function ratioHelper(host, form) {
       render();
     } catch (err) { if (id === asked) { answer = null; out.innerHTML = `<p class="down">${esc(err.message)}</p>`; } }
   };
-  box.addEventListener('toggle', () => { localStorage.rhOpen = box.open ? '1' : ''; if (box.open) field('rp').focus(); });
+  // The price field takes the focus only when the player opens the helper: drawn already open (it remembers),
+  // it must not pull the page to it on every redraw, nor look to the poll like a field being typed in.
+  let opening = false;
+  $('summary', box).addEventListener('click', () => { opening = true; });
+  box.addEventListener('toggle', () => { localStorage.rhOpen = box.open ? '1' : ''; if (box.open && opening) field('rp').focus(); opening = false; });
   box.oninput = () => { clearTimeout(timer); timer = setTimeout(ask, 250); };
-  box.onkeydown = e => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeCheck(); } };
+  box.onkeydown = e => { if (e.key === 'Enter') e.preventDefault(); };
   box.onclick = e => {
     const b = e.target.closest('button'); if (!b) return;
     if (b.closest('[data-rc]')) {
@@ -1783,21 +1659,10 @@ function ratioHelper(host, form) {
       pick = choices[+b.dataset.alt];
       lots = 1; render();
     } else if (b.hasAttribute('data-use')) {
-      form.elements.iu.value = pick.item_units * lots; form.elements.cu.value = pick.currency_units * lots;
-      $(`[data-g="market"] [data-v="${cur()}"]`, form).click();  // the market's own handler relabels and remembers it
-      (form.elements.what.value.trim() ? $('.btn.primary', form) : form.elements.what).focus();
+      onPick({ item_units: pick.item_units * lots, currency_units: pick.currency_units * lots, market: cur() });
     }
   };
 }
-// Where a checked offer sits, dearest on top: both markets, fair value and its range, the plan's two
-// orders in the offer's market, and the offer. Neutral on purpose: the verdict above carries the colour.
-function offerLadder(r) {
-  if (!r.ladder?.length) return '';
-  return `<div class="ladder" aria-label="Where this offer sits">${r.ladder.map(row => `<div class="lr${row.offer ? ' me' : ''}">
-    <span>${esc(row.label)}${row.note || row.order ? `<span class="muted small"> · ${row.note ? esc(row.note) : ''}${row.order ? `${row.note ? ': ' : ''}${order(row.order, row.key === 'plan_buy')}` : ''}</span>` : ''}</span>
-    <b>${money(row.price)}</b></div>`).join('')}</div>`;
-}
-function closeCheck() { const host = $('#tc'); if (host) host.hidden = true; }
 
 // ----------------------------------------------------------- search string
 // A string for the game's search box that finds the given items and no other (searchstring.py). The
@@ -1844,7 +1709,7 @@ const TOUR = [
     <p>Two things to know before you trade:</p><ul>
     <li>The desk is one to two hours behind the game: an hour’s prices come out only after it ends. Check the live ratio in game before you commit.</li>
     <li>Flips are <b>resting orders</b>: you post a buy below the market and an offer above it, then wait for other players. A round usually takes hours, not minutes.</li></ul>` },
-  { page: 'desk', title: 'Desk', body: `<p>The hour at a glance: the Divine price, the best flips, sets worth completing, what moved, your watchlist and alerts that fired.</p>
+  { page: 'desk', title: 'Desk', body: `<p>The hour at a glance: the Divine price, the best flips, sets worth completing, what moved, and your watchlist.</p>
     <p>The top bar shows the league, its day, and how old the latest hour is. Switch prices between Chaos and Divine there. Every price shows its orb: a copper ring is Chaos, a blue ring is Divine.</p>` },
   { page: 'markets', title: 'Markets', body: `<p>Every traded item with its fair value and how sure the model is (±%). Most items have a Chaos market and a Divine market, and they pay different prices.</p>
     <p>Click an item for its chart and its flip plans. Star it to put it on your watchlist and in the hideout window. Press <kbd>/</kbd> to search.</p>` },
@@ -1855,10 +1720,11 @@ const TOUR = [
     <p>Mark ✓ or ✗ once you tried one in game, and add your own recipes and vendor prices at the bottom.</p>` },
   { page: 'ledger', title: 'Ledger', body: `<p>Record the trades you make and the orders you post, with the Gold they cost. This is what makes the desk yours:</p>
     <ul><li>It learns each item’s Gold fee from your records.</li><li>It learns how much of the market your orders really get, and flips get more realistic.</li>
-    <li>It tells you when an order should be re-priced, cancelled or collected.</li></ul><p>Sold essences you merged? Just record the sale: the ledger works out the merges from what it holds. Fix a mistake with ✎, set alerts, and start a session to see what you made per hour.</p>` },
+    <li>It tells you when an order should be re-priced, cancelled or collected.</li></ul><p>Sold essences you merged? Just record the sale: the ledger works out the merges from what it holds. Fix a mistake with ✎, and start a session to see what you made per hour.</p>` },
   { page: 'league', title: 'Planning and practice', body: `<ul><li><b>League start</b> (this page): what past leagues did from today’s league day, and when Divines were cheapest. You can also <b>rehearse a past league</b> here, hour by hour, without touching your real ledger.</li></ul>` },
-  { title: 'While you play', body: `<ul><li><kbd>H</kbd> opens the hideout window: top flips, watchlist and alerts in a small window that stays on top in Chrome, Edge and the Windows app. Run the game in windowed or borderless mode to see it over the game.</li>
-    <li><kbd>C</kbd> checks an offer from the in-game window: type the item and the ratio, and get go, caution or no-go.</li>
+  { title: 'While you play', body: `<ul><li><kbd>H</kbd> opens the hideout window: what the screen check read, your orders, top flips and your watchlist in a small window that stays on top in Chrome, Edge and the Windows app. Run the game in windowed or borderless mode to see it over the game.</li>
+    <li>With the screen check running, <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>F10</kbd> in game reads the order you are posting and records it in the Ledger. The desk passes no judgement on an order: check it against the live order book in game.</li>
+    <li>A price in mind but the exchange wants whole numbers? The ratio helper under “Record an order you posted” on the Ledger gives the ratio to type.</li>
     <li><kbd>?</kbd> brings this tour back.</li></ul>` },
 ];
 let tourStep = 0;
@@ -1898,7 +1764,7 @@ const SPEEDS = [[0, 'by hand'], [1, '1 game hour a minute'], [2, '2 game hours a
 function typing() {
   const a = document.activeElement;
   if (a && a.matches('input,select,textarea') && !a.closest('#practice')) return true;
-  return [...document.querySelectorAll('#main input, #main textarea, #drawer input, #tc input')]
+  return [...document.querySelectorAll('#main input, #main textarea, #drawer input')]
     .some(i => !['checkbox', 'radio', 'range'].includes(i.type) && i.value !== i.defaultValue);
 }
 let practiceStale = false;
@@ -1945,7 +1811,7 @@ function drawPractice() {
       <span class="pbtns">${[1, 6, 24].map(h => `<button class="btn" data-step="${h}" ${b.done ? 'disabled' : ''}>+${h} h</button>`).join('')}</span>
       <select id="pspeed" title="How fast the practice clock runs">${SPEEDS.map(([v, l]) => `<option value="${v}" ${+b.speed === v ? 'selected' : ''}>${l}</option>`).join('')}${SPEEDS.some(([v]) => v === +b.speed) ? '' : `<option selected value="${b.speed}">${b.speed} game hours a minute</option>`}</select>
       <button class="btn" id="pstop">Stop</button></div>
-    <div class="pline small"><span>${resultLine(practiceResult) || 'Practice profit appears after your first trade.'}</span><span class="grow"></span><span class="muted">Practice trades, orders and alerts go to a separate practice file, never your real ledger.</span></div>`;
+    <div class="pline small"><span>${resultLine(practiceResult) || 'Practice profit appears after your first trade.'}</span><span class="grow"></span><span class="muted">Practice trades, orders and the stash go to a separate practice file, never your real ledger.</span></div>`;
   bar.onclick = async e => {
     const step = e.target.closest('[data-step]');
     if (step) { step.disabled = true; try { practiceFrom(await api('/api/rehearsal/step', { hours: +step.dataset.step })); } catch (err) { toast(err.message, true); } }
@@ -2000,48 +1866,14 @@ function rehearsePanel() {
 }
 
 // ----------------------------------------------------------------- hideout
-// Fired alerts in the hideout window: a browser notification and/or the title read aloud, both opt-in.
-// Only events after the last one this window has seen; nothing is ever sent to the game.
-const ringing = { since: null, busy: false };
-const ringOn = key => localStorage[key] === '1';
-async function pollEvents() {
-  if (ringing.busy) return;
-  ringing.busy = true;
-  try {
-    const first = ringing.since == null;
-    const d = await api(withLeague('/api/events', { since: ringing.since ?? +(localStorage.hoLastEvent || 0) }));
-    // On opening, catch up silently unless this window has heard events before: old alerts are not news.
-    const fresh = first && !localStorage.hoLastEvent ? [] : d.events;
-    ringing.since = d.last; localStorage.hoLastEvent = d.last;
-    for (const e of fresh.slice(-3)) {
-      if (ringOn('hoNotify') && window.Notification?.permission === 'granted') new Notification(e.title, { body: e.body, icon: '/mark.svg', tag: 'vaal-' + e.id });
-      if (ringOn('hoSpeak') && window.speechSynthesis) speechSynthesis.speak(Object.assign(new SpeechSynthesisUtterance(e.title), { rate: 1.05 }));
-    }
-  } catch { /* the next poll tries again */ }
-  ringing.busy = false;
-}
-function ringControls() {
-  const box = document.createElement('div'); box.className = 'body small';
-  const notifyState = !window.Notification ? 'unsupported' : Notification.permission;
-  box.innerHTML = `<label style="display:flex;gap:7px;align-items:center"><input type="checkbox" data-ring="hoNotify" ${ringOn('hoNotify') && notifyState === 'granted' ? 'checked' : ''} ${notifyState === 'unsupported' || notifyState === 'denied' ? 'disabled' : ''}> Show a notification${notifyState === 'denied' ? ' <span class="dim small">(blocked in the browser’s site settings)</span>' : notifyState === 'unsupported' ? ' <span class="dim small">(this browser cannot)</span>' : ''}</label>
-    <label style="display:flex;gap:7px;align-items:center"><input type="checkbox" data-ring="hoSpeak" ${ringOn('hoSpeak') ? 'checked' : ''} ${window.speechSynthesis ? '' : 'disabled'}> Read its title aloud</label>`;
-  box.onchange = async e => {
-    const key = e.target.dataset.ring; if (!key) return;
-    let on = e.target.checked;
-    // The permission prompt only ever appears here, after your click.
-    if (key === 'hoNotify' && on && Notification.permission !== 'granted') on = (await Notification.requestPermission()) === 'granted';
-    e.target.checked = on; localStorage[key] = on ? '1' : '0';
-    if (key === 'hoSpeak' && on) speechSynthesis.speak(new SpeechSynthesisUtterance('Alerts will be read aloud.'));
-  };
-  return box;
-}
 // What the screen check read on its last presses, as the companion told the desk: the recognised lines
-// and what the desk understood, or why not. The desk keeps the last 10 in memory only. Recognised text
+// and what the desk understood, or why not; for an order, whether the record key wrote it or why not;
+// for a copied stack, what it is worth and what the stash list did. The desk keeps the last 10 in memory only. Recognised text
 // is untrusted, so every line goes through esc. A misread item name can be taught here: "when it reads
 // this, it means that item", saved in your ledger and used by the companion from its next press. An
 // understood reading can open the "posted" form (askPosted) with what the desk worked out: your own
 // amounts, the flip plan's order or the market ratio, in that order (`order` from the server).
-// A key as the companion names it, in the words on a keyboard: "<ctrl>+<alt>+<f9>" is Ctrl+Alt+F9.
+// A key as the companion names it, in the words on a keyboard: "<ctrl>+<alt>+<f10>" is Ctrl+Alt+F10.
 const keyWords = k => String(k || '').split('+').map(x => x.replace(/[<>]/g, '')).filter(Boolean).map(x => x.length > 1 ? x[0].toUpperCase() + x.slice(1) : x.toUpperCase()).join('+');
 // What the screen check says of itself (`screen` from the server): the one place the Windows app can
 // show that a press was heard, that a reading is on its way, or why there will be none.
@@ -2052,7 +1884,7 @@ function screenStateLine(sc) {
   if (sc.state === 'off') return ['down', `The screen check is off. ${sc.message || ''}`];
   if (sc.state === 'waiting') return ['muted', `The screen check is not listening yet. ${sc.message || ''}`];
   if (sc.state === 'reading') return ['gold', 'Key heard: reading the screen… The first reading after a start takes several seconds, later ones a second or two.'];
-  return ['gold', `Listening since ${time(sc.t)}. ${keyWords(sc.hotkey)} reads the offer on screen; ${keyWords(sc.record_hotkey)} also records it.${sc.stacks ? ' Ctrl+C in game values the stack under the cursor.' : ''}`];
+  return ['gold', `Listening since ${time(sc.t)}. ${keyWords(sc.record_hotkey)} reads the order on screen and records it in your Ledger.${sc.stacks ? ' Ctrl+C in game values the stack under the cursor.' : ''}`];
 }
 function readingsPanel(names, cls = '', compact = false) {
   const p = panel('What the screen check read', cls, '<button type="button" class="btn ghost small" data-rr title="Look for new readings">Refresh</button>');
@@ -2069,14 +1901,16 @@ function readingsPanel(names, cls = '', compact = false) {
       ${compact ? '' : `<div class="rdh"><b>${clock(r.t)}</b> <span class="muted">${r.kind === 'stack' ? 'Copied stack' : 'Screen'} · ${ago(r.t)}</span></div>`}
       ${r.said ? `<div>${compact ? '' : 'Understood: '}<b>${esc(r.said)}</b>${compact ? ` <span class="muted">· ${ago(r.t)}</span>` : ''}</div>` : ''}
       ${r.error ? `<div class="down">${esc(r.error)}${compact ? ` <span class="muted">· ${ago(r.t)}</span>` : ''}</div>` : ''}
+      ${(r.worth || []).map(x => `<div class="muted">${esc(x)}</div>`).join('')}${r.stash ? `<div>${esc(r.stash)}</div>` : ''}
+      ${r.note && !r.recorded ? `<div class="muted">${esc(r.note)}</div>` : ''}
       ${r.lines.length ? `<details class="rdl" data-lines="${r.id}"${open.has(r.id) ? ' open' : ''}><summary title="The lines the text recognition returned, for when a reading looks wrong">What it saw <span class="dim">(${r.lines.length} lines)</span></summary><pre class="ocr" title="Click a line to teach the desk which item it means.">${r.lines.map((l, i) => `<span data-line="${i}">${esc(l)}</span>`).join('\n')}</pre><button type="button" class="btn ghost small" data-copylines="${r.id}" title="Copy these lines, to paste them somewhere">Copy the lines</button></details>` : ''}
-      ${r.kind === 'screen' ? `<div class="bar" style="margin:0;gap:6px">${r.recorded ? '<span class="up" title="The record key wrote this order to your Ledger. Delete it under Orders if you did not post it.">✓ Recorded in your Ledger</span>' : r.order ? `<button type="button" class="btn small" data-post="${esc(JSON.stringify(r.order))}" title="Posted this order in game? Record it in your Ledger. Nothing is recorded until you press Record, and nothing is sent to the game.">Posted this order…</button>` : ''}${!compact || r.error ? `<button type="button" class="btn ghost small" data-teach="${r.id}" title="The recognition misread an item's name? Say which item it means.">Teach a name…</button>` : ''}</div>` : ''}
+      ${r.kind === 'screen' ? `<div class="bar" style="margin:0;gap:6px">${r.recorded ? `<span class="up" title="${esc(r.note || 'The record key wrote this order to your Ledger.')}">✓ Recorded in your Ledger</span><span class="muted">Not posted? Delete it under Orders.</span>` : r.order ? `<button type="button" class="btn small" data-post="${esc(JSON.stringify(r.order))}" title="Posted this order in game? Record it in your Ledger. Nothing is recorded until you press Record, and nothing is sent to the game.">Posted this order…</button>` : ''}${!compact || r.error ? `<button type="button" class="btn ghost small" data-teach="${r.id}" title="The recognition misread an item's name? Say which item it means.">Teach a name…</button>` : ''}</div>` : ''}
     </div>`;
   const draw = () => {
     const d = data;
     // The hideout window shows the last three and leaves the list of taught names to the Ledger page.
     const rows = compact ? d.readings.slice(0, 3) : d.readings;
-    body.innerHTML = `${rows.length ? rows.map(reading).join('') : `<p class="muted" style="margin:0">Nothing read yet. ${compact ? 'Press the screen check’s key in game.' : 'Press the screen check’s key in game (see “Screen check” in the README), or copy a stack with --stacks on.'}</p>`}
+    body.innerHTML = `${rows.length ? rows.map(reading).join('') : `<p class="muted" style="margin:0">Nothing read yet. ${compact ? 'Press the screen check’s record key in game.' : 'Press the screen check’s record key in game (see “Screen check” in the README), or copy a stack with --stacks on.'}</p>`}
       <datalist id="rdnames">${known.map(n => `<option value="${esc(n)}">`).join('')}</datalist>${compact ? '' : `
       <div class="muted" style="margin-top:8px">${d.corrections.length ? 'Names you taught it:' : 'No names taught yet.'} <span class="dim">Kept in your ledger; the screen check uses them from its next press.</span></div>
       ${d.corrections.map(c => `<div class="rdc">When it reads <code>${esc(c.text)}</code>, it means <b>${esc(c.item)}</b> <button type="button" class="btn ghost small" data-uncorrect="${esc(c.key)}" title="Delete this">✕</button></div>`).join('')}`}`;
@@ -2151,9 +1985,7 @@ const HO_LIQUID = [[0, 'any'], [20, '20+'], [100, '100+'], [500, '500+']];
 async function viewHideout(main) {
   const [d, f, led] = await Promise.all([loadDesk(), api(withLeague('/api/flips', { share: state.share, ...bankQuery() })), api(withLeague('/api/ledger'))]);
   const s = d.summary, watched = d.market.filter(r => r.watched);
-  main.innerHTML = `<div class="hotop"><div class="kpi"><span>${esc(s.league)}${s.league_day == null ? '' : ' · day ' + s.league_day} · ${state.practice ? 'practice' : ago(s.as_of + 3600)}</span><b data-divfrac role="button" tabindex="0" title="Parts of a Divine in Chaos, and a converter">Divine ${fmt(s.bridge)}${CUR.c}</b><i>${pct(s.bridge_change_24h)}</i></div>
-    <button class="btn" id="tcBtn" title="Is an offer in the order window a good deal?">${BI.check}Check <kbd>C</kbd></button></div>`;
-  $('#tcBtn', main).onclick = () => openCheck();
+  main.innerHTML = `<div class="hotop"><div class="kpi"><span>${esc(s.league)}${s.league_day == null ? '' : ' · day ' + s.league_day} · ${state.practice ? 'practice' : ago(s.as_of + 3600)}</span><b data-divfrac role="button" tabindex="0" title="Parts of a Divine in Chaos, and a converter">Divine ${fmt(s.bridge)}${CUR.c}</b><i>${pct(s.bridge_change_24h)}</i></div></div>`;
 
   // Orders: the ones that need something from you first; the rest are counted, not listed.
   const orders = led.orders || [], act = orders.filter(r => r.advice !== 'keep'), fine = orders.length - act.length;
@@ -2192,9 +2024,6 @@ async function viewHideout(main) {
   const wp = panel('Watchlist', '', `<span class="muted small">${watched.length || 'no'} item${watched.length === 1 ? '' : 's'}</span>`);
   wp.append(table([{ h: 'Item', l: 1, f: r => esc(r.name) }, { h: 'Price', f: r => money(r.price) }, { h: '24h', f: r => pct(r.change_24h, 0) }], watched, { empty: 'Star items in Markets.' }));
   main.append(fold(readingsPanel(d.market.map(r => r.name), '', true), 'read'), fold(op, 'orders'), fold(fp, 'flips'), fold(wp, 'watch', !watched.length));
-  if (d.events.length) { const ev = panel('Alerts', ''); ev.innerHTML += `<div class="body small">${d.events.slice(0, 5).map(e => `<div><b>${esc(e.title)}</b> <span class="muted">${ago(e.t)}</span></div>`).join('')}</div>`; main.append(fold(ev, 'alerts')); }
-  const rp = panel('When an alert fires', ''); rp.append(ringControls());
-  main.append(fold(rp, 'ring', true));
 }
 async function openHideout() {
   const url = '/?hideout=1';
@@ -2247,22 +2076,10 @@ async function poll(first) {
     const typing = wrote && (!!$('form.pend') || field);
     if (!typing) state.writes = s.writes;
     state.status = s; state.league ||= s.league; state.generation = s.generation;
-    announce(s.last_event);
-    if (changed && state.hideout) pollEvents();  // right after the hourly refresh
     if (changed) showIcons();
     if (first || changed || (wrote && !typing)) await route(); else if (!state.hideout && state.summary) renderTop();
     else if (!s.ready) route();
   } catch (err) { if (first) $('#main').innerHTML = `<div class="empty">${esc(err.message)}</div>`; }
-}
-// A fired alert reaches you even when the desk is in a background tab.
-function announce(event) {
-  if (!event) return;
-  const seen = +(localStorage.lastEvent || 0);
-  localStorage.lastEvent = Math.max(seen, event.id);
-  if (!seen || event.id <= seen) return;
-  toast(`${event.title} — ${event.body}`);
-  // The hideout window rings for itself, only if you turned that on there.
-  if (!state.hideout && window.Notification?.permission === 'granted') new Notification(event.title, { body: event.body, icon: '/mark.svg' });
 }
 // A new page fades in; refreshes and actions re-render in place without replaying it (see route).
 // The page still showing while the next one loads would replay its own entrance as soon as "enter"
@@ -2275,11 +2092,10 @@ function enterPage() {
 window.addEventListener('hashchange', () => { closeDrawer(); $('#main').scrollTop = 0; if (!state.hideout) enterPage(); route(); });
 window.addEventListener('keydown', e => {
   if (e.target.matches('input,select,textarea')) { if (e.key === 'Escape') e.target.blur(); return; }
-  if (e.key === 'Escape') { if (fractionsOpen()) closeFractions(); else if (searchStringOpen()) closeSearchString(); else if ($('#tc') && !$('#tc').hidden) closeCheck(); else if (tourOpen()) closeTour(); else closeDrawer(); }
+  if (e.key === 'Escape') { if (fractionsOpen()) closeFractions(); else if (searchStringOpen()) closeSearchString(); else if (tourOpen()) closeTour(); else closeDrawer(); }
   else if (e.ctrlKey || e.metaKey || e.altKey) return;
   else if (e.key === '?') { e.preventDefault(); if (!state.hideout) openTour(); }
   else if (e.key === 'h' || e.key === 'H') openHideout();
-  else if (e.key === 'c' || e.key === 'C') { e.preventDefault(); openCheck(); }
   else if (e.key === '/') { e.preventDefault(); if (!$('#q')) location.hash = '#/markets'; setTimeout(() => $('#q')?.focus(), 150); }
 });
 showIcons();
@@ -2287,4 +2103,3 @@ if (!state.hideout) enterPage();
 poll(true);
 setInterval(poll, 20000);
 if (windows) windows.onmessage = () => poll();
-if (state.hideout) { pollEvents(); setInterval(pollEvents, 60000); }
