@@ -22,7 +22,8 @@
     },
     "files": [
       "main.js",
-      "package.json"
+      "package.json",
+      "icon.ico"
     ],
     "extraResources": [
       {
@@ -31,6 +32,7 @@
       }
     ],
     "win": {
+      "icon": "icon.ico",
       "target": [
         "nsis"
       ],

@@ -58,6 +58,8 @@ npm start
 
 The installer is built by GitHub Actions on a Windows machine (`.github/workflows/windows-app.yml`), for every version tag and on request. It installs the Python libraries at the exact versions recorded in `uv.lock`, freezes the Python side with PyInstaller into `vaal-desk.exe`, checks that this program starts, serves the page, starts the screen check and stops, packs it with the window into the installer, and then starts the packed app once to see that it brings the desk up and stops it when closed. `vaal-desk.exe` is the whole command line: `vaal-desk.exe sync --all`, for example, works from a console in the app's `resources\vaal-desk` folder.
 
+The app's icon, on the installer, the program, the taskbar and the windows, is `desktop/icon.ico`, the desk's own mark from `vaalstreet/web/mark.svg`. When the mark changes, render it again to PNG at 16, 20, 24, 32, 40, 48, 64, 128 and 256 pixels with a transparent background, and pack those into one `icon.ico` (an icon file may hold PNG images).
+
 ## The desk
 
 | Page | What it answers |

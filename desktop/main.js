@@ -21,6 +21,9 @@ const READY = 'VAAL-DESK-READY';
 const FIRST_PORT = 3917;
 const PORTS_TRIED = 10;
 const LOG_KEPT = 200;
+// The desk's mark (vaalstreet/web/mark.svg) as the windows' icon. The packed program carries it
+// already; naming it here also shows it in the title bar and taskbar of a run from a checkout.
+const icon = path.join(__dirname, 'icon.ico');
 
 let desk = null;        // { child, url, dataDir }
 let mainWindow = null;
@@ -148,7 +151,7 @@ function keepInside(window) {
 function openMain() {
   mainWindow = new BrowserWindow({
     width: 1440, height: 900, minWidth: 700, minHeight: 500, backgroundColor: '#0d0c0b',
-    title: 'Vaal Street', webPreferences: pagePreferences,
+    title: 'Vaal Street', icon, webPreferences: pagePreferences,
   });
   keepInside(mainWindow);
   mainWindow.loadURL(desk.url);
@@ -164,7 +167,7 @@ function openHideout() {
     title: 'Vaal Street hideout', autoHideMenuBar: true, alwaysOnTop: true, skipTaskbar: false,
     // The page says every few seconds that it is open, which is what lets Ctrl+C in game be read; a
     // minimised or covered window must not have its timers slowed past the desk's limit.
-    webPreferences: { ...pagePreferences, backgroundThrottling: false },
+    icon, webPreferences: { ...pagePreferences, backgroundThrottling: false },
   });
   hideout.setAlwaysOnTop(true, 'screen-saver');
   keepInside(hideout);
