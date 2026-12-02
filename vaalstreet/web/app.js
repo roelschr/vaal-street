@@ -428,7 +428,7 @@ async function viewDesk(main) {
     }
     const acts = orderActions(led);
     const p = panel(`${act.length} order${act.length === 1 ? ' needs' : 's need'} you`, '', `<span class="muted small">${fine ? `${fine} more ${fine === 1 ? 'is' : 'are'} fine · ` : ''}</span><a href="#/ledger">All orders →</a>`,
-      '<p>The orders you recorded that need something from you now: re-price (with the ratio to post instead), cancel, or collect. Click the advice for its reason. The buttons record what you did in game; nothing is sent to the game. The orders that are fine are on the Ledger page.</p>');
+      '<p>The orders you recorded that need something from you now: re-price (with the ratio to post instead), cancel or collect, or check in game because the desk thinks more of it has filled. Click the advice for its reason. The buttons record what you did in game; nothing is sent to the game. The orders that are fine are on the Ledger page.</p>');
     p.style.marginBottom = '14px';
     const t = table([
       { h: 'Item', l: 1, f: r => itemCell({ id: r.item, name: r.name }, `${r.side === 'buy' ? 'buying' : 'selling'} ${ratioWords(r.side, r.item_units, r.currency_units, curWord(r.market === 'divine' ? 'Divine' : 'Chaos'))}`) },
@@ -500,7 +500,10 @@ function searchBox(box, f, draw) {
 function openFirst(e, main, draw) {
   if (e.key !== 'Enter') return;
   e.preventDefault(); draw();
-  $('#tbl tbody tr[data-n]', main)?.click();
+  const first = $('#tbl tbody tr[data-n]', main); if (!first) return;
+  // Out of the box, as after a click on the row: the next Escape closes the item's panel, and does not
+  // empty the search first.
+  e.target.blur(); first.click();
 }
 async function viewMarkets(main) {
   const d = await loadDesk(); renderTop();
@@ -1824,8 +1827,10 @@ function orderActions(d) {
   };
   return { post, buttons, onClick, repostLine, proposedLine, delButton };
 }
-// The orders that need something from you, and how many are fine.
-const needsYou = orders => orders.filter(r => r.advice !== 'keep');
+// The orders that need something from you: the ones with advice to act on, and the ones the desk
+// thinks have filled further, which you check in game and record. One rule for the Desk page and the
+// hideout window, so neither calls an order fine that the Ledger marks "may have filled".
+const needsYou = orders => orders.filter(r => r.advice !== 'keep' || r.proposed_fill > 0);
 
 async function viewLedger(main) {
   if (!state.summary) await loadDesk();
@@ -2476,17 +2481,17 @@ function fold(p, key, shut = false) {
 // and a short list of plans, each closable. While it is open, Ctrl+C in game counts stacks (see watchScreen). Details live on the desk's own pages.
 const HO_LIQUID = [[0, 'any'], [20, '20+'], [100, '100+'], [500, '500+']];
 async function viewHideout(main) {
-  const [d, f, led] = await Promise.all([loadDesk(), api(withLeague('/api/flips', { share: state.share, ...bankQuery() })), api(withLeague('/api/ledger'))]);
+  const [d, f, led] = await Promise.all([loadDesk(), api(withLeague('/api/flips', { share: state.share, ...bankQuery() })), api(withLeague('/api/ledger', { share: state.share }))]);
   const s = d.summary, watched = d.market.filter(r => r.watched);
   main.innerHTML = `<div class="hotop"><div class="kpi"><span>${esc(s.league)}${s.league_day == null ? '' : ' · day ' + s.league_day} · ${state.practice ? 'practice' : ago(s.as_of + 3600)}</span><b data-divfrac role="button" tabindex="0" title="Parts of a Divine in Chaos, and a converter">Divine ${fmt(s.bridge)}${CUR.c}</b><i>${pct(s.bridge_change_24h)}</i></div></div>`;
 
   // Orders: the ones that need something from you first; the rest are counted, not listed.
-  const orders = led.orders || [], act = orders.filter(r => r.advice !== 'keep'), fine = orders.length - act.length;
-  const op = panel('Your orders', '', `<span class="muted small">${orders.length ? `${act.length} to act on · ${fine} fine` : 'none recorded'}</span>`, '<p>The orders you recorded that need something from you: re-price, cancel or collect. Click the advice for its reason. The buttons record what you did in game (a fill, a re-price, a cancel, or that you collected); nothing is sent to the game. The orders that are fine are only counted.</p>');
+  const orders = led.orders || [], act = needsYou(orders), fine = orders.length - act.length;
+  const op = panel('Your orders', '', `<span class="muted small">${orders.length ? `${act.length} to act on · ${fine} fine` : 'none recorded'}</span>`, '<p>The orders you recorded that need something from you: re-price, cancel or collect, or check in game because the desk thinks more of it has filled. Click the advice for its reason. The buttons record what you did in game (a fill, a re-price, a cancel, or that you collected); nothing is sent to the game. The orders that are fine are only counted.</p>');
   const acts = orderActions(led);
   op.insertAdjacentHTML('beforeend', `<div class="body small hoorders">${act.map(r => `<div class="hoo"><div><b>${esc(r.name)}</b> <span class="muted">${r.side === 'buy' ? 'buying' : 'selling'} ${esc(ratioWords(r.side, r.item_units, r.currency_units, r.market === 'divine' ? 'Divine' : 'Chaos'))} · ${itemCount(r.filled)} of ${itemCount(r.units)} filled</span></div>
       <div>${adviceWord(r)}${r.suggest ? ` <span class="muted">→ ${ratioWords(r.side, r.suggest.item_units, r.suggest.currency_units, curWord(r.market === 'divine' ? 'Divine' : 'Chaos'))}</span>` : ''}</div>
-      <div class="muted why" hidden>${esc(adviceWhy(r))}</div>${acts.buttons(r, false)}</div>`).join('')
+      <div class="muted why" hidden>${esc(adviceWhy(r))}</div>${acts.proposedLine(r)}${acts.buttons(r, false)}</div>`).join('')
     || `<p class="muted" style="margin:0">${orders.length ? 'Nothing to do: every order you recorded is fine where it is.' : 'Record an order with the screen check’s record key, or “Posted…” on a plan, and the desk says here when to re-price, cancel or collect it.'}</p>`}</div>`);
   op.addEventListener('click', e => {
     const b = e.target.closest('[data-why]'); if (!b) return;

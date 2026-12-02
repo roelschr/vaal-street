@@ -283,6 +283,7 @@ html.icons :is(.sub,.small) .cur.d,html.icons body.hideout .cur.d{box-shadow:ins
 .rh{border-top:1px solid var(--line);padding-top:10px;display:grid;gap:10px}
 .rh summary{cursor:pointer;color:var(--title);font-weight:600}
 /* settings you choose once fold to a line that still says what they are */
+.fold{flex-basis:100%}
 .fold>summary{cursor:pointer;font-size:11px;color:var(--muted);padding-bottom:8px}
 .fold>summary:hover,.fold[open]>summary{color:var(--text)}
 .rh p{margin:0}
