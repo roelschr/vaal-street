@@ -193,6 +193,7 @@ def test_practice_trades_never_reach_the_real_ledger(archive_root, tmp_path):
     real.add_trade(NEW, ITEM, "buy", 1, 10.0, gold=50)  # a real fee: 50 Gold per unit of the orb
     real.add_fixed("recipe", [[ITEM, 2]], "Metadata/Items/Currency/CurrencyTestShard", 7)
     real.set("minutes_per_order", 3.0)
+    real_bridge = app.desk(NEW).bridge
     app.start_rehearsal({"league": NEW, "start_day": 1})
     assert app.ledger is not real and app.ledger.path == tmp_path / "rehearsal.sqlite"
     # Game facts and your settings come from the real ledger, read inside the rehearsal.
@@ -204,21 +205,20 @@ def test_practice_trades_never_reach_the_real_ledger(archive_root, tmp_path):
     assert real.watchlist(NEW) == [ITEM]
     assert app.ledger.positions(NEW) == {}, "practice starts empty"
     app.api_post("/api/trade", {"league": NEW, "item": ITEM, "side": "buy", "units": 100, "price": 10.0})
-    # Made and sold inside the same practice hour, so all three records carry one time.
-    app.api_post("/api/made", {"league": NEW, "inputs": [[ITEM, 10]], "output": OTHER, "gives": 2})
-    app.api_post("/api/trade", {"league": NEW, "item": OTHER, "side": "sell", "units": 2, "price": 60.0})
-    assert app.ledger.positions(NEW)[OTHER]["realized"] == pytest.approx(2 * 60 - 10 * 10)
-    app.api_post("/api/trade", {"delete": app.ledger.trades(NEW)[-1]["id"]})
-    app.api_post("/api/made", {"delete": app.ledger.made(NEW)[0]["id"]})
-    app.api_post("/api/session", {"league": NEW})
+    # A practice trade in the Divine market is counted at the practice hour's Divine price, not today's.
+    practice_bridge = app.desk(NEW).bridge
+    assert practice_bridge != real_bridge
+    answer = app.api_post("/api/trade", {"league": NEW, "item": OTHER, "side": "buy", "units": 2, "price": 0.5,
+                                         "market": "divine"})
+    assert answer["trade"]["price"] == pytest.approx(0.5 * practice_bridge)
+    app.api_post("/api/trade", {"delete": answer["trade"]["id"]})
     [practice_trade] = app.ledger.trades(NEW)
     assert practice_trade["t"] == app.rehearsal.hour + HOUR - 1, "stamped at the rehearsal's hour"
     app.rehearsal.step(24)
     result = app.stop_rehearsal()["result"]
     assert result["trades"] == 1
-    # The real ledger: only the trade made before, no session.
-    assert [t["units"] for t in real.trades(NEW)] == [1] and real.sessions(NEW) == []
-    assert real.made(NEW) == []
+    # The real ledger: only the trade made before.
+    assert [t["units"] for t in real.trades(NEW)] == [1]
     assert Ledger(tmp_path).trades(NEW)[0]["units"] == 1
     # A new rehearsal starts from an empty practice ledger.
     app.start_rehearsal({"league": NEW})

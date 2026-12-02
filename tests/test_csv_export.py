@@ -1,7 +1,7 @@
 """Saving the ledger's tables as CSV, against the shared synthetic archive's New league.
 
 Known answers for the records written here: 10 test orbs bought at 9 Chaos and 5 test cards at 1.5,
-the 5 cards turned into 1 orb, and 4 orbs sold at 12, leaving 7 orbs. One buy order for 10 orbs at
+and 4 orbs sold at 12. One buy order for 10 orbs at
 "5 for 1 Divine". A stash of 40 test orbs. Every number in a file must be the number the Ledger
 page's API answers for the same row.
 """
@@ -41,8 +41,6 @@ def records(server):
                  {"item": CARD, "side": "buy", "units": 5, "price": 1.5, "note": "+5 from a friend"},
                  {"item": ITEM, "side": "sell", "units": 4, "price": 12, "note": "@ the hideout"}):
         assert call(f"{server}/api/trade", {"league": NEW, **body})[0] == 200
-    assert call(f"{server}/api/made", {"league": NEW, "inputs": [[CARD, 5]], "output": ITEM, "gives": 1,
-                                       "note": "-turned in"})[0] == 200
     assert call(f"{server}/api/order", {"league": NEW, "item": ITEM, "side": "buy", "market": "divine",
                                         "currency_units": 1, "item_units": 5, "units": 10, "gold": 60})[0] == 200
     assert call(f"{server}/api/stash", {"league": NEW, "item": ITEM, "units": 40})[0] == 200
@@ -72,25 +70,13 @@ def test_trades_match_the_ledger(records):
     assert [r["Note"] for r in rows] == ["'" + NOTE, "'+5 from a friend", "'@ the hideout"]
 
 
-def test_positions_orders_made_and_stash_match_the_ledger(records):
+def test_orders_and_stash_match_the_ledger(records):
     ledger = call(f"{records}/api/ledger?league={NEW}")[1]
-    _, rows = get(records, "positions")
-    page = {p["id"]: p for p in ledger["positions"]}
-    assert {r["Item id"] for r in rows} == {ITEM}, "the cards were all used: the page lists no line for them"
-    orb = rows[0]
-    assert float(orb["Units"]) == page[ITEM]["units"] == 7
-    for header, key in (("Average cost (Chaos)", "average"), ("Fair value now (Chaos)", "mark"), ("Value (Chaos)", "value"),
-                        ("Unrealised (Chaos)", "unrealized"), ("Realised (Chaos)", "realized")):
-        assert float(orb[header]) == pytest.approx(page[ITEM][key]), header
-
     _, rows = get(records, "orders")
     assert len(rows) == 1
     order, shown = rows[0], ledger["orders"][0]
     assert (order["Item"], order["Side"], order["Market"], order["Status"]) == ("Test Orb", "buy", "Divine", shown["status"])
     assert (order["Ratio items"], order["Ratio currency"], order["Units"], order["Gold"]) == ("5", "1", "10.0", "60.0")
-
-    _, rows = get(records, "made")
-    assert [(r["Used"], r["Got"], r["Note"]) for r in rows] == [("5 Test Card", "1 Test Orb", "'-turned in")]
 
     stash = call(f"{records}/api/stash?league={NEW}")[1]["rows"][0]
     _, rows = get(records, "stash")
@@ -111,17 +97,19 @@ def test_an_empty_table_has_its_header(server):
 def test_bad_requests_and_other_sites_are_refused(records):
     status, _, body = fetch(f"{records}/api/export?what=passwords&league={NEW}")
     assert status == 400 and b"what must be one of" in body
+    for gone in ("positions", "made"):
+        assert fetch(f"{records}/api/export?what={gone}&league={NEW}")[0] == 400
     assert fetch(f"{records}/api/export?what=trades", {"Origin": "https://evil.example"})[0] == 403
     assert fetch(f"{records}/api/export?what=trades", {"Host": "evil.example"})[0] == 403, "DNS rebinding"
 
 
 def test_the_formula_guard():
-    text = export.text("made", [["2026-01-01T00:00:00Z", "=1+1", "+2", "@SUM(A1)"], ["", "-3 Orb", "\tx", "fine = ok"]])
+    text = export.text("orders", [["2026-01-01T00:00:00Z", "=1+1", "+2", "@SUM(A1)"], ["", "-3 Orb", "\tx", "fine = ok"]])
     rows = list(csv.reader(io.StringIO(text)))
     assert rows[1] == ["2026-01-01T00:00:00Z", "'=1+1", "'+2", "'@SUM(A1)"]
     assert rows[2] == ["", "'-3 Orb", "'\tx", "fine = ok"]
     # Numbers are numbers, not text: a loss of -5 Chaos stays -5.
-    assert list(csv.reader(io.StringIO(export.text("made", [[-5, None, 1.5, ""]]))))[1] == ["-5", "", "1.5", ""]
+    assert list(csv.reader(io.StringIO(export.text("orders", [[-5, None, 1.5, ""]]))))[1] == ["-5", "", "1.5", ""]
 
 
 def test_file_names():

@@ -105,6 +105,8 @@ input[type=number]{width:92px;font-family:var(--mono)}
 input[type=range],input[type=checkbox],input[type=radio]{accent-color:var(--accent)}
 input[type=range]{width:120px}
 label.f,div.f.ctl{display:flex;flex-direction:column;gap:3px;font-size:11px;color:var(--muted)}
+/* `hidden` must win over the display these set. */
+.panel[hidden],label.f[hidden],.btn[hidden]{display:none}
 /* Buttons have the game's cut corners. The frame is the button's own background and the
    face is drawn just inside it, because a clipped element cannot show a border on the cuts. */
 .btn{position:relative;isolation:isolate;background:linear-gradient(180deg,#7a5e33,#3e3019);border:0;clip-path:var(--cut);padding:6px 13px;cursor:pointer;font-weight:550;color:#eadcc0}
@@ -234,7 +236,7 @@ html.icons :is(.sub,.small) .cur.d,html.icons body.hideout .cur.d{box-shadow:ins
 .order{background:linear-gradient(180deg,#1d1812,#14110d);border:1px solid #3d3020;border-radius:2px;box-shadow:0 0 0 1px #000;padding:10px 12px}
 .order .big{font:500 14px var(--mono);margin:5px 0 2px;color:var(--accent-hi)}
 
-/* The ratio helper: folded under the Ledger's order form, so the form stays short. */
+/* The ratio helper: folded under the Ledger's record form, so the form stays short. */
 .rh{border-top:1px solid var(--line);padding-top:10px;display:grid;gap:10px}
 .rh summary{cursor:pointer;color:var(--title);font-weight:600}
 .rh p{margin:0}
@@ -282,10 +284,10 @@ body.hideout #main{padding:10px}
 body.hideout .panel{margin-bottom:10px;box-shadow:0 0 0 1px #000}
 body.hideout .panel::before,body.hideout .panel>header::after{display:none}
 body.hideout th,body.hideout td{padding:5px 8px}
-body.hideout .panel>header.fold{cursor:pointer;user-select:none}
-body.hideout .panel>header.fold h2::before{content:"▾";display:inline-block;width:14px;color:var(--muted)}
-body.hideout .panel.shut>header.fold h2::before{content:"▸"}
-body.hideout .panel.shut>:not(header){display:none}
+.panel>header.fold{cursor:pointer;user-select:none}
+.panel>header.fold h2::before{content:"▾";display:inline-block;width:14px;color:var(--muted)}
+.panel.shut>header.fold h2::before{content:"▸"}
+.panel.shut>:not(header){display:none}
 body.hideout .panel.shut{margin-bottom:6px}
 body.hideout .hotop{display:flex;gap:8px;align-items:stretch;margin-bottom:10px}
 body.hideout .hotop .kpi{flex:1;margin:0}

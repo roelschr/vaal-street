@@ -92,11 +92,10 @@ def test_the_minimum_skips_lines_and_says_what_it_skipped(desk):
     assert t["worth"] == pytest.approx(out["rows"][0]["worth"] + 29, abs=0.2), "the whole stash, skipped lines too"
 
 
-def test_your_measured_share_sets_the_time(desk):
-    out = check.stash_plan(desk, {ITEM: 100}, share_by_item={ITEM: {"chaos": [0.2, 4]}})
+def test_the_share_you_set_sets_the_time(desk):
+    out = check.stash_plan(desk, {ITEM: 100}, share=0.2)
     chaos = out["rows"][0]["chaos"]
-    assert chaos["units_per_hour"] == pytest.approx(0.2 * 0.35 * 1000) and chaos["share_source"] == "your fills, 4 orders"
-    assert out["rows"][0]["divine"]["share_source"] == "default 10%", "the Chaos market's share is not the Divine's"
+    assert chaos["units_per_hour"] == pytest.approx(0.2 * 0.35 * 1000) and chaos["share"] == 0.2
 
 
 def test_bad_settings_are_refused(desk):

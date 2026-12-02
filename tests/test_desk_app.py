@@ -65,115 +65,29 @@ def test_api_ledger_round_trip(server):
     assert call(f"{server}/api/alert", {"item": ITEM, "field": "price", "op": "above", "threshold": 1})[0] == 404, \
         "alerts are gone"
     ledger = call(f"{server}/api/ledger")[1]
-    position = ledger["positions"][0]
-    assert position["units"] == 10 and position["unrealized"] == pytest.approx((position["mark"] - 9) * 10, rel=1e-4)
-    assert ledger["watchlist"] == [ITEM] and "alerts" not in ledger
+    assert ledger["held"] == {ITEM: 10} and ledger["trades"][0]["name"] == "Test Orb"
+    # Only what the page and the hideout window use.
+    assert set(ledger) == {"league", "bridge", "held", "orders", "history", "trades"}
     assert next(r for r in call(f"{server}/api/desk")[1]["market"] if r["id"] == ITEM)["watched"]
 
 
 
-def test_api_sale_turns_in_the_card_set_it_needs(server):
-    """The synthetic archive's Test Card: 5 make 1 Test Orb. Known answers: 6 cards bought at 5; selling 1 orb at
-    20 turns in 5 of them (25), so it realises −5 and 1 card stays. A second orb has no cards behind it: it is
-    uncovered and realises its whole 20."""
-    from vaalstreet.ledger import recipe_key
-
-    assert call(f"{server}/api/trade", {"item": CARD, "side": "buy", "units": 6, "price": 5})[0] == 200
-    status, answer = call(f"{server}/api/trade", {"item": ITEM, "side": "sell", "units": 1, "price": 20})
-    assert status == 200 and answer["trade"]["uncovered"] is None
-    [merge] = answer["trade"]["merges"]
-    assert merge["name"] == "Test Orb" and merge["gives"] == 1
-    assert merge["inputs"] == [{"id": CARD, "name": "Test Card", "units": 5}]
-    status, answer = call(f"{server}/api/trade", {"item": ITEM, "side": "sell", "units": 1, "price": 20})
-    assert status == 200 and answer["trade"]["merges"] == [] and answer["trade"]["uncovered"] == 1
-    ledger = call(f"{server}/api/ledger")[1]
-    second, first = ledger["trades"][:2]  # newest first
-    assert [m["id"] for m in first["merges"]] == [merge["id"]] and second["uncovered"] == 1
-    assert ledger["made"][0]["sale"] == first["id"]
-    orb = next(p for p in ledger["positions"] if p["id"] == ITEM)
-    assert orb["realized"] == pytest.approx(-5 + 20)
-    assert next(p for p in ledger["positions"] if p["id"] == CARD)["units"] == 1
-    # The form's prefill. Test Shards make the orb too; the sale used the cards because only they were held.
-    assert {"inputs": [["Test Card", 5]], "gives": 1} in ledger["made_from"]["Test Orb"]
-    assert {"inputs": [["Test Shard", 20]], "gives": 1} in ledger["made_from"]["Test Orb"]
-    # Deleting the sale takes its merge along; "merge": false, or a set marked as not working, merges nothing.
-    for sale in (second, first):
-        assert call(f"{server}/api/trade", {"delete": sale["id"]})[0] == 200
-    assert call(f"{server}/api/ledger")[1]["made"] == []
-    status, answer = call(f"{server}/api/trade", {"item": ITEM, "side": "sell", "units": 1, "price": 20, "merge": False})
-    assert answer["trade"]["merges"] == [] and call(f"{server}/api/trade", {"delete": answer["trade"]["id"]})[0] == 200
-    assert call(f"{server}/api/recipe_check", {"key": recipe_key("set", [CARD, ITEM]), "status": "failed"})[0] == 200
-    status, answer = call(f"{server}/api/trade", {"item": ITEM, "side": "sell", "units": 1, "price": 20})
-    assert answer["trade"]["merges"] == [] and answer["trade"]["uncovered"] == 1
-
-
-def test_api_sale_of_divines_turns_nothing_in(server):
-    """Divines are money: selling ones you looted must not turn in cards you bought to trade. A recipe of your
-    own that makes them still prefills the form."""
-    assert call(f"{server}/api/recipe", {"kind": "recipe", "inputs": [["Test Card", 3]], "output": "Divine Orb"})[0] == 200
-    assert call(f"{server}/api/trade", {"item": CARD, "side": "buy", "units": 3, "price": 5})[0] == 200
-    status, answer = call(f"{server}/api/trade", {"item": "Divine Orb", "side": "sell", "units": 1, "price": 150})
-    assert status == 200 and answer["trade"]["merges"] == [] and answer["trade"]["uncovered"] == 1
-    assert call(f"{server}/api/ledger")[1]["made_from"]["Divine Orb"] == [{"inputs": [["Test Card", 3]], "gives": 1}]
-
-
-def test_api_order_fill_turns_in_the_card_set_it_needs(server):
-    assert call(f"{server}/api/trade", {"item": CARD, "side": "buy", "units": 10, "price": 5})[0] == 200
-    assert call(f"{server}/api/order", {"item": ITEM, "side": "sell", "market": "chaos", "currency_units": 30,
-                                        "item_units": 1, "units": 2})[0] == 200
-    order = call(f"{server}/api/ledger")[1]["orders"][0]
-    status, answer = call(f"{server}/api/order", {"fill": order["id"], "units": 1})
-    assert status == 200 and answer["trade"]["merges"][0]["inputs"][0]["units"] == 5
-    # "merge": false, as for a typed sale: the orb was looted, so the other 5 cards stay held.
-    status, answer = call(f"{server}/api/order", {"fill": order["id"], "units": 1, "merge": False})
-    assert status == 200 and answer["trade"]["merges"] == [] and answer["trade"]["uncovered"] == 1
-    assert next(p for p in call(f"{server}/api/ledger")[1]["positions"] if p["id"] == CARD)["units"] == 5
-
-
-def test_api_records_an_item_you_made_so_it_can_be_sold(server):
-    # 6 cards bought at 5 make 2 orbs that cost 15 each; one sold at 20 realises 5.
-    assert call(f"{server}/api/trade", {"item": CARD, "side": "buy", "units": 6, "price": 5})[0] == 200
-    assert call(f"{server}/api/made", {"inputs": [["No Such Thing", 1]], "output": ITEM})[0] == 400
-    assert call(f"{server}/api/made", {"inputs": [["test card", 6]], "output": ITEM, "gives": 2, "note": "set"})[0] == 200
-    status, answer = call(f"{server}/api/trade", {"item": ITEM, "side": "sell", "units": 1, "price": 20})
-    assert status == 200 and answer["trade"]["merges"] == [], "the orbs were made already: nothing to merge"
-    ledger = call(f"{server}/api/ledger")[1]
-    [made] = ledger["made"]
-    assert made["name"] == "Test Orb" and made["gives"] == 2 and made["note"] == "set"
-    assert made["inputs"] == [{"id": CARD, "name": "Test Card", "units": 6}]
-    orb = next(p for p in ledger["positions"] if p["id"] == ITEM)
-    assert orb["units"] == 1 and orb["average"] == pytest.approx(15) and orb["realized"] == pytest.approx(5)
-    assert ledger["totals"]["cost"] == pytest.approx(15) and ledger["totals"]["realized"] == pytest.approx(5)
-    # The orb that entry made is sold: deleting the entry would put the cards back and keep the sale's profit.
-    status, answer = call(f"{server}/api/made", {"delete": made["id"]})
-    assert status == 400 and "would leave a sale selling more than the ledger held" in answer["error"]
-    sale = next(t for t in ledger["trades"] if t["side"] == "sell")
-    assert call(f"{server}/api/trade", {"delete": sale["id"]})[0] == 200
-    assert call(f"{server}/api/made", {"delete": made["id"]})[0] == 200
-    assert call(f"{server}/api/ledger")[1]["made"] == []
-    # An item the ledger holds can be used even when neither the market nor the item export knows its id.
-    gone = "Metadata/Items/Currency/CurrencyNoLongerTraded"
-    assert call(f"{server}/api/trade", {"item": gone, "side": "buy", "units": 3, "price": 2})[0] == 200
-    assert call(f"{server}/api/made", {"inputs": [[gone, 3]], "output": ITEM})[0] == 200
-    assert call(f"{server}/api/ledger")[1]["made"][0]["inputs"][0]["id"] == gone
-
-
-def test_api_made_items_never_take_or_give_chaos_orbs(server):
-    """The ledger counts in Chaos and holds none. As an input it could never be held; as an output it would
-    become an item whose profit is never realised. Each case is refused with the trade to record instead."""
-    from vaalstreet.ingest import CHAOS
-
-    assert call(f"{server}/api/trade", {"item": CARD, "side": "buy", "units": 6, "price": 5})[0] == 200
-    for chaos in ("Chaos Orb", "chaos orb", CHAOS):
-        status, answer = call(f"{server}/api/made", {"inputs": [[chaos, 5]], "output": ITEM})
-        assert status == 400 and "record it as a trade, Bought" in answer["error"]
-        status, answer = call(f"{server}/api/made", {"inputs": [[CARD, 6]], "output": chaos, "gives": 40})
-        assert status == 400 and "record it as a trade, Sold" in answer["error"]
-        status, answer = call(f"{server}/api/made", {"inputs": [[CARD, 6], [chaos, 5]], "output": ITEM})
-        assert status == 400 and "Record the entry without them" in answer["error"]
-        assert "does not hold them" in answer["error"] and "holds 0" not in answer["error"]
-    ledger = call(f"{server}/api/ledger")[1]
-    assert ledger["made"] == [] and [p["id"] for p in ledger["positions"]] == [CARD], "nothing was written"
+def test_api_records_a_done_trade_in_either_market(server):
+    """A trade in the Chaos market is stored as typed. One in the Divine market is typed in Divines each and
+    stored in Chaos at the desk's Divine price now, as an order's fill is: 40 orbs for 2 Divines are
+    0.05 Divine each. Selling more than the ledger holds is allowed: it holds 50, and 60 are sold."""
+    bridge = call(f"{server}/api/ledger")[1]["bridge"]
+    status, answer = call(f"{server}/api/trade", {"item": ITEM, "side": "buy", "units": 10, "price": 9})
+    assert status == 200 and answer["trade"]["price"] == 9
+    status, answer = call(f"{server}/api/trade", {"item": ITEM, "side": "buy", "units": 40, "price": 0.05,
+                                                  "market": "divine"})
+    assert status == 200 and answer["trade"]["price"] == pytest.approx(0.05 * bridge)
+    assert call(f"{server}/api/trade", {"item": ITEM, "side": "buy", "units": 1, "price": 1, "market": "gold"})[0] == 400
+    assert call(f"{server}/api/ledger")[1]["held"] == {ITEM: 50}
+    assert call(f"{server}/api/trade", {"item": ITEM, "side": "sell", "units": 60, "price": 12})[0] == 200
+    assert call(f"{server}/api/ledger")[1]["held"] == {}, "the holding stops at zero"
+    status, answer = call(f"{server}/api/made", {"inputs": [[CARD, 5]], "output": ITEM})
+    assert status == 404, "items you made are gone"
 
 
 def test_api_edits_a_trade(server):
@@ -182,11 +96,11 @@ def test_api_edits_a_trade(server):
     wrong = call(f"{server}/api/ledger")[1]["trades"][0]  # newest first
     assert call(f"{server}/api/trade", {"edit": wrong["id"], "side": "sell"})[0] == 200
     ledger = call(f"{server}/api/ledger")[1]
-    assert ledger["trades"][0]["side"] == "sell" and ledger["positions"][0]["units"] == 6
-    assert ledger["positions"][0]["realized"] == pytest.approx(4 * (11 - 9))
-    right = ledger["trades"][1]
-    status, answer = call(f"{server}/api/trade", {"edit": right["id"], "units": 1})  # the sale of 4 would lose 3
-    assert status == 400 and "would leave a sale selling more than the ledger held" in answer["error"]
+    assert ledger["trades"][0]["side"] == "sell" and ledger["held"] == {ITEM: 6}
+    assert call(f"{server}/api/trade", {"edit": wrong["id"], "price": 12.5, "note": "typo"})[0] == 200
+    assert call(f"{server}/api/ledger")[1]["trades"][0]["price"] == 12.5
+    assert call(f"{server}/api/trade", {"delete": wrong["id"]})[0] == 200
+    assert call(f"{server}/api/ledger")[1]["held"] == {ITEM: 10}
 
 def test_server_refuses_other_sites_and_serves_the_app(server):
     assert call(f"{server}/api/status", headers={"Origin": "https://evil.example"})[0] == 403
@@ -200,35 +114,29 @@ def test_server_refuses_other_sites_and_serves_the_app(server):
         urllib.request.urlopen(f"{server}/%2e%2e/%2e%2e/pyproject.toml")
 
 
-def test_api_orders_sessions_and_recipe_checks(server):
+def test_api_orders_and_their_history(server):
     assert call(f"{server}/api/trade", {"item": ITEM, "side": "buy", "units": 10, "price": 9, "gold": 40})[0] == 200
     assert call(f"{server}/api/order", {"item": ITEM, "side": "buy", "market": "divine", "currency_units": 1,
                                         "item_units": 5, "units": 10, "gold": 60})[0] == 200
     ledger = call(f"{server}/api/ledger")[1]
     order = ledger["orders"][0]
     assert order["advice"] in {"keep", "re-price", "cancel"} and order["reason"] and order["name"]
-    assert ledger["gold_fees"][0]["gold_per_unit"] == 5 and ledger["gold_fees"][0]["trades"] == 2
-    assert call(f"{server}/api/order", {"fill": order["id"], "units": 10})[0] == 200
+    assert ledger["history"] == []
+    status, answer = call(f"{server}/api/order", {"fill": order["id"], "units": 10})
+    assert status == 200 and answer["trade"]["id"]
     ledger = call(f"{server}/api/ledger")[1]
-    assert ledger["orders"][0]["advice"] == "collect" and ledger["positions"][0]["units"] == 20
+    # Filled but not collected: still at the top, saying "collect".
+    assert ledger["orders"][0]["advice"] == "collect" and ledger["held"] == {ITEM: 20} and ledger["history"] == []
     assert call(f"{server}/api/order", {"id": order["id"], "status": "closed"})[0] == 200
+    ledger = call(f"{server}/api/ledger")[1]
+    assert ledger["orders"] == [] and [(o["id"], o["status"], o["name"]) for o in ledger["history"]] == \
+        [(order["id"], "closed", "Test Orb")]
     assert call(f"{server}/api/order", {"item": ITEM, "side": "up", "market": "chaos", "currency_units": 1,
                                         "item_units": 1, "units": 1})[0] == 400
+    status, answer = call(f"{server}/api/order", {"fill": order["id"], "units": 1})
+    assert status == 400
 
-    assert call(f"{server}/api/session", {"expected_per_hour": 12.5, "plan": {"flips": 3}})[0] == 200
-    assert call(f"{server}/api/session", {})[0] == 400, "one session at a time"
-    session = call(f"{server}/api/ledger")[1]["sessions"][0]
-    assert session["running"] and session["expected_per_hour"] == 12.5
-    assert call(f"{server}/api/session", {"stop": session["id"], "gold_earned": 1000})[0] == 200
-    assert not call(f"{server}/api/ledger")[1]["sessions"][0]["running"]
-
-    recipes = call(f"{server}/api/ledger")[1]["recipes"]
-    assert recipes and all(r["check"] is None for r in recipes)
-    key = next(r["key"] for r in recipes if r["key"].startswith("set:"))
-    assert call(f"{server}/api/recipe_check", {"key": key, "status": "confirmed", "note": "ok"})[0] == 200
-    after = call(f"{server}/api/ledger")[1]
-    assert next(r for r in after["recipes"] if r["key"] == key)["check"]["status"] == "confirmed"
-    assert after["recipe_checks"][0]["label"] != key
+    assert call(f"{server}/api/session", {})[0] == 404, "sessions are gone"
 
 
 def test_api_flips_filters_by_market_before_it_cuts_the_list(server):
@@ -310,16 +218,15 @@ def test_api_your_recipes_and_vendor_prices_with_their_checks(server):
     assert arb["fixed"][0]["check"] == "confirmed"
     failed = next(r for r in arb["loops"] if r["via"] == ["vendor"])
     assert failed["check"] == "failed" and failed["check_note"] == "vendor was out"
-    labels = {r["key"]: r["label"] for r in call(f"{server}/api/ledger")[1]["recipes"]}
-    assert labels[f"vendor:5*{CHAOS}>1*{ITEM}"] == "5 Chaos Orb buys 1 Test Orb"
+    # A wrong mark is cleared from its row: the recipe reads "not tried" again, whatever was marked before.
+    assert call(f"{server}/api/recipe_check", {"key": vendor_loop["recipe_key"], "status": "confirmed"})[0] == 200
+    assert call(f"{server}/api/recipe_check", {"clear": vendor_loop["recipe_key"]})[0] == 200
+    cleared = next(r for r in call(f"{server}/api/arbitrage")[1]["loops"] if r["via"] == ["vendor"])
+    assert cleared["check"] == "unchecked" and cleared["check_note"] == ""
 
     for f in arb["fixed"]:
         assert call(f"{server}/api/recipe", {"delete": f["id"]})[0] == 200
     assert call(f"{server}/api/arbitrage")[1]["fixed"] == []
-    # The checks outlive the recipes; they are named from their keys, never shown as raw keys.
-    checks = {c["key"]: c["label"] for c in call(f"{server}/api/ledger")[1]["recipe_checks"]}
-    assert checks[yours["recipe_key"]] == "2 Test Card + 1 Test Shard → 1 Test Orb"
-    assert all(":" not in label for label in checks.values())
 
 
 def test_api_recipe_takes_names_or_ids(server):
@@ -429,15 +336,6 @@ def test_every_plan_s_own_orders_are_kept_when_two_plans_share_a_market(flat_ser
                 "units": 4 * order["item_units"]})[0] == 200
     orders = call(f"{flat_server}/api/ledger")[1]["orders"]
     assert len(orders) == 6 and {o["advice"] for o in orders} == {"keep"}, [(o["side"], o["market"], o["reason"]) for o in orders]
-def test_api_ledger_shows_loot_apart_from_trading(server):
-    """Known answers: 10 orbs bought at 9, 12 sold at 11. The 10 realise 10 × (11 − 9) = 20 of trading; the 2
-    the ledger never saw realise 2 × 11 = 22 of loot. Realised is 42, of which loot 22."""
-    assert call(f"{server}/api/trade", {"item": ITEM, "side": "buy", "units": 10, "price": 9})[0] == 200
-    assert call(f"{server}/api/trade", {"item": ITEM, "side": "sell", "units": 12, "price": 11, "merge": False})[0] == 200
-    ledger = call(f"{server}/api/ledger")[1]
-    orb = next(p for p in ledger["positions"] if p["id"] == ITEM)
-    assert orb["realized"] == pytest.approx(42) and orb["loot"] == pytest.approx(22)
-    assert ledger["totals"]["realized"] == pytest.approx(42) and ledger["totals"]["loot"] == pytest.approx(22)
 def test_a_buy_order_knows_the_sell_order_its_plan_pairs_it_with(server):
     """A flip is two orders. Known answer: a buy order comes back with the sell order of the best plan that buys
     this item in the order's market, and the market that plan sells in; a sell order has none, and neither has
