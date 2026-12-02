@@ -27,6 +27,11 @@ def no_proxy(monkeypatch):
     monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
 
 
+def hideout(url, open=True):
+    """What a hideout page says of itself; the record key works only while one is open."""
+    call(f"{url}/api/hideout", {"id": "state-test", "open": open})
+
+
 def state_of(url):
     return call(f"{url}/api/readings")[1]["screen"]
 
@@ -105,6 +110,9 @@ class TellingDesk:
 
     def names(self):
         return "New", ["Test Orb", "Chaos Orb", "Divine Orb"]
+
+    def hideout_open(self):
+        return True
 
     def reading(self, report):
         self.readings.append(report)
@@ -220,6 +228,7 @@ def test_the_companion_says_it_listens_and_stops(server, tmp_path, monkeypatch):
     # An older version saved its read-only key here; it is ignored without a word.
     screen.save_settings(tmp_path, {"hotkey": "<ctrl>+<alt>+<f9>"})
     keys, gate, worker = run_companion(server, tmp_path, monkeypatch, capture, recognise)
+    hideout(server)
     try:
         assert state_of(server)["warning"] is None
         # Off Windows there is no clipboard: the companion carries on with the record key alone.
@@ -234,6 +243,7 @@ def test_the_companion_says_it_listens_and_stops(server, tmp_path, monkeypatch):
         assert "couldn't read an amount" in row["message"], "no amounts typed: not recorded, and why"
     finally:
         go_on.set()
+        hideout(server, open=False)
         gate.stop()
         worker.join(10)
     assert not worker.is_alive()
@@ -270,13 +280,16 @@ def test_a_reading_that_fails_does_not_leave_the_page_on_reading(server, tmp_pat
         raise ValueError("the recognition broke")
 
     keys, gate, worker = run_companion(server, tmp_path, monkeypatch, lambda: "image", recognise)
+    hideout(server)
     try:
         keys.listener.hotkeys[screen.DEFAULT_RECORD_HOTKEY]()
         assert wait_for(lambda: call(f"{server}/api/readings")[1]["readings"])  # the press shows, with its reason
         assert wait_for(lambda: state_of(server)["state"] == "listening")
         keys.listener.hotkeys[screen.DEFAULT_RECORD_HOTKEY]()  # and the next press is still heard
         assert wait_for(lambda: len(call(f"{server}/api/readings")[1]["readings"]) == 2)
+        assert all("could not be read" in r["message"] for r in call(f"{server}/api/readings")[1]["readings"])
     finally:
+        hideout(server, open=False)
         gate.stop()
         worker.join(10)
 

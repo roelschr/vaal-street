@@ -39,7 +39,9 @@ rather than guessing.
 The companion also counts a stack you copy in game with the game's own copy key into your stash
 list, while a hideout window of the desk is open, and only where it can: under Windows Python. That
 reads the clipboard, not the screen, once per press, and lives in `clipboard.py`. Both keys go
-through one `PressGate`, so only one read runs at a time.
+through one `PressGate`, so only one read runs at a time. Both work only while a hideout window of
+the desk is open: the desk is asked before each read (`hideout_open`), and with none open the record
+key takes no screenshot and the page says to open one.
 
 The optional libraries (`pip install "vaalstreet[screen]"`) are imported only when the companion
 starts, so the rest of the package never needs them.
@@ -78,6 +80,7 @@ SETTINGS_FILE = "screen.json"
 NAME_CUTOFF = 0.85
 NAME_MARGIN = 0.06
 LABELS = ("iwant", "ihave")
+NO_HIDEOUT = "Not recorded: the record key works while the hideout window is open. Open it, then press the key again."
 TRY_AGAIN = "press the key again, or record the order by hand on the desk's Ledger page."
 INSTALL = ('The screen check needs its optional libraries. On Windows, in the Python you run it with:\n'
            '    pip install "vaalstreet[screen]"\n'
@@ -410,8 +413,8 @@ class DeskClient:
         query = {"item": item, "units": f"{units:g}"} | ({"league": self.league} if self.league else {})
         return self._call("/api/worth?" + urllib.parse.urlencode(query))
 
-    def stacks_wanted(self) -> bool:
-        """Whether the desk wants a Ctrl+C in game read now: true while a hideout window is open."""
+    def hideout_open(self) -> bool:
+        """Whether the desk wants the companion's keys read now: true while a hideout window is open."""
         return self._call("/api/hideout").get("open") is True
 
     def set_stash(self, item: str, units: float, league: str) -> dict:
@@ -455,6 +458,18 @@ def tell_desk(desk, report: dict) -> bool:
     except RuntimeError:
         return False
     return True
+
+
+def hideout_open(desk) -> bool:
+    """True if a hideout window of the desk is open, which is when the companion's keys work. A desk
+    that says no, cannot be asked, or does not know the question means no: nothing is read then."""
+    ask = getattr(desk, "hideout_open", None)
+    if ask is None:
+        return False
+    try:
+        return ask() is True
+    except Exception:
+        return False
 
 
 def tell_state(desk, state: str, message: str | None = None, **keys) -> bool:
@@ -520,7 +535,16 @@ def handle_press(capture: Callable[[], object], recognise: Callable[[object], li
     worked, in one sentence (`press_report`): the order recorded, or what to do now. The app has no
     console, so a press that fails must say so on the page. Returns what was read, or None when
     nothing could be.
+
+    The key works while a hideout window of the desk is open, as the copy key does (`clipboard.py`):
+    the desk is asked first, and with none open no screenshot is taken. Unlike a copy, this key is
+    pressed only on purpose, so the page says what to do.
     """
+    if not hideout_open(desk):
+        say("  No hideout window is open, so the screen was not read. Open the hideout window (H on the "
+            "desk's page), then press the key again.")
+        tell_desk(desk, press_report("screen", False, NO_HIDEOUT))
+        return None
     try:
         image = capture()
         lines = recognise(image)
@@ -852,7 +876,7 @@ def run(root: Path, desk_url: str = DEFAULT_DESK, league: str | None = None,
     The game's own copy key also counts the stack under the cursor into the stash list, while a hideout
     window is open (`clipboard.py`). Where the clipboard cannot be read, off Windows, that is said once
     and the record key works as before: the stack check is a part of the companion, not a reason to
-    stop it. The record key does not wait for the hideout window: it is pressed only on purpose.
+    stop it. The record key waits for the hideout window too (`handle_press`).
     """
     mss, keyboard, RapidOCR = load_libraries()
     if do_calibrate:
@@ -871,7 +895,8 @@ def run(root: Path, desk_url: str = DEFAULT_DESK, league: str | None = None,
              if area else "your whole main screen")
     print(f"Screen check for {league_name}, talking to the desk at {desk.base_url}.")
     record_hotkey = record_hotkey or settings.get("record_hotkey") or DEFAULT_RECORD_HOTKEY
-    print(f"Each press of {record_hotkey} takes one screenshot of {where}, reads the order you are placing, and "
+    print(f"While the desk's hideout window is open, each press of {record_hotkey} takes one screenshot of {where}, "
+          "reads the order you are placing, and "
           "records it in your Ledger with the amounts you typed and its Gold.")
     print("Press it when you post the order; you still post it yourself. The screenshot stays in memory and is "
           "dropped after the reading. Nothing is sent to the game.")

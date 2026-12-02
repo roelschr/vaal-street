@@ -8,7 +8,7 @@ writes the stack to the stash list on the desk, so the list fills without typing
 It works while a hideout window of the desk is open, and only then. There is no other switch: a
 switch to find first is why a Ctrl+C once seemed to do nothing, and the hideout window is what a
 player opens for a trading session anyway, and where the stash count shows. The companion asks the
-desk before every read (`DeskClient.stacks_wanted`); the desk knows from the hideout page itself,
+desk before every read (`DeskClient.hideout_open`); the desk knows from the hideout page itself,
 which says so every few seconds and once more when it closes.
 
 GGG's rules for tools that read the clipboard shape the design, as they do for the screen check
@@ -60,7 +60,7 @@ import re
 import time
 from typing import Callable
 
-from vaalstreet.screen import DeskUnreachable, press_report, tell_desk
+from vaalstreet.screen import DeskUnreachable, hideout_open, press_report, tell_desk
 
 # The game's copy key. Ctrl+Alt+C, the copy with advanced details, holds the same two keys and
 # copies the same header, so it counts too.
@@ -270,13 +270,7 @@ def wait_changed(sequence: Callable[[], int], since: int, timeout: float = WAIT,
 
 def wanted(desk) -> bool:
     """True if the desk wants copies counted now: a hideout window is open. Anything else is no."""
-    ask = getattr(desk, "stacks_wanted", None)
-    if ask is None:
-        return False
-    try:
-        return ask() is True
-    except Exception:
-        return False
+    return hideout_open(desk)
 
 
 def handle_copy(clip, since: int, desk, say: Callable[[str], None] = print,
