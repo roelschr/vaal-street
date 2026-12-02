@@ -625,11 +625,8 @@ class App:
     def _league_day(book: LeagueBook, league: str) -> int | None:
         """The league's day, or None while its first hour is not on disk: "day N" would then be counted
         from the wrong place."""
-        def day() -> int | None:
-            info = next((l for l in book.leagues() if l["league"] == league), None)
-            return book.day_of(league) if info and not info["truncated"] else None
-
-        return book.remember(("league_day", league), day)
+        info = next((l for l in book.remember(("leagues",), book.leagues) if l["league"] == league), None)
+        return book.remember(("day_of", league), lambda: book.day_of(league)) if info and not info["truncated"] else None
 
     def api_item(self, q: dict) -> dict:
         desk = self.desk(q.get("league"))
@@ -819,28 +816,33 @@ class App:
 
     @staticmethod
     def _league(book: LeagueBook, league: str, q: dict) -> dict:
-        """The League start page's answer, and the Desk page's two playbook tables. The book keeps it
-        (`LeagueBook.remember`): on a full archive it takes over a second, mostly the launch day and the
-        meta shifts, and the Desk page asks for it on every visit."""
+        """The League start page's answer, and the Desk page's two playbook tables.
+
+        The book keeps each part by what that part depends on (`LeagueBook.remember`). On a full archive
+        the whole answer takes over a second, mostly the launch day and the meta shifts, and neither
+        depends on the horizon or the unit, so changing those on the page costs the playbook and the
+        standing alone. The Desk page asks for the answer on every visit."""
         unit, launch_unit = q.get("unit", "divine"), q.get("launch_unit", "chaos")
         horizon, max_day, launch_rows = int(q.get("horizon", 7)), int(q.get("max_day", 90)), int(q.get("launch_rows", 150))
         day = int(q["day"]) if q.get("day") else None
-
-        def answer() -> dict:
-            info = next((l for l in book.leagues() if l["league"] == league), None)
-            out = {"leagues": book.leagues(), "league": league, "day": book.day_of(league),
-                   "truncated": bool(info and info["truncated"]),
-                   "precedents": book.precedents(league), "divine": book.divine_curve(max_day)}
-            out["playbook"] = book.playbook(league, horizon, unit=unit, day=day)
-            out["standing"] = book.standing(league, unit=unit)
-            out["divine_outlook"] = book.divine_outlook(league)
-            out["family"] = book.family_of(league)
-            out["divine_timing"] = book.divine_timing(league)
-            out["meta"] = book.meta(league)
-            out["launch"] = book.launch(league, unit=launch_unit, limit=launch_rows)
-            return out
-
-        return book.remember(("league", league, unit, horizon, day, max_day, launch_unit, launch_rows), answer)
+        keep = book.remember
+        leagues = keep(("leagues",), book.leagues)
+        info = next((l for l in leagues if l["league"] == league), None)
+        return {
+            "leagues": leagues, "league": league, "day": keep(("day_of", league), lambda: book.day_of(league)),
+            "truncated": bool(info and info["truncated"]),
+            "precedents": keep(("precedents", league), lambda: book.precedents(league)),
+            "divine": keep(("divine_curve", max_day), lambda: book.divine_curve(max_day)),
+            "playbook": keep(("playbook", league, horizon, unit, day),
+                             lambda: book.playbook(league, horizon, unit=unit, day=day)),
+            "standing": keep(("standing", league, unit), lambda: book.standing(league, unit=unit)),
+            "divine_outlook": keep(("divine_outlook", league), lambda: book.divine_outlook(league)),
+            "family": keep(("family_of", league), lambda: book.family_of(league)),
+            "divine_timing": keep(("divine_timing", league), lambda: book.divine_timing(league)),
+            "meta": keep(("meta", league), lambda: book.meta(league)),
+            "launch": keep(("launch", league, launch_unit, launch_rows),
+                           lambda: book.launch(league, unit=launch_unit, limit=launch_rows)),
+        }
 
     def api_cross_league(self, q: dict) -> dict:
         book, league, days = self.book(), q.get("league") or self.default_league(), int(q.get("days", 7))

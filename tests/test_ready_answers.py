@@ -177,7 +177,18 @@ def test_the_league_answer_is_kept_by_its_book_and_made_again_for_a_new_hour(arc
     queries, real = [], LeagueBook._rows
     monkeypatch.setattr(LeagueBook, "_rows", lambda self, *a, **k: queries.append(1) or real(self, *a, **k))
     assert _plain(app.api_league(q)) == first and not queries, "the second ask read the archive again"
-    assert _plain(app.api_league({"horizon": "3", "unit": "chaos"})) != first and queries, "another question is another answer"
+    other = _plain(app.api_league({"horizon": "3", "unit": "chaos"}))
+    assert other != first and queries, "another question is another answer"
+    # Each part is kept by what it depends on: the launch day and the meta shifts, which are most of the
+    # work, know nothing of the horizon or the unit, so another horizon asks only for its playbook.
+    assert other["launch"] == first["launch"] and other["meta"] == first["meta"]
+    assert other["playbook"] != first["playbook"] and other["standing"] != first["standing"]
+    asked, real_keep = [], LeagueBook.remember
+    monkeypatch.setattr(LeagueBook, "remember", lambda self, key, make: real_keep(
+        self, key, lambda: asked.append(key[0]) or make()))
+    assert _plain(app.api_league({"horizon": "14", "unit": "divine"}))["playbook"] != first["playbook"]
+    assert asked == ["playbook"]
+    monkeypatch.setattr(LeagueBook, "remember", real_keep)
     book = app.book()
     app._invalidate()  # a new hour
     queries.clear()
