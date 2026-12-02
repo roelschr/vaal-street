@@ -283,7 +283,7 @@ html.icons :is(.sub,.small) .cur.d,html.icons body.hideout .cur.d{box-shadow:ins
 .rh{border-top:1px solid var(--line);padding-top:10px;display:grid;gap:10px}
 .rh summary{cursor:pointer;color:var(--title);font-weight:600}
 /* settings you choose once fold to a line that still says what they are */
-.fold{flex-basis:100%}
+details.fold{flex-basis:100%}
 .fold>summary{cursor:pointer;font-size:11px;color:var(--muted);padding-bottom:8px}
 .fold>summary:hover,.fold[open]>summary{color:var(--text)}
 .rh p{margin:0}
@@ -336,6 +336,12 @@ body.hideout th,body.hideout td{padding:5px 8px}
 .panel.shut>header.fold h2::before{content:"▸"}
 .panel.shut>:not(header){display:none}
 body.hideout .panel.shut{margin-bottom:6px}
+/* a hideout section moves: drag its header, or use its grip (six dots, drawn so that no font is needed) */
+.grip{flex:none;width:14px;height:18px;padding:0;border:0;cursor:grab;opacity:.5;background:radial-gradient(circle,var(--muted) 1.1px,transparent 1.5px) 0 0/7px 6px}
+.grip:hover,.grip:focus-visible{opacity:1}
+.grip:focus-visible{outline:1px solid var(--accent-hi);outline-offset:2px}
+body.hideout .panel.moving{box-shadow:0 0 0 1px var(--accent),0 8px 24px #000a}
+body.moving-section,body.moving-section *{cursor:grabbing!important;user-select:none}
 body.hideout .hotop{display:flex;gap:8px;align-items:stretch;margin-bottom:10px}
 body.hideout .hotop .kpi{flex:1;margin:0}
 body.hideout .hobar{gap:10px;margin:0;padding:6px 8px;border-bottom:1px solid var(--line)}
