@@ -92,11 +92,10 @@ def test_the_minimum_skips_lines_and_says_what_it_skipped(desk):
     assert t["worth"] == pytest.approx(out["rows"][0]["worth"] + 29, abs=0.2), "the whole stash, skipped lines too"
 
 
-def test_your_measured_share_sets_the_time(desk):
-    out = check.stash_plan(desk, {ITEM: 100}, share_by_item={ITEM: {"chaos": [0.2, 4]}})
+def test_the_share_you_set_sets_the_time(desk):
+    out = check.stash_plan(desk, {ITEM: 100}, share=0.2)
     chaos = out["rows"][0]["chaos"]
-    assert chaos["units_per_hour"] == pytest.approx(0.2 * 0.35 * 1000) and chaos["share_source"] == "your fills, 4 orders"
-    assert out["rows"][0]["divine"]["share_source"] == "default 10%", "the Chaos market's share is not the Divine's"
+    assert chaos["units_per_hour"] == pytest.approx(0.2 * 0.35 * 1000) and chaos["share"] == 0.2
 
 
 def test_bad_settings_are_refused(desk):
@@ -106,11 +105,11 @@ def test_bad_settings_are_refused(desk):
         check.stash_plan(desk, {ITEM: 1}, min_value=-5)
 
 
-def test_the_api_plans_the_stash_and_the_ledger(flat_server):
+def test_the_api_plans_the_stash(flat_server):
     assert call(f"{flat_server}/api/stash", {"league": NEW, "item": "Test Orb", "units": 100})[0] == 200
     assert call(f"{flat_server}/api/stash", {"league": NEW, "item": "Test Card", "units": 10})[0] == 200
     status, out = call(f"{flat_server}/api/stash_plan?league={NEW}&reach=0.35&min_value=20")
-    assert status == 200 and out["source"] == "stash" and out["reaches"] == list(PATIENCE)
+    assert status == 200 and out["reaches"] == list(PATIENCE)
     assert [r["id"] for r in out["rows"]] == [ITEM] and out["skipped"]["lines"] == 1
     assert out["rows"][0]["chaos"]["order"]["item_units"] == 1 and out["orders"] == []
     # A posted sell order is listed, so the line can say it is posted.
@@ -118,8 +117,6 @@ def test_the_api_plans_the_stash_and_the_ledger(flat_server):
                                              "currency_units": 10, "item_units": 1, "units": 100})[0] == 200
     out = call(f"{flat_server}/api/stash_plan?league={NEW}")[1]
     assert out["reach"] == check.DEFAULT_REACH and len(out["orders"]) == 1 and out["orders"][0]["side"] == "sell"
-    status, out = call(f"{flat_server}/api/stash_plan?league={NEW}&source=ledger")
-    assert status == 200 and out["source"] == "ledger" and out["rows"] == []
     status, out = call(f"{flat_server}/api/stash_plan?league={NEW}&reach=0.3")
     assert status == 400 and "reach" in out["error"]
     status, out = call(f"{flat_server}/api/stash_plan?league={NEW}&min_value=-1")

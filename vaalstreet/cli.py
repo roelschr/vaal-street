@@ -1,4 +1,4 @@
-"""Vaal Street: pricing, flips, arbitrage, league-start analytics and backtests for the
+"""Vaal Street: pricing, flips, arbitrage and league-start analytics for the
 Path of Exile Currency Exchange.
 
     python -m vaalstreet serve          open the desk at http://localhost:3000
@@ -8,14 +8,13 @@ Path of Exile Currency Exchange.
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import sys
 import time
 
-from vaalstreet import archive, backtest, items
+from vaalstreet import archive, items
 from vaalstreet.db import connect, has_data
-from vaalstreet.ingest import ingest
+from vaalstreet.ingest import ANCHORS, ingest
 from vaalstreet.paths import REALMS, data_dir
 
 HOUR = 3600
@@ -127,8 +126,7 @@ def _serve(args: argparse.Namespace) -> None:
 def _app(args: argparse.Namespace) -> None:
     from vaalstreet import desktop
 
-    options = {"hotkey": args.hotkey, "record_hotkey": args.record_hotkey,
-               "stacks": args.stacks or args.stash, "stash": args.stash}
+    options = {"record_hotkey": args.record_hotkey}
     try:
         desktop.run(args.port, sync=not args.no_sync, screen_check=not args.no_screen, options=options)
     except RuntimeError as err:
@@ -160,22 +158,16 @@ def _price(args: argparse.Namespace) -> None:
 
 
 def _flips(args: argparse.Namespace) -> None:
-    from vaalstreet import calibrate
     from vaalstreet.desk import Desk
-    from vaalstreet.ledger import Ledger
 
     con = connect()
     desk = Desk.build(con, _league(con, args))
-    learned = calibrate.shares(calibrate.from_ledger(Ledger(data_dir()), desk.league, desk.panel,
-                                                     desk.as_of + HOUR, args.share))
-    plans = [p for p in desk.flips(share=args.share, min_margin=args.min_margin, share_by_item=learned)
-             if args.kind in ("all", p["kind"])]
+    plans = [p for p in desk.flips(share=args.share, min_margin=args.min_margin) if args.kind in ("all", p["kind"])]
     for p in plans:
         b, s = p["buy_order"], p["sell_order"]
         p["buy_text"] = f"{b['currency_units']} {b['currency']} : {b['item_units']}"
         p["sell_text"] = f"{s['item_units']} : {s['currency_units']} {s['currency']}"
-    print(f"{desk.league} - Divine {desk.bridge:.1f}c - plans assume you capture {args.share:.0%} of each market's flow"
-          + (", or what your own orders measured (see `fills`)" if learned else ""))
+    print(f"{desk.league} - Divine {desk.bridge:.1f}c - plans assume you capture {args.share:.0%} of each market's flow")
     _table(plans, [("name", "Item", ""), ("kind", "Plan", ""), ("buy", "Buy", ".4g"), ("sell", "Sell", ".4g"),
                    ("margin", "Margin", ".1%"), ("reach", "Reach", ".0%"), ("buy_text", "Buy order", ""),
                    ("sell_text", "Sell order", ""), ("hours_per_lot", "Hours/lot", ".2g"),
@@ -225,87 +217,6 @@ def _rehearse(args: argparse.Namespace) -> None:
         hour = min(last, hour + (int(answer) if answer.isdigit() and int(answer) > 0 else 1) * HOUR)
 
 
-def _fills(args: argparse.Namespace) -> None:
-    from vaalstreet import calibrate
-    from vaalstreet.desk import Desk
-    from vaalstreet.ledger import Ledger
-
-    con = connect()
-    desk = Desk.build(con, _league(con, args))
-    rows = calibrate.from_ledger(Ledger(data_dir()), desk.league, desk.panel, desk.as_of + HOUR, args.share)
-    print(f"{desk.league} - how fast your orders filled, against the {args.share:.0%} share of the flow plans assume")
-    if not rows:
-        print("No orders to learn from yet. Track the orders you post in the desk and record their fills.")
-        return
-    for r in rows:
-        r["name"] = desk._name(r["item"])
-    _table(rows, [("name", "Item", ""), ("market", "Market", ""), ("orders", "Orders", "d"),
-                  ("filled", "Filled", ",.0f"), ("eligible", "Traded at your price", ",.0f"),
-                  ("measured", "Your share", ".1%"), ("share", "Share used", ".1%")], len(rows))
-    print("\nShare used leans toward the default until you have several orders (the default counts as "
-          f"{calibrate.PRIOR_ORDERS:g} orders).")
-    for r in rows:
-        print(f"  {r['name']} ({r['market'].title()}): {r['reading']}")
-
-
-def _ladder(args: argparse.Namespace) -> None:
-    from vaalstreet import fees, ladder
-    from vaalstreet.desk import Desk
-    from vaalstreet.ledger import Ledger
-
-    con = connect()
-    desk = Desk.build(con, _league(con, args))
-    ledger = Ledger(data_dir())  # the same Gold fees, recipes and vendor prices the desk in the browser uses
-    out = ladder.plan(desk, args.start, hours=args.hours, target=args.target, share=args.share,
-                      costs=ledger.costs(desk.league, fees.by_item(data_dir())), fixed=ledger.fixed_conversions())
-    print(f"{desk.league} - Divine {desk.bridge:.1f}c\n")
-    rows = []
-    for r in out["ladder"]:
-        s = r["session"]
-        rows.append({"label": r["label"], "chaos": r["chaos"], "can_run": r["can_run"],
-                     "against": s["replayed_vs_divine_per_hour"], "replayed": s["replayed_per_hour"],
-                     "promised": s["expected_per_hour"], "hours": r["hours_to_next"], "gold": s["gold_per_hour"]})
-    _table(rows, [("label", "Purse", ""), ("chaos", "Chaos", ",.0f"), ("can_run", "Can run", ""),
-                  ("against", "Last week vs Divines", ",.2f"), ("replayed", "Last week", ",.2f"),
-                  ("promised", "Promised", ",.2f"),
-                  ("hours", "Hours to next", ",.1f"), ("gold", "Gold/hour", ",.0f")], len(rows))
-    divines = next((r["session"]["divines"] for r in out["ladder"] if r["session"].get("divines") is not None), None)
-    print("Chaos an hour. Last week: what each step's plans made over the last week at their own stakes. "
-          "Vs Divines: the same, less what holding Divines would have made"
-          + (f" ({divines:+.0%} over those hours)." if divines is not None else ".")
-          + " Promised: what today's levels earn if the last two days repeat; it has run well ahead of last week.")
-    print("Gold/hour is blank until you record the Gold your trades cost, or set an assumed fee in the desk.")
-    print("\nWhat opens up at each step:")
-    for r in out["ladder"]:
-        if r["opens"]:
-            kinds = f" (first {', '.join(r['opens_groups'])})" if r["opens_groups"] else ""
-            print(f"  {r['label']}{kinds}: " + "; ".join(o["label"] for o in r["opens"]))
-    print(f"\nFrom {args.start:,.0f} Chaos:")
-    for line in out["schedule_text"]:
-        print(f"  {line}")
-    print(f"\n{out['note']}")
-
-
-def _check(args: argparse.Namespace) -> None:
-    from vaalstreet import check
-    from vaalstreet.desk import Desk
-
-    con = connect()
-    desk = Desk.build(con, _league(con, args))
-    item_units, currency_units = check.parse_ratio(args.ratio, args.market)
-    r = check.check(desk, args.item, args.market, args.side, item_units, currency_units, args.stock)
-    print(f"{r['name']}: {args.side} {item_units:g} for {currency_units:g} {args.market.title()} "
-          f"in {desk.league} (Divine {desk.bridge:.1f}c)")
-    print(f"\n  {r['verdict'].upper()}\n")
-    for reason in r["reasons"]:
-        print(f"  - {reason}")
-    if r.get("ladder"):
-        print("\n  Where it sits (Chaos each, dearest first):")
-        for row in r["ladder"]:
-            note = f"  ({row['note']})" if row["note"] else ""
-            print(f"  {'>' if row['offer'] else ' '} {row['price']:>10.4g}  {row['label']}{note}")
-
-
 def _ratio(args: argparse.Namespace) -> None:
     from vaalstreet import check
 
@@ -330,14 +241,23 @@ def _ratio(args: argparse.Namespace) -> None:
         print(f"  {'rounder' if c['kind'] == 'rounder' else 'closer'}: {line(c)}")
 
 
+def _stack_options(p: argparse.ArgumentParser) -> None:
+    """Options that once turned the stack check on. It has no switch now: it reads a Ctrl+C in game while
+    a hideout window is open (`clipboard.py`). They are still accepted, and do nothing, so an old
+    shortcut or an older app keeps working.
+    """
+    p.add_argument("--stacks", action="store_true", help=argparse.SUPPRESS)
+    p.add_argument("--stash", action="store_true", help=argparse.SUPPRESS)
+
+
 def _screen(args: argparse.Namespace) -> None:
     # Only the companion's own settings file; never the archive or the ledger, which may live in
     # another operating system's filesystem when this runs under Windows next to a desk in WSL.
     from vaalstreet import screen
 
     try:
-        screen.run(data_dir(), args.desk, args.hotkey, args.league, args.calibrate, args.region, args.stacks or args.stash,
-                   args.stash, args.why, record_hotkey=args.record_hotkey)
+        screen.run(data_dir(), args.desk, args.league, args.calibrate, args.region,
+                   record_hotkey=args.record_hotkey)
     except (RuntimeError, ValueError) as err:
         sys.exit(str(err))
 
@@ -378,14 +298,11 @@ def _stash_import(args: argparse.Namespace, desk, ledger) -> None:
 
 
 def _stash_plan(args: argparse.Namespace, desk, ledger, holdings: dict[str, float]) -> None:
-    """The sell order to post for each line, as the Stash panel's sell plan shows it."""
-    from vaalstreet import calibrate, check
-    from vaalstreet.panel import HOUR
+    """The sell order to post for each line, as the Stash page's sell plan shows it."""
+    from vaalstreet import check
 
-    measured = calibrate.from_ledger(ledger, desk.league, desk.panel, desk.as_of + HOUR)
     try:
-        out = check.stash_plan(desk, holdings, reach=args.reach, min_value=args.min_value,
-                               share_by_item=calibrate.shares(measured))
+        out = check.stash_plan(desk, holdings, reach=args.reach, min_value=args.min_value)
     except ValueError as err:
         sys.exit(str(err))
     if not holdings:
@@ -402,7 +319,7 @@ def _stash_plan(args: argparse.Namespace, desk, ledger, holdings: dict[str, floa
                      "hours": best.get("hours"),
                      # A line with no order says why in the last column, where a long sentence does not push the table.
                      "note": ("thin market" if best.get("thin") else "") if o else row.get("why", "")})
-    print(f"{desk.league} - selling {'your ledger positions' if args.ledger else 'your stash'}: orders that "
+    print(f"{desk.league} - selling your stash: orders that "
           f"{args.reach:.0%} of the last two days' volume traded at or above (Divine {desk.bridge:.1f}c)")
     _table(rows, [("name", "Item", ""), ("units", "Units", ",.6g"), ("market", "Sell in", ""), ("order", "Order", ""),
                   ("post", "Post", ",.6g"), ("left", "Left over", ",.6g"), ("value", "Brings in", ",.0f"),
@@ -430,15 +347,15 @@ def _stash(args: argparse.Namespace) -> None:
         ledger.clear_stash(desk.league)
     elif args.action == "import":
         _stash_import(args, desk, ledger)
-    if args.ledger:
-        holdings = {k: p["units"] for k, p in ledger.positions(desk.league).items() if p["units"] > 1e-9}
-    else:
-        holdings = ledger.stash(desk.league)
+    holdings = ledger.stash(desk.league)
     if args.plan:
         _stash_plan(args, desk, ledger, holdings)
         return
+    from vaalstreet import wealth
+
     out = check.stash_value(desk, holdings)
-    counted, now = ledger.stash_counted(desk.league), ledger.clock()  # when each line was last set
+    state, now = wealth.count_round(ledger, desk.league), ledger.clock()
+    counted = state["updated"]  # when each line was last set
     if not out["rows"]:
         print(f"Nothing held in {desk.league}. Add a line with: stash set \"<item>\" <units>")
         return
@@ -448,10 +365,15 @@ def _stash(args: argparse.Namespace) -> None:
         row["best_text"] = (f"{row['best'].title()} +{row['best_by']:.1%}" if row.get("best_by") is not None
                             else (row.get("best") or "-").title())
         row["thin_text"] = "hard to sell" if row.get("thin") else ""
-        age = None if args.ledger or row["id"] not in counted else max(0, now - counted[row["id"]])
+        age = None if row["id"] not in counted else max(0, now - counted[row["id"]])
         row["counted_text"] = ("" if age is None else f"{max(1, round(age / 60))} min ago" if age < 5400
                                else f"{round(age / 3600)} h ago" if age < 172800 else f"{round(age / 86400)} d ago")
-    print(f"{desk.league} - {'ledger positions' if args.ledger else 'your stash'} at fair value (Divine {desk.bridge:.1f}c)")
+        if row["id"] in state["stale"]:
+            row["counted_text"] += ", not recounted"
+    print(f"{desk.league} - your stash at fair value (Divine {desk.bridge:.1f}c)")
+    if state["since"] is not None:
+        print(f"Counted since your last snapshot: {state['counted']} of {state['lines']} lines. "
+              f"{len(state['stale'])} not recounted.")
     _table(out["rows"], [("name", "Item", ""), ("units", "Units", ",.6g"), ("counted_text", "Counted", ""),
                          ("value", "Value", ",.0f"),
                          ("low", "Low", ",.0f"), ("high", "High", ",.0f"), ("chaos_price", "Chaos mkt", ",.4g"),
@@ -526,14 +448,51 @@ def _arb(args: argparse.Namespace) -> None:
         for note in notes:
             print(f"  {note}")
 
-    loops = desk.loops(share=args.share, swaps=args.swaps, fixed=fixed)
+    from vaalstreet import fees
+
+    costs = ledger.costs(desk.league, fees.by_item(data_dir(), "poe1"))
+    loops = desk.loops(share=args.share, swaps=args.swaps, fixed=fixed, costs=costs)
     for r in loops:
         r["route"] = " -> ".join(step["name"] for step in r["path"])
+        r["start"] = (f"{r['start_units']} Divine{'s' if r['start_units'] != 1 else ''}"
+                      if r["start_currency"] == "Divine" else f"{r['start_chaos']:,.0f} c")
         r["checked"] = check(r)
-    print(f"\nRound trips of up to {args.swaps} swaps")
-    _table(loops, [("route", "Route", ""), ("edge", "Edge", ".1%"), ("value_24h", "Thinnest swap/day", ",.0f"),
-                   ("resting_value", "Resting now", ",.0f"), ("profit_per_hour", "c/hour", ",.1f"),
+        # Orders rounded in your favour ask more than the usual rate; the estimate counts only that rate.
+        r["edge_text"] = f"{r['whole_edge']:.1%}" + (" asks more" if r["asks_more"] else "")
+    print(f"\nRound trips of up to {args.swaps} swaps, each as its smallest whole trip "
+          f"(leftovers count as lost)")
+    _table(loops, [("route", "Route", ""), ("start", "To start", ""), ("gold", "Gold", ",.0f"),
+                   ("profit_per_trip", "Profit/trip", ",.1f"), ("edge_text", "Edge", ""),
+                   ("profit_per_hour", "c/hour", ",.1f"), ("chaos_per_1000_gold", "c/1000 Gold", ",.1f"),
+                   ("value_24h", "Thinnest/day", ",.0f"), ("resting_value", "Resting now", ",.0f"),
                    ("checked", "In game", "")], args.rows)
+    for r in loops[: min(args.rows, 5)]:
+        print(f"  {r['route']}: {trip_text(r['trip'])}")
+    if any(r["asks_more"] for r in loops[: args.rows]):
+        print("  \"asks more\": the whole-number orders ask a little more than the markets' usual rates, so they "
+              "fill slower; c/hour counts only the usual rate.")
+    skipped = desk.loops_not_whole(share=args.share, swaps=args.swaps, fixed=fixed)
+    if skipped:
+        print(f"  {skipped} more path{'s' if skipped != 1 else ''} pay only on paper: no whole trip of "
+              f"{'them' if skipped != 1 else 'it'} ends in a profit, or it is bigger than its market trades in a day.")
+
+
+def trip_text(trip: dict) -> str:
+    """A whole round trip as steps a player can follow: "1. Buy 42 Test Shard for 84 Chaos Orb. 2. ..."."""
+    words = []
+    for k, s in enumerate(trip["steps"], 1):
+        give, get = f"{s['give']:g} {s['give_name']}", f"{s['get']:g} {s['get_name']}"
+        # Half of a Divine stop is a sale for Divines or a purchase with them, in the item's Divine market.
+        if s["kind"] == "buy" or (s["kind"] == "divine" and s["give_id"] == ANCHORS["poe1"][1]):
+            words.append(f"{k}. Buy {get} for {give}.")
+        elif s["kind"] in ("sell", "divine"):
+            words.append(f"{k}. Sell {give} for {get}.")
+        elif s["kind"] == "vendor":
+            words.append(f"{k}. Buy {get} from the vendor for {give}.")
+        else:
+            words.append(f"{k}. Swap {give} for {get}.")
+    left = ", ".join(f"{x['units']:g} {x['name']}" for x in trip["leftovers"]) or "none"
+    return " ".join(words) + f" Left over: {left}."
 
 
 def _outside_rows(desk, ledger, share: float) -> list[dict]:
@@ -544,20 +503,6 @@ def _outside_rows(desk, ledger, share: float) -> list[dict]:
         return []
     client = ninja.Ninja(data_dir(), os.environ.get("NINJA_BASE_URL", ninja.DEFAULT_BASE_URL))
     return desk.outside_conversions(ninja.reward_prices(client, desk.league, desk.meta), share=share)
-
-
-def _gold_option(args: argparse.Namespace):
-    """What a backtest charges in Gold: the flat `--gold-per-unit`, or with `--fee-table` the fee table."""
-    if not getattr(args, "fee_table", False):
-        return args.gold_per_unit
-    from vaalstreet import fees
-
-    if args.gold_per_unit:
-        sys.exit("Give --fee-table or --gold-per-unit, not both.")
-    table = fees.by_item(data_dir())
-    if not table:
-        sys.exit("No Gold fee table yet. Run `python -m vaalstreet fees refresh`.")
-    return backtest.FeeTable(table)
 
 
 def _fees(args: argparse.Namespace) -> None:
@@ -780,115 +725,6 @@ def _cross_league(args: argparse.Namespace) -> None:
                   ("verdict", "Verdict", "")], args.rows)
 
 
-def _backtest(args: argparse.Namespace) -> None:
-    con = connect()
-    params = json.loads(args.params) if args.params else {}
-    leagues = args.league or [_league(con, args)]
-    if len(args.strategy) > 1 and not args.portfolio:
-        sys.exit("Several strategies: add --portfolio to run them together on one bankroll.")
-    if args.portfolio and args.params:
-        sys.exit("With --portfolio, give each strategy its own settings, like 'reversion:{\"entry_z\": -2.5}'.")
-    if args.export and args.portfolio:
-        sys.exit("--export saves one strategy; run it without --portfolio.")
-    options = dict(capital=args.capital, participation=args.participation, slippage=args.slippage,
-                   start_day=args.start_day, days=args.days, attention=args.attention, compound=args.compound,
-                   whole_lots=args.whole_lots, gold_per_unit=_gold_option(args), gold_budget=args.gold_budget,
-                   schedule=args.schedule, fill_model=args.fill_model, risk_hours=args.risk_hours)
-    summaries = []
-    for league in leagues:
-        started = time.time()
-        if args.portfolio:
-            result = backtest.run_portfolio(con, league, args.strategy, **options)
-        else:
-            spec, own = backtest.parse_spec(args.strategy[0])
-            result = backtest.run(con, league, spec, params={**own, **params}, **options)
-        summary = result.summary()
-        summary["seconds"] = round(time.time() - started, 1)
-        summaries.append(summary)
-    if args.export:
-        from vaalstreet import sharing
-
-        spec, own = backtest.parse_spec(args.strategy[0])
-        sharing.export(args.export, spec, {**own, **params}, backtest.describe_options(options), summaries)
-        print(f"Wrote {args.export}: the strategy, its settings and {len(summaries)} league result(s). Nothing was uploaded.",
-              file=sys.stderr)
-    if args.json:
-        print(json.dumps(summaries, indent=1))
-        return
-    _table(summaries, [("league", "League", ""), ("strategy", "Strategy", ""), ("days", "Days", ""),
-                       ("vs_divine", "Vs Divines", "+.1%"), ("return", "Return", "+.1%"),
-                       ("divine_return", "Hold Divine", "+.1%"), ("per_hour", "c/hour", ",.1f"),
-                       ("vs_divine_per_hour", "c/h vs Div", ",.1f"), ("max_drawdown", "Max DD", ".1%"),
-                       ("daily_sharpe", "Sharpe/d", ".2f"), ("fills", "Fills", ","), ("turnover", "Turnover", ".1f"),
-                       ("gold_spent", "Gold", ","), ("chaos_per_1000_gold", "c/1k Gold", ",.1f"),
-                       ("peak_holdings", "Most held", ",.0f"), ("peak_risk", "Worst drop", ",.0f"),
-                       ("average_risk", "Avg drop", ",.0f")])
-    print("  Vs Divines: the return measured in Divines, so beating simply holding Divines is above zero.")
-    print("  Most held: the most Chaos held in items at fair value. Worst / Avg drop: what the holdings would lose"
-          f" on a bad day for these items, about 1 day in 20 over {args.risk_hours:g} hours (the peak, and the average over the run).")
-    for s in summaries:
-        if s.get("gold_unpriced"):
-            names = s["gold_unpriced"]
-            print(f"  {s['league']}: the fee table does not list {len(names)} item(s) this run bought, so their buy orders"
-                  f" cost no Gold here and the Gold figure is too low: {', '.join(names[:8])}{' ...' if len(names) > 8 else ''}")
-    for s in summaries:
-        tops = ", ".join(f"{t['name']} {t['profit']:+,.0f}" for t in s["top_items"][:5])
-        print(f"  {s['league']}: {tops}")
-        if s.get("strategies"):
-            _table(s["strategies"], [("strategy", "  Strategy", ""), ("profit", "Profit", "+,.0f"),
-                                     ("profit_share", "Share", ".0%"), ("gold_spent", "Gold", ","),
-                                     ("peak_capital", "Most capital", ",.0f"),
-                                     ("average_capital", "Avg capital", ",.0f"),
-                                     ("peak_risk", "Worst drop", ",.0f"), ("fills", "Fills", ",")])
-
-
-def _search(args: argparse.Namespace) -> None:
-    from vaalstreet import search
-
-    con = connect()
-    leagues = [x.strip() for x in args.leagues.split(",") if x.strip()] if args.leagues else None
-    options = dict(capital=args.capital, participation=args.participation, slippage=args.slippage, days=args.days,
-                   attention=args.attention, whole_lots=args.whole_lots, gold_per_unit=_gold_option(args),
-                   schedule=args.schedule, fill_model=args.fill_model)
-    report = search.walk_forward(con, args.strategy, args.grid, leagues=leagues, how=args.score, **options)
-    if args.export:
-        from vaalstreet import sharing
-
-        params, _ = search._split(report["next"]["setting"], args.strategy)
-        sharing.export(args.export, args.strategy, params, backtest.describe_options({**options, **report["next"]["setting"]}),
-                       search.export_rows(report), extra={"walk_forward": report})
-        print(f"Wrote {args.export}: the setting it would pick next, and the results on leagues it was not tuned on."
-              " Nothing was uploaded.", file=sys.stderr)
-    print(json.dumps(report, indent=1) if args.json else search.format_report(report))
-
-
-def _strategy_import(args: argparse.Namespace) -> None:
-    from vaalstreet import sharing
-    from vaalstreet.paths import strategies_dir
-
-    doc = sharing.read(args.file)
-    print(f"Strategy {doc.get('strategy')!r}, made with Vaal Street {doc.get('code_version', 'unknown')}.")
-    print(f"Parameters: {json.dumps(doc.get('params') or {})}")
-    for r in doc.get("results") or []:
-        if isinstance(r, dict):
-            print(f"  {r.get('league')}: return {r.get('return')}, {r.get('days')} days, fills {r.get('fills')}")
-    if "source" not in doc:
-        print("It is a built-in strategy, so there is no code to save. Run it with:")
-        print("  " + sharing.run_command(doc))
-        return
-    print("\nWARNING: this file contains Python code. If you save it and backtest it, it runs on your computer"
-          " with your permissions, and can do anything you can. Read it first, and only use code from people you trust.")
-    print("\n----- " + sharing.file_name(doc) + " -----")
-    print(doc["source"])
-    print("----- end -----\n")
-    if not args.yes:
-        print("Nothing was saved. Run the same command with --yes to save it.")
-        return
-    target = sharing.save(doc, strategies_dir(data_dir()))
-    print(f"Saved to {target}. Run it with:")
-    print("  " + sharing.run_command(doc, target))
-
-
 def _scorecard(args: argparse.Namespace) -> None:
     from vaalstreet import pricing
     from vaalstreet.panel import Panel
@@ -924,48 +760,6 @@ def _two_market_scorecard(con, league: str, args: argparse.Namespace) -> None:
     print()
 
 
-def _research(args: argparse.Namespace) -> None:
-    from vaalstreet import research
-
-    if args.name == "all":
-        _research_all(research.MEASUREMENTS, args.league or [])
-        return
-    con = connect()
-    print("\n".join(research.run(con, args.name, args.league).lines()))
-    print()
-
-
-def _research_all(names: tuple[str, ...], leagues: list[str]) -> None:
-    """Each measurement in its own child process, printed in order.
-
-    On the full archive one measurement alone peaks near 6.4 GB, and memory a process has used is
-    not handed back to the system, so running them one after another in one process gets killed.
-    A child gives all of its memory back when it exits.
-    """
-    import subprocess
-    from pathlib import Path
-
-    env = dict(os.environ)
-    # The child imports this same copy of the package, even when it is not installed.
-    package_root = str(Path(__file__).resolve().parent.parent)
-    env["PYTHONPATH"] = os.pathsep.join(p for p in (package_root, env.get("PYTHONPATH")) if p)
-    failed = []
-    for name in names:
-        command = [sys.executable, "-m", "vaalstreet", "research", name]
-        for league in leagues:
-            command += ["--league", league]
-        child = subprocess.run(command, capture_output=True, text=True, env=env)
-        sys.stdout.write(child.stdout)
-        sys.stdout.flush()
-        if child.stderr:
-            sys.stderr.write(child.stderr)
-        if child.returncode != 0:
-            failed.append(name)
-            print(f"{name}: did not finish (exit code {child.returncode})\n")
-    if failed:
-        sys.exit(f"Measurements that did not finish: {', '.join(failed)}")
-
-
 def _report(args: argparse.Namespace) -> None:
     from pathlib import Path
 
@@ -999,19 +793,18 @@ def main(argv: list[str] | None = None) -> None:
         "app", help="run the desk and the screen check together, as the Windows app does",
         description="One process that runs the desk and, when its optional libraries are installed, the screen "
                     "check next to it. The Windows app starts this for you; run it by hand under Windows Python "
-                    "to get the same without the app window. The stack check stays off unless you ask for it.",
+                    "to get the same without the app window. Its keys work while the desk's hideout window is open: "
+                    "Ctrl+Alt+F10 records the order on screen in your Ledger, and a Ctrl+C over a stack in game "
+                    "counts it into your stash list.",
         epilog="The first line printed is VAAL-DESK-READY and the desk's address. The process stops when its "
                "standard input closes, or on Ctrl+C.")
     p.add_argument("--port", type=int, default=int(os.environ.get("PORT", 3000)),
                    help="the desk's port (default %(default)s); 0 takes any free port")
     p.add_argument("--no-sync", action="store_true", help="do not download new hours in the background")
     p.add_argument("--no-screen", action="store_true", help="run the desk alone, without the screen check")
-    p.add_argument("--hotkey", help="the screen check's key, in pynput's form (default <ctrl>+<alt>+<f9>)")
-    p.add_argument("--record-hotkey", help="the key that also records the order shown (default <ctrl>+<alt>+<f10>)")
-    p.add_argument("--stacks", action="store_true",
-                   help="also value the stack under the cursor when you press Ctrl+C in game (see `screen -h`)")
-    p.add_argument("--stash", action="store_true",
-                   help="like --stacks, and also write each copied stack to your stash list")
+    p.add_argument("--record-hotkey", help="the screen check's key, which reads the order shown and records it in "
+                                           "your Ledger, in pynput's form (default <ctrl>+<alt>+<f10>)")
+    _stack_options(p)
     p.set_defaults(run=_app)
 
     p = commands.add_parser("sync", help="download exchange hours not yet on disk (newest first) and index them")
@@ -1076,27 +869,6 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--rows", type=int, default=5)
     p.set_defaults(run=_rehearse)
 
-    p = commands.add_parser("fills", help="how fast your tracked orders filled, and the share of the flow plans now use")
-    p.add_argument("--league")
-    p.add_argument("--share", type=float, default=0.1, help="the share plans assume where you have no orders")
-    p.set_defaults(run=_fills)
-
-    p = commands.add_parser(
-        "check", help="go / no-go for an offer you see in the in-game order window",
-        description="Type an offer from the order window and see whether taking it is a good idea, "
-                    "against that market's fair value, the flip plan and the market's volume.",
-        epilog='The ratio is always items first, then currency: "64:1" with --market divine means 64 items for '
-               '1 Divine; "1:140" with --market chaos means 1 item for 140 Chaos. You can also write '
-               '"64 items = 1 divine" or "1 = 140 chaos".')
-    p.add_argument("item", help='item name or ID, e.g. "Orb of Alteration"')
-    p.add_argument("--market", choices=["chaos", "divine"], required=True, help="which currency the offer is priced in")
-    p.add_argument("--side", choices=["buy", "sell"], required=True,
-                   help="buy: you would pay currency for the items; sell: you would give items for currency")
-    p.add_argument("--ratio", required=True, help='items first, e.g. "64:1" or "64 items = 1 divine"')
-    p.add_argument("--stock", type=float, help="how many items are on offer at that ratio, if the window shows it")
-    p.add_argument("--league")
-    p.set_defaults(run=_check)
-
     p = commands.add_parser(
         "ratio", help="the whole-number ratio to type for a price per item, e.g. 9.5 -> 19 Chaos for 2",
         description="The exchange takes whole numbers only. Give the price you want per item and see the "
@@ -1109,29 +881,20 @@ def main(argv: list[str] | None = None) -> None:
     p.set_defaults(run=_ratio)
 
     p = commands.add_parser(
-        "screen", help="press a key to read an offer off the exchange window and check it (optional extra)",
-        description="A companion to run next to the game, under Windows Python. Each press of the hotkey takes "
-                    "one screenshot (your whole screen, or the area you set with --calibrate), reads the offer's "
-                    "items, ratio, amounts and Gold, and shows the desk's verdict here and in the desk's hideout window. It sends "
-                    "nothing to the game and keeps no screenshot. With --stacks it also says what a stack is "
-                    "worth when you press the game's own copy key (Ctrl+C) over it.",
+        "screen", help="press a key to read the order you post off the exchange window and record it (optional extra)",
+        description="A companion to run next to the game, under Windows Python. Its keys work while the desk's "
+                    "hideout window is open. Each press of the record key takes "
+                    "one screenshot (your whole screen, or the area you set with --calibrate), reads the order's "
+                    "items, ratio, amounts and Gold, and records it in your Ledger; what it read shows here. A press of the game's own copy key (Ctrl+C) over a stack counts "
+                    "the stack into your stash list on the desk. It sends nothing to the game and keeps no screenshot.",
         epilog='Needs the optional libraries: pip install "vaalstreet[screen]". The desk itself '
                "(vaalstreet serve) can run in WSL; this companion reaches it at http://localhost:<port>.")
     p.add_argument("--desk", default="http://localhost:3000", help="the desk's address (default %(default)s)")
-    p.add_argument("--hotkey", help="the key to press, in pynput's form (default <ctrl>+<alt>+<f9>)")
-    p.add_argument("--record-hotkey", help="the key that also records the order shown, with your amounts and its Gold, "
-                                           "in your Ledger (default <ctrl>+<alt>+<f10>)")
+    p.add_argument("--record-hotkey", help="the key to press, in pynput's form: it reads the order shown and records "
+                                           "it, with your amounts and its Gold, in your Ledger (default <ctrl>+<alt>+<f10>)")
     p.add_argument("--calibrate", action="store_true", help="capture once, then save the area around the exchange window")
     p.add_argument("--region", help='save this area and use it: "left top width height" in pixels')
-    p.add_argument("--stacks", action="store_true",
-                   help="also value the stack under the cursor when you press Ctrl+C in game: reads the clipboard "
-                        "once per press, only while the game is the window in front (Windows only)")
-    p.add_argument("--stash", action="store_true",
-                   help="like --stacks, and also write each copied stack to your stash list on the desk: a copy "
-                        "sets the item's line; the same item copied again right after with a different count adds")
-    p.add_argument("--why", action="store_true",
-                   help="with --stacks or --stash, for checking your setup: when a Ctrl+C is ignored because another "
-                        "window is in front, say which kind of window it was. The clipboard is still not read")
+    _stack_options(p)
     p.add_argument("--league")
     p.set_defaults(run=_screen)
 
@@ -1147,7 +910,6 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--yes", action="store_true", help="import: write the lines; without it they are only shown")
     p.add_argument("--replace", action="store_true",
                    help="import: also remove the lines the file does not name, so the stash becomes exactly the file")
-    p.add_argument("--ledger", action="store_true", help="value the positions your recorded trades add up to instead")
     p.add_argument("--plan", action="store_true",
                    help="say what sell order to post for each line, in which market, and about how long it takes")
     p.add_argument("--reach", type=float, default=0.35, choices=[0.15, 0.25, 0.35, 0.5],
@@ -1159,26 +921,13 @@ def main(argv: list[str] | None = None) -> None:
     p.set_defaults(run=_stash)
 
     p = commands.add_parser(
-        "export", help="save your trades, positions, orders, items you made or stash as a CSV file for a spreadsheet",
+        "export", help="save your trades, orders or stash as a CSV file for a spreadsheet",
         description="Writes one of the Ledger page's tables as CSV, the same rows the page shows (all of them, not "
                     "only the latest 200). It is a file on this machine; nothing is uploaded.")
-    p.add_argument("what", choices=["trades", "positions", "orders", "made", "stash"])
+    p.add_argument("what", choices=["trades", "orders", "stash"])
     p.add_argument("-o", "--output", metavar="FILE", help="write to this file; without it the CSV is printed")
     p.add_argument("--league")
     p.set_defaults(run=_export)
-
-    p = commands.add_parser(
-        "ladder", help="what a small purse can run at each step up to 10 Divines, and when to switch plans",
-        description="Shows, for purses from 25 Chaos up to 10 Divines, how many plans can run, what opens up "
-                    "at each step, what the session plan promises now next to what it made last week, and how "
-                    "long the next step takes. Then plans a session from your purse, switching plans at each "
-                    "step. This is a projection from last week's prices, not a promise.")
-    p.add_argument("--league")
-    p.add_argument("--from", dest="start", type=float, default=25.0, help="your purse in Chaos (default 25)")
-    p.add_argument("--hours", type=float, default=None, help="how long you will trade (default 6, or until --target)")
-    p.add_argument("--target", type=float, default=None, help="stop the plan once the purse reaches this many Chaos")
-    p.add_argument("--share", type=float, default=0.1, help="share of each market's flow you expect to capture")
-    p.set_defaults(run=_ladder)
 
     p = commands.add_parser("arb", help="card sets, shards and your own recipes against what they turn into, "
                                         "and round trips through item-for-item markets")
@@ -1243,75 +992,6 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--out", default="reports", help="folder to write to (default: ./reports)")
     p.set_defaults(run=_report)
 
-    p = commands.add_parser("backtest", help="replay a strategy over one or more leagues")
-    p.add_argument("strategy", nargs="+",
-                   help=f"{', '.join(backtest.STRATEGIES)} or path/to/file.py:ClassName; add settings as "
-                   "'reversion:{\"entry_z\": -2.5}'. Give several with --portfolio")
-    p.add_argument("--portfolio", action="store_true",
-                   help="run the strategies together on one bankroll; the first one listed fills first")
-    p.add_argument("--fill-model", choices=backtest.FILL_MODELS, default="queue",
-                   help="queue: an order first waits until the stock already on offer at your side has "
-                   "traded, then takes at most --participation of the hour's volume (default). "
-                   "share: it takes that share from the start, as if no one were ahead of you")
-    p.add_argument("--risk-hours", type=float, default=24,
-                   help="how long you expect to hold items, for the Worst drop column (default 24)")
-    p.add_argument("--export", metavar="FILE.json",
-                   help="save the strategy, its settings and its results per league to a local file to share")
-    p.add_argument("--league", action="append", help="repeat to compare leagues (default: the live one)")
-    p.add_argument("--params", help='JSON strategy parameters, e.g. \'{"reach": 0.35}\'')
-    p.add_argument("--capital", type=float, default=10000)
-    p.add_argument("--participation", type=float, default=0.1, help="max share of an hour's volume per fill")
-    p.add_argument("--slippage", type=float, default=0.03, help="cost of crossing the spread")
-    p.add_argument("--attention", type=int, default=1, help="hours between visits to re-post orders")
-    p.add_argument("--start-day", type=float, default=0)
-    p.add_argument("--days", type=float)
-    p.add_argument("--compound", action="store_true", help="size orders on current equity instead of the stake")
-    p.add_argument("--whole-lots", action="store_true",
-                   help="trade like a real purse: whole items, at whole-number ratios you can afford")
-    p.add_argument("--gold-per-unit", type=float, default=0.0,
-                   help="one flat Gold fee per unit each time you post an order, on buys and sells alike")
-    p.add_argument("--fee-table", action="store_true",
-                   help="charge Gold as the game does, from the fee table (`fees`): each order pays the fee of "
-                        "what it asks for. These are today's fees, also for a past league")
-    p.add_argument("--gold-budget", type=float, help="stop posting new orders once this much Gold is spent")
-    p.add_argument("--schedule", help='when you play, in UTC, e.g. "mon-fri 19-22; sat,sun 10-14" '
-                   "(end hour not included); orders stand while you are away")
-    p.add_argument("--json", action="store_true")
-    p.set_defaults(run=_backtest)
-
-    p = commands.add_parser("search", help="try a grid of settings, judged only on leagues each choice was not tuned on")
-    p.add_argument("strategy", choices=list(backtest.STRATEGIES))
-    p.add_argument("--grid", required=True,
-                   help="settings to try, e.g. 'reach=0.2,0.3;top=20,40;attention=1,4', or a JSON object such as "
-                   "'{\"schedule\": [\"sat,sun 10-14\"]}' (needed when a value holds a comma). Besides the strategy's "
-                   "own settings: attention, schedule, whole_lots, fill_model, participation, slippage, gold_per_unit")
-    p.add_argument("--leagues", help="comma-separated leagues (default: every challenge league); they are put "
-                   "in order of their start, and each is tuned only on leagues that ended before it began")
-    p.add_argument("--score", choices=["divine", "return", "drawdown"], default="divine",
-                   help="what tuning maximises: divine = return over holding Divines (default), return = Chaos "
-                   "return, drawdown = return over the worst drop")
-    p.add_argument("--export", metavar="FILE.json",
-                   help="save the setting it would pick next, with the walk-forward table, to share")
-    p.add_argument("--capital", type=float, default=10000)
-    p.add_argument("--participation", type=float, default=0.1)
-    p.add_argument("--slippage", type=float, default=0.03)
-    p.add_argument("--attention", type=int, default=1)
-    p.add_argument("--days", type=float, help="only the first days of each league, for a quicker search")
-    p.add_argument("--whole-lots", action="store_true")
-    p.add_argument("--gold-per-unit", type=float, default=0.0)
-    p.add_argument("--fee-table", action="store_true", help="charge Gold from the fee table, as the game does")
-    p.add_argument("--schedule")
-    p.add_argument("--fill-model", choices=backtest.FILL_MODELS, default="queue")
-    p.add_argument("--json", action="store_true")
-    p.set_defaults(run=_search)
-
-    p = commands.add_parser("strategy", help="strategy files shared by other players")
-    sub = p.add_subparsers(dest="action", required=True)
-    q = sub.add_parser("import", help="show a shared strategy file and save its code to your strategies folder")
-    q.add_argument("file", help="a file written by backtest --export")
-    q.add_argument("--yes", action="store_true", help="save the code after you have read it")
-    q.set_defaults(run=_strategy_import)
-
     p = commands.add_parser("scorecard", help="how well fair value predicts upcoming prices, per league")
     p.add_argument("--league", action="append")
     p.add_argument("--horizon", type=int, default=6, help="hours ahead (default 6)")
@@ -1319,16 +999,6 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--two-market", action="store_true",
                    help="also try the experimental model: one value per item plus a Divine-market premium")
     p.set_defaults(run=_scorecard)
-
-    p = commands.add_parser(
-        "research", help="experiments: test a claim about the market against pass rules fixed in advance",
-        description="Each measurement prints pass, fail or not enough data, its numbers, and how many settings "
-                    "were tried. The rules are in docs/measurements.md.")
-    from vaalstreet.research import MEASUREMENTS
-    p.add_argument("name", choices=MEASUREMENTS + ("all",))
-    p.add_argument("--league", action="append",
-                   help="leagues to use (repeat); default: every challenge league, or the live one where only one is used")
-    p.set_defaults(run=_research)
 
     p = commands.add_parser("sql", help="run a query against the views")
     p.add_argument("query")

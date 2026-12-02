@@ -1,4 +1,4 @@
-"""Flip levels follow each market's own price, in the desk, the replay and the trade check alike.
+"""Flip levels follow each market's own price, in the desk and the replay alike.
 
 Known answer: in the `scrap_root` archive, Test Scrap trades at about 2 Chaos in its Chaos market and
 2.8 times that, about 5.6 Chaos, in its Divine market. Its blended fair value lies between the two.
@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 
 from conftest import NEW, SCRAP, SCRAP_PREMIUM
-from vaalstreet import backtest, check, pricing
+from vaalstreet import backtest, pricing
 from vaalstreet.desk import LOT_WINDOW, RATIO_TOLERANCE, REPLAY_STAKE, SWING_WINDOW, Desk, lot_hours
 from vaalstreet.panel import weighted_quantile
 
@@ -39,7 +39,7 @@ def test_divine_market_levels_sit_near_that_markets_own_price(desk):
 
 
 def test_replay_uses_the_same_levels_as_the_board(desk):
-    """`Simulation.swing` (what `replay` and the Swing backtest quote) agrees with `Desk.flips` at the last hour."""
+    """`Simulation.swing` (what `replay` quotes through `Swing`) agrees with `Desk.flips` at the last hour."""
     i = desk.panel.index(SCRAP)
     sim = backtest.Simulation(desk.panel)
     for leg in ("r", "b"):
@@ -63,16 +63,6 @@ def test_a_replay_says_what_it_made_per_hour(desk):
             ((1 + r["return"]) / (1 + r["divines"]) - 1) * REPLAY_STAKE / r["hours"], rel=0.02, abs=0.02)
         # The synthetic Divine rises, so beating it is the higher bar.
         assert r["divines"] > 0 and r["vs_divine_per_hour"] < r["per_hour"]
-
-
-def test_trade_check_and_flip_agree_on_the_divine_market(desk):
-    """A Divine-market sell at that market's own value matches the flip's sell; it does not "beat" a capped one."""
-    i = desk.panel.index(SCRAP)
-    value = desk.legs["b"].fair[-1, i]
-    per_divine = round(desk.bridge / value)
-    r = check.check(desk, "Test Scrap", "divine", "sell", per_divine, 1)
-    assert r["verdict"] == "caution"
-    assert r["plan"]["status"] in ("matches", "misses")
 
 
 def test_leg_deviation_is_causal():

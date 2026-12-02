@@ -13,9 +13,8 @@ import shutil
 import pytest
 
 from conftest import BLITZ, H0, HOUR, ITEM, NEW, NEW_HOURS, NEW_START, OLD, OTHER, all_hours, call, write_raw
-from vaalstreet import ladder
 from vaalstreet.db import connect
-from vaalstreet.desk import Desk
+from vaalstreet.desk import Desk, session_plan
 from vaalstreet.ingest import ingest
 from vaalstreet.leagues import LeagueBook
 from vaalstreet.rehearsal import Rehearsal
@@ -49,13 +48,19 @@ def _same(a, b):
     assert json.loads(json.dumps(a, default=str)) == json.loads(json.dumps(b, default=str))
 
 
+def _purse_views(desk: Desk, purse: float) -> dict:
+    plans = desk.flips(min_margin=0.0, bankroll=purse)
+    return {"flips": plans, "session": session_plan(plans, purse)}
+
+
 def _desk_views(desk: Desk) -> dict:
     return {
         "summary": desk.summary(), "market": desk.market(), "flips": desk.flips(min_margin=0.0),
         "conversions": desk.conversions(), "loops": desk.loops(min_edge=0.0), "replay": sorted(map(str, desk.replay().items())),
-        # The cycle-time promise and the replay at each pick's own stake, through the ladder.
-        "ladder": ladder.ladder(desk),
-        "replay_at": desk.replay_at([p | {"stake": 50.0} for p in desk.flips(min_margin=0.0)]),
+        # The Flips page's session plan, for a small purse and a large one: plans re-cut to the purse,
+        # the cycle-time promise and last week's replay scaled to each pick's stake.
+        **{f"{name}_{purse}": view for purse in (25, 5000)
+           for name, view in _purse_views(desk, purse).items()},
     }
 
 
@@ -71,6 +76,9 @@ def test_as_of_desk_equals_a_desk_from_an_archive_that_ends_there(cut, con, cuts
         _same(views, _desk_views(Desk.build(cut_con, league, root=archive_root)))
         if cut == (NEW, 95):  # not an empty comparison: by day 3 there are plans and round trips to compare
             assert views["market"] and views["flips"] and views["conversions"] and views["loops"]
+            # Plans re-cut to both purses. The session plans stay empty on this archive (its Divine rises
+            # faster than any flip made, see `flat_root`), so they compare only their counts and reasons.
+            assert views["flips_25"] and views["flips_5000"]
     finally:
         cut_con.close()
 
@@ -185,6 +193,7 @@ def test_practice_trades_never_reach_the_real_ledger(archive_root, tmp_path):
     real.add_trade(NEW, ITEM, "buy", 1, 10.0, gold=50)  # a real fee: 50 Gold per unit of the orb
     real.add_fixed("recipe", [[ITEM, 2]], "Metadata/Items/Currency/CurrencyTestShard", 7)
     real.set("minutes_per_order", 3.0)
+    real_bridge = app.desk(NEW).bridge
     app.start_rehearsal({"league": NEW, "start_day": 1})
     assert app.ledger is not real and app.ledger.path == tmp_path / "rehearsal.sqlite"
     # Game facts and your settings come from the real ledger, read inside the rehearsal.
@@ -196,22 +205,20 @@ def test_practice_trades_never_reach_the_real_ledger(archive_root, tmp_path):
     assert real.watchlist(NEW) == [ITEM]
     assert app.ledger.positions(NEW) == {}, "practice starts empty"
     app.api_post("/api/trade", {"league": NEW, "item": ITEM, "side": "buy", "units": 100, "price": 10.0})
-    # Made and sold inside the same practice hour, so all three records carry one time.
-    app.api_post("/api/made", {"league": NEW, "inputs": [[ITEM, 10]], "output": OTHER, "gives": 2})
-    app.api_post("/api/trade", {"league": NEW, "item": OTHER, "side": "sell", "units": 2, "price": 60.0})
-    assert app.ledger.positions(NEW)[OTHER]["realized"] == pytest.approx(2 * 60 - 10 * 10)
-    app.api_post("/api/trade", {"delete": app.ledger.trades(NEW)[-1]["id"]})
-    app.api_post("/api/made", {"delete": app.ledger.made(NEW)[0]["id"]})
-    app.api_post("/api/alert", {"league": NEW, "item": ITEM, "field": "price", "op": "above", "threshold": 1})
-    app.api_post("/api/session", {"league": NEW})
+    # A practice trade in the Divine market is counted at the practice hour's Divine price, not today's.
+    practice_bridge = app.desk(NEW).bridge
+    assert practice_bridge != real_bridge
+    answer = app.api_post("/api/trade", {"league": NEW, "item": OTHER, "side": "buy", "units": 2, "price": 0.5,
+                                         "market": "divine"})
+    assert answer["trade"]["price"] == pytest.approx(0.5 * practice_bridge)
+    app.api_post("/api/trade", {"delete": answer["trade"]["id"]})
     [practice_trade] = app.ledger.trades(NEW)
     assert practice_trade["t"] == app.rehearsal.hour + HOUR - 1, "stamped at the rehearsal's hour"
     app.rehearsal.step(24)
     result = app.stop_rehearsal()["result"]
     assert result["trades"] == 1
-    # The real ledger: only the trade made before, no alert, no session.
-    assert [t["units"] for t in real.trades(NEW)] == [1] and real.alerts(NEW) == [] and real.sessions(NEW) == []
-    assert real.made(NEW) == []
+    # The real ledger: only the trade made before.
+    assert [t["units"] for t in real.trades(NEW)] == [1]
     assert Ledger(tmp_path).trades(NEW)[0]["units"] == 1
     # A new rehearsal starts from an empty practice ledger.
     app.start_rehearsal({"league": NEW})
@@ -298,7 +305,7 @@ def test_sync_thread_stays_live_while_requests_see_the_rehearsal(archive_root, t
     real, live_hour = app.ledger, app.desk(NEW).as_of
     app.start_rehearsal({"league": NEW, "start_day": 1})
     hour = app.rehearsal.hour
-    # Backtests and searches read through the cursor: it ends at the rehearsal hour too.
+    # The desk and the league analytics read through the cursor: it ends at the rehearsal hour too.
     assert app.cursor().execute("SELECT epoch(max(hour))::BIGINT FROM prices").fetchone()[0] == hour
     seen = {}
 

@@ -52,7 +52,7 @@ def test_one_process_runs_both_and_stops_when_its_input_closes(archive_root, mon
     read_end, write_end = os.pipe()
     with os.fdopen(read_end) as stdin:
         worker = threading.Thread(target=desktop.run, args=(0, archive_root), daemon=True,
-                                  kwargs={"sync": False, "options": {"stacks": True}, "stdin": stdin, "say": lines.append})
+                                  kwargs={"sync": False, "options": {"record_hotkey": "<f9>"}, "stdin": stdin, "say": lines.append})
         worker.start()
         deadline = time.monotonic() + 20
         while "status" not in seen and time.monotonic() < deadline:
@@ -63,7 +63,7 @@ def test_one_process_runs_both_and_stops_when_its_input_closes(archive_root, mon
     assert not worker.is_alive()
     # The first line is the one the app shell waits for, and the companion got the same address.
     assert lines[0] == f"{desktop.READY} {seen['url']}" and seen["url"].startswith("http://127.0.0.1:")
-    assert seen["status"] == 200 and seen["root"] == archive_root and seen["options"] == {"stacks": True}
+    assert seen["status"] == 200 and seen["root"] == archive_root and seen["options"] == {"record_hotkey": "<f9>"}
     deadline = time.monotonic() + 5
     while "stopped" not in seen and time.monotonic() < deadline:
         time.sleep(0.05)
@@ -111,5 +111,16 @@ def test_run_passes_the_gate_through_to_the_companion(server, tmp_path, monkeypa
     got = {}
     monkeypatch.setattr(screen, "run", lambda root, url, **kw: got.update(root=root, url=url, **kw))
     gate = screen.PressGate()
-    desktop.companion(server, tmp_path, gate, {"stash": True, "stacks": True}, lambda _: None)
-    assert got == {"root": tmp_path, "url": server, "gate": gate, "stash": True, "stacks": True}
+    desktop.companion(server, tmp_path, gate, {"record_hotkey": "<f9>"}, lambda _: None)
+    assert got == {"root": tmp_path, "url": server, "gate": gate, "record_hotkey": "<f9>"}
+
+
+def test_the_app_command_takes_the_old_switches_and_passes_none(monkeypatch):
+    # An older app shell starts the desk with --stacks or --stash; they are accepted and change nothing.
+    from vaalstreet import cli
+
+    got = []
+    monkeypatch.setattr(desktop, "run", lambda port, **kw: got.append(kw["options"]))
+    for extra in ([], ["--stacks"], ["--stash"]):
+        cli.main(["app", "--port", "0", *extra])
+    assert got == [{"record_hotkey": None}] * 3

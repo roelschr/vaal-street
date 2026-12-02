@@ -1,6 +1,6 @@
 """A league's price history as dense hour x item matrices.
 
-Models and backtests want aligned arrays, not rows. `Panel.load` pulls one
+Models and replays want aligned arrays, not rows. `Panel.load` pulls one
 league out of the `prices` view and scatters each requested column into a
 `[hours, items]` float array on a continuous hourly grid. Cells are NaN where the
 item did not trade that hour, so "no print" stays distinguishable from a price.

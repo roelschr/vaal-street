@@ -1,27 +1,20 @@
-"""Your own state: trades, items you made, orders, sessions, recipe checks, watchlist, alerts and settings.
+"""Your own state: trades, orders, recipe checks, watchlist and settings.
 
 Market data is public and reproducible; this one small SQLite file is the only thing
-worth backing up. Positions use average cost: a sale realises (price - average cost) per unit.
+worth backing up.
 
-Not every item you sell was bought: three essences merge into one of the next tier, a card set
-turns into its reward. Such an item is recorded as made (`add_made`): the items used leave your
-holdings at their average cost, and that cost becomes the cost of the item made. Nothing is
-realised until the made item is sold, so a merge-and-sell shows the profit of the whole round.
-These are events in one league's history, like trades; they are not the recipes below.
-
-Typing every merge in is slow, and a sale proves you had the items. So a sale that needs more
-than the ledger holds is never refused. Given the recipes the game data knows (`add_trade`'s
-`recipes`), the ledger first makes the missing units from what it holds, lower tiers first, and
-records those merges itself, linked to the sale (`made.sale`): deleting the sale deletes them
-too. What is still missing after that has no recorded cost. It is sold at zero cost, so its
-whole price counts as profit, the same as loot; `uncovered` says how many units that was.
-That profit is counted, and also kept apart: every position and every session says how much
-of its realised profit came from such units (`loot`), so what your trading earned can be read
-without what you found. Units with no cost that went into an item you made are not followed
-through the merge: they lower the made item's cost, and show as trading profit when it sells.
+Positions follow the trades at average cost: a buy adds its units at its price, a sale takes
+units out at the average cost of what is held and realises (price - average cost) on each.
+A sale is never refused for selling more than the ledger holds: you had the items, or you could
+not have sold them. Loot, merged essences and card rewards reach the stash without a recorded
+buy. The units sold beyond the holdings have no recorded cost, so their whole price is realised,
+and the holding stops at zero; `unbought` says how much such units brought in, for a rehearsal,
+where nothing is looted and such a sale is not a result.
 
 The file outlives the code, so the schema only ever grows: new tables are created if
 missing and new columns are added if missing (`_migrate`). Nothing is rewritten or dropped.
+A table the desk no longer uses stays in an older file as it was: the alerts, events, play
+sessions and items made of earlier versions are neither read nor removed.
 
 Gold is recorded where it was paid and nowhere else. A trade typed in by hand may carry
 the Gold it cost; an order carries the Gold paid to post it, and the trade its fill creates
@@ -29,15 +22,24 @@ carries none, so no Gold is ever counted twice. What you recorded teaches the de
 (`gold_fees`), and those win over the fee table fetched from poedb (`fees.py`): an order pays
 for the thing it wants, so a buy teaches the item's fee and a sell its market currency's.
 
-The stash is what you say you hold, typed in by hand: it is separate from the positions the
-trades build, so you can value loot you never recorded buying.
+The stash is what you say you hold: typed in, pasted, or copied in game by the screen check's
+stack check. It is separate from the positions the trades build, and recording a trade never
+changes it, so it can value loot you never recorded buying.
 
-A snapshot is a picture of both at one hour, valued then and never again (`wealth.py` takes them).
-The desk takes one itself after each new hour, at most one per league and hour (`snapshots_auto`),
-and thins its own to one a day after `SNAPSHOT_KEEP_HOURLY`; the ones you take are never removed.
+A snapshot is a picture of the stash at one hour, valued then and never again (`wealth.py` takes
+them), and only when you ask for one. Earlier versions also took one each hour by themselves and kept
+the ledger's positions in it; those rows stay as they were and are read like the others.
+
+Each stash line keeps when it was last set (`updated`), and a snapshot when it was taken (`t`):
+`wealth.count_round` compares the two to say which lines were counted since the last snapshot.
+Both stamps come from the ledger's clock, in whole seconds, so a line set in the same second as a
+snapshot could not say which came first. The stamps settle it (`_line_stamp`, `add_snapshot`): a line
+set after a snapshot is stamped at least a second later than it, and a snapshot at least as late as
+every line it pictures.
 
 Screen-check corrections ("when the recognition reads this text, it means that item") are facts
-about your screen and the text recognition, kept once for all leagues like recipe checks.
+about your screen and the text recognition, kept once for all leagues like recipe checks. The page no
+longer edits them; the ones you saved are still applied by the screen check.
 
 Recipe checks are game facts, not market state, so they are kept once for all leagues. So are
 the conversions you enter yourself (`fixed_conversions`): a recipe (N of A, and maybe more inputs,
@@ -66,8 +68,8 @@ from vaalstreet.paths import ledger_file
 # for an item neither your records nor the fee table know. Minutes per order is a rough guess at your clicking speed.
 # `ninja_prices`: 1 lets the desk fetch prices from poe.ninja for card rewards the exchange does
 # not trade (uniques, gems, base types); 0 turns that off. On unless you turn it off.
-# `auto_snapshots`: 1 lets the desk take a picture of what you hold after every new hour (see `wealth.py`).
-SETTINGS = {"assumed_gold_fee": None, "minutes_per_order": 1.0, "ninja_prices": 1.0, "auto_snapshots": 1.0}
+# An older file may also hold `auto_snapshots`, from when the desk took a snapshot each hour; it is no longer read.
+SETTINGS = {"assumed_gold_fee": None, "minutes_per_order": 1.0, "ninja_prices": 1.0}
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS trades(
@@ -76,12 +78,6 @@ CREATE TABLE IF NOT EXISTS trades(
     price REAL NOT NULL CHECK(price >= 0), note TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS trades_league ON trades(league, t, id);
 CREATE TABLE IF NOT EXISTS watchlist(league TEXT NOT NULL, item TEXT NOT NULL, PRIMARY KEY(league, item));
-CREATE TABLE IF NOT EXISTS alerts(
-    id INTEGER PRIMARY KEY, league TEXT NOT NULL, item TEXT NOT NULL,
-    field TEXT NOT NULL, op TEXT NOT NULL CHECK(op IN ('above','below')), threshold REAL NOT NULL,
-    active INTEGER NOT NULL DEFAULT 1, hot INTEGER NOT NULL DEFAULT 0);
-CREATE TABLE IF NOT EXISTS events(
-    id INTEGER PRIMARY KEY, t INTEGER NOT NULL, league TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS orders(
     id INTEGER PRIMARY KEY, league TEXT NOT NULL, item TEXT NOT NULL,
@@ -91,9 +87,6 @@ CREATE TABLE IF NOT EXISTS orders(
     status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','part-filled','filled','cancelled','closed')),
     created INTEGER NOT NULL, updated INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS orders_league ON orders(league, status, id);
-CREATE TABLE IF NOT EXISTS sessions(
-    id INTEGER PRIMARY KEY, league TEXT NOT NULL, started INTEGER NOT NULL, stopped INTEGER,
-    expected_per_hour REAL, plan TEXT NOT NULL DEFAULT '{}', gold_earned REAL);
 CREATE TABLE IF NOT EXISTS recipe_checks(
     id INTEGER PRIMARY KEY, key TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('confirmed','failed')),
     note TEXT NOT NULL DEFAULT '', t INTEGER NOT NULL);
@@ -105,11 +98,6 @@ CREATE TABLE IF NOT EXISTS fixed_conversions(
     id INTEGER PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('recipe','vendor')),
     inputs TEXT NOT NULL, output TEXT NOT NULL, gives REAL NOT NULL CHECK(gives > 0),
     note TEXT NOT NULL DEFAULT '', t INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS made(
-    id INTEGER PRIMARY KEY, t INTEGER NOT NULL, league TEXT NOT NULL, inputs TEXT NOT NULL,
-    output TEXT NOT NULL, gives REAL NOT NULL CHECK(gives > 0), note TEXT NOT NULL DEFAULT '',
-    after_trade INTEGER NOT NULL DEFAULT 0);
-CREATE INDEX IF NOT EXISTS made_league ON made(league, t, id);
 CREATE TABLE IF NOT EXISTS snapshots(
     id INTEGER PRIMARY KEY, league TEXT NOT NULL, t INTEGER NOT NULL, hour INTEGER NOT NULL,
     kind TEXT NOT NULL CHECK(kind IN ('auto','manual')), note TEXT NOT NULL DEFAULT '', bridge REAL,
@@ -117,6 +105,7 @@ CREATE TABLE IF NOT EXISTS snapshots(
     stash_value REAL, positions_value REAL, stash_unpriced INTEGER NOT NULL DEFAULT 0,
     positions_unpriced INTEGER NOT NULL DEFAULT 0, realized REAL, loot REAL);
 CREATE INDEX IF NOT EXISTS snapshots_league ON snapshots(league, t, id);
+-- Only the hourly snapshots of earlier versions were 'auto'; the index stays so that old files and new agree.
 CREATE UNIQUE INDEX IF NOT EXISTS snapshots_auto ON snapshots(league, hour) WHERE kind = 'auto';
 CREATE TABLE IF NOT EXISTS baskets(
     id INTEGER PRIMARY KEY, name TEXT NOT NULL, items TEXT NOT NULL, note TEXT NOT NULL DEFAULT '',
@@ -126,13 +115,11 @@ CREATE TABLE IF NOT EXISTS screen_corrections(
 """
 # Columns added to tables that existed before; `_migrate` adds any that an older file lacks.
 _COLUMNS = {"trades": {"gold": "REAL", "order_id": "INTEGER"},
-            # The sale a made entry was worked out for; deleting that sale deletes the entry.
-            "made": {"sale": "INTEGER"},
-            # An alert's kind and its rule; `state` remembers which conditions are live and when each last fired.
-            "alerts": {"kind": "TEXT NOT NULL DEFAULT 'price'", "params": "TEXT NOT NULL DEFAULT '{}'",
-                       "state": "TEXT NOT NULL DEFAULT '{}'"},
             # The order this one replaced when you cancelled it and posted again at another ratio.
-            "orders": {"reposted_from": "INTEGER"}}
+            "orders": {"reposted_from": "INTEGER"},
+            # How many of the snapshot's stash lines were carried over without being counted again since the
+            # snapshot before it. NULL on snapshots of earlier versions, which did not know.
+            "snapshots": {"not_recounted": "INTEGER"}}
 ORDER_STATUSES = ("open", "part-filled", "filled", "cancelled", "closed")
 # Whole-number ratios never sit exactly on a level, so an order counts as "at the plan" within this.
 REPRICE_TOLERANCE = 0.04
@@ -141,8 +128,6 @@ WRONG_SIDE_TOLERANCE = 0.01
 # Gold is not refunded on cancel (confirmed in game), so a re-price pays the full fee again. When that
 # fee is known, an order is re-priced only when it is this far from the plan; nearer, it is kept.
 REPRICE_WITH_GOLD = 0.08
-# The desk's own hourly snapshots are kept this long (seconds); older ones are thinned to one a day.
-SNAPSHOT_KEEP_HOURLY = 30 * 24 * 3600
 
 
 def recipe_key(kind: str, item_ids: list[str]) -> str:
@@ -163,29 +148,6 @@ def fixed_key(kind: str, inputs: list[tuple[str, float]], output: str, gives: fl
     left = "+".join(f"{float(n):g}*{item}" for item, n in inputs)
     return f"{kind}:{left}>{float(gives):g}*{output}"
 
-
-def describe_key(key: str, name: Callable[[str], str]) -> str:
-    """A recipe key in words, for a check whose recipe is no longer listed (you deleted it, or it stopped
-    trading): "3 Some Card + 1 Some Shard → 2 Some Orb", "5 Chaos Orb buys 1 Some Shard", "A → B → C".
-    `name` turns an item id into its name. A key that cannot be read is "a recipe you deleted"."""
-    kind, _, body = key.partition(":")
-    try:
-        if kind in ("recipe", "vendor"):
-            left, right = body.split(">")
-
-            def side(text: str) -> str:
-                return " + ".join(f"{float(n):g} {name(item)}" for n, item in (part.split("*", 1) for part in text.split("+")))
-
-            return f"{side(left)} {'buys' if kind == 'vendor' else '→'} {side(right)}"
-        if kind in ("set", "loop") and body:
-            return " → ".join(name(item) for item in body.split(">"))
-    except ValueError:
-        pass
-    return "a recipe you deleted"
-
-
-ALERT_FIELDS = {"price": "Price", "chaos": "Chaos-market price", "divine": "Divine-market price",
-                "premium": "Divine premium", "change_24h": "24h change", "z": "Surprise (z)"}
 
 
 class Ledger:
@@ -233,69 +195,34 @@ class Ledger:
     # --------------------------------------------------------------- trades
     def add_trade(self, league: str, item: str, side: str, units: float, price: float,
                   note: str = "", t: int | None = None, gold: float | None = None,
-                  order_id: int | None = None, recipes: dict[str, list[dict]] | None = None) -> int:
-        """Record a trade; returns its id.
+                  order_id: int | None = None, market: str = "chaos", bridge: float | None = None) -> int:
+        """Record a trade; returns its id. `price` is per item, in the `market`'s currency.
 
-        A sale is never refused for selling more than the ledger holds: you had the items, or you could
-        not have sold them. `recipes` is what each item can be made from, {output: [{"inputs": [(item,
-        units), ...], "gives": n}, ...]}. With it, a sale the holdings do not cover first makes the missing
-        units from items the ledger holds and records those merges (see `_plan_merges`); `merges_for`
-        lists them. What is still missing is sold at zero cost (`uncovered`).
+        The ledger counts in Chaos, so a price in the Divine market is converted at `bridge`, the
+        Divine price now, which the caller supplies so that this file stays free of market models.
+        The two markets of an item are different prices: what is stored is what you paid or got,
+        in Chaos at today's Divine price, never the Chaos market's price.
+        A sale is never refused for selling more than the ledger holds (see the module docstring).
         """
-        units, price = float(units), float(price)
+        units, price = float(units), _chaos_each(price, market, bridge)
         gold = _gold(gold)
-        if side not in ("buy", "sell") or not units > 0 or price < 0:
-            raise ValueError("A trade needs side buy/sell, positive units and a non-negative price.")
-        when = int(t or self.clock())  # read before taking the lock: a rehearsal's clock takes a lock of its own
-        # Planning, the merges and the sale are one step, so two sales that arrive together cannot use the same items.
-        with self._lock, self._db:
-            before = _history(self._db, league)[2]
-            trade_id = _next_trade_id(self._db)
-            merges = []
-            if side == "sell" and recipes:
-                # The holdings at the sale's own place in the history, which is not today for a back-dated sale.
-                merges = _plan_merges(_history(self._db, league, until=(when, trade_id))[0], item, units, recipes)
-            made_ids = [self._insert_made(league, when, inputs, output, gives, "", trade_id - 1, sale=trade_id)
-                        for inputs, output, gives in merges]
-            self._db.execute(
-                "INSERT INTO trades(id, t, league, item, side, units, price, note, gold, order_id) VALUES (?,?,?,?,?,?,?,?,?,?)",
-                (trade_id, when, league, item, side, units, price, str(note)[:200], gold, order_id))
-            new = _newly_short(self._db, league, before) - {("trade", trade_id)}
-            if new and made_ids:
-                # A back-dated sale whose merges used items that later records needed: sell without them instead.
-                self._db.executemany("DELETE FROM made WHERE id = ?", [(made_id,) for made_id in made_ids])
-                new = _newly_short(self._db, league, before) - {("trade", trade_id)}
-            # Only for a sale dated before others: it takes units that a later sale or item you made needed.
-            _refuse_short(self._db, "A sale at that time", new)
-            return trade_id
-
-    def merges_for(self, trade_id: int) -> list[dict]:
-        """The merges the ledger worked out and recorded for a sale, lowest tier first."""
-        rows = self._all("SELECT * FROM made WHERE sale = ? ORDER BY id", (int(trade_id),))
-        for row in rows:
-            row["inputs"] = [(item, units) for item, units in json.loads(row["inputs"])]
-        return rows
-
-    def uncovered(self, league: str) -> dict[tuple[str, int], float]:
-        """("trade" or "made", id) -> units that entry took beyond what the ledger held: sold or used at zero cost."""
-        with self._lock:
-            return _history(self._db, league)[2]
+        if side not in ("buy", "sell") or not units > 0 or not price >= 0 or not item:
+            raise ValueError("A trade needs an item, side buy/sell, positive units and a non-negative price.")
+        return self._run(
+            "INSERT INTO trades(t, league, item, side, units, price, note, gold, order_id) VALUES (?,?,?,?,?,?,?,?,?)",
+            (int(t or self.clock()), league, item, side, units, price, str(note)[:200], gold, order_id))
 
     def edit_trade(self, trade_id: int, **changes) -> None:
         """Correct a recorded trade: its item, side, units, price, Gold or note. Its time stays.
 
-        The edit is checked against the whole history, not only today's holdings, so turning an
-        old buy into a sale cannot leave a later sale selling units you never had, nor leave an
-        item you made short of the items it used. The edited sale itself may sell more than was
-        held, as a new one may. A trade an order fill created keeps the order's item, side and
-        units, so the order and its fills still agree; so does a sale the ledger recorded merges
-        for, since the merges were worked out for that item and count.
+        A trade an order fill created keeps the order's item, side and units, so the order and its
+        fills still agree, and its Gold stays with the order.
         """
         fields = ("item", "side", "units", "price", "gold", "note")
         unknown = set(changes) - set(fields)
         if unknown:
             raise ValueError(f"A trade has no field {', '.join(sorted(unknown))}.")
-        with self._lock, self._db:  # one transaction: a refused edit rolls back
+        with self._lock, self._db:
             row = self._db.execute("SELECT * FROM trades WHERE id = ?", (int(trade_id),)).fetchone()
             if row is None:
                 raise ValueError(f"No trade {trade_id}.")
@@ -309,105 +236,43 @@ class Ledger:
                     raise ValueError("This trade came from an order fill: its item, side and units follow the order. "
                                      "Delete it and record the trade by hand instead.")
                 new["gold"] = row["gold"]  # the order carries the Gold, never its fill (see the module docstring)
-            if (any(new[k] != row[k] for k in ("item", "side", "units"))
-                    and self._db.execute("SELECT 1 FROM made WHERE sale = ?", (int(trade_id),)).fetchone()):
-                raise ValueError("The ledger recorded merges for this sale: they were worked out for its item and units. "
-                                 "Delete the sale and record it again instead.")
-            before = _history(self._db, row["league"])[2]
             self._db.execute("UPDATE trades SET item = ?, side = ?, units = ?, price = ?, gold = ?, note = ? WHERE id = ?",
                              (new["item"], new["side"], new["units"], new["price"], new["gold"], new["note"], int(trade_id)))
-            _refuse_short(self._db, "That edit", _newly_short(self._db, row["league"], before) - {("trade", int(trade_id))})
 
     def delete_trade(self, trade_id: int) -> None:
-        """Delete a trade, with the merges recorded for it. Refused when a later sale or an item you made
-        needed the units it bought."""
-        self._delete("trades", trade_id)
-
-    def _delete(self, table: str, row_id: int) -> None:
-        """Delete a trade or a made entry, unless the history would then take units the ledger never held.
-
-        Without this, deleting the entry that made an item you already sold would put its inputs back in
-        your holdings and keep the sale's profit: the same units counted twice. A sale takes the merges
-        recorded for it along, so a merge the ledger worked out wrongly is undone by deleting its sale.
-        """
-        with self._lock, self._db:  # one transaction: a refused delete rolls back
-            row = self._db.execute(f"SELECT * FROM {table} WHERE id = ?", (int(row_id),)).fetchone()
-            if row is None:
-                return
-            if table == "made" and row["sale"] is not None:
-                raise ValueError("The ledger recorded this merge for a sale. Delete the sale to undo it, "
-                                 "and record the sale again with \"Made from what I hold\" unticked.")
-            before = _history(self._db, row["league"])[2]
-            if table == "trades":
-                self._db.execute("DELETE FROM made WHERE sale = ?", (int(row_id),))
-            self._db.execute(f"DELETE FROM {table} WHERE id = ?", (int(row_id),))
-            _refuse_short(self._db, "Deleting this", _newly_short(self._db, row["league"], before))
+        self._run("DELETE FROM trades WHERE id = ?", (int(trade_id),))
 
     def trades(self, league: str) -> list[dict]:
         return self._all("SELECT * FROM trades WHERE league = ? ORDER BY t, id", (league,))
 
+    def trade(self, trade_id: int) -> dict:
+        rows = self._all("SELECT * FROM trades WHERE id = ?", (int(trade_id),))
+        if not rows:
+            raise ValueError(f"No trade {trade_id}.")
+        return rows[0]
+
     def positions(self, league: str) -> dict[str, dict]:
-        """item -> {units, cost, realized}. `cost` is what the units still held were bought for."""
-        return self._replay(league)[0]
+        """item -> {units, cost, realized, unbought, last}, from the league's trades in the order they happened.
 
-    def _replay(self, league: str) -> tuple[dict[str, dict], list[tuple[int, float, float]]]:
-        """Positions, and (time, profit realised, of which loot) for every sale, from the whole history."""
-        with self._lock:
-            positions, sales, _ = _history(self._db, league)
-        return positions, sales
-
-    # ------------------------------------------------------ items you made
-    def add_made(self, league: str, inputs: list, output: str, gives: float = 1, note: str = "",
-                 t: int | None = None, name: Callable[[str], str] = str) -> int:
-        """Record that you turned items you hold into another item: 3 of one essence into 1 of the next tier.
-
-        `inputs` is [[item id, units], ...]. What the used items cost moves to the item made; nothing is
-        realised. As with a sale, using more than the ledger holds is not refused: the units it does not
-        hold come at zero cost (`uncovered`). Only an entry dated before others that needed those items
-        is refused. `name` is kept for callers that name items in messages.
+        `cost` is what the units still held were bought for, `realized` the profit of every sale against
+        the average cost at its time, `unbought` the part of the sales' takings that came from units sold
+        beyond the holdings (see the module docstring), and `last` the time of the item's newest trade.
         """
-        used: dict[str, float] = {}
-        for item, units in inputs or []:
-            units = float(units)
-            if not item or not (math.isfinite(units) and units > 0):
-                raise ValueError("Every item you used needs a name and a positive count.")
-            used[str(item)] = used.get(str(item), 0.0) + units
-        gives = float(gives)
-        if not used or not output or not (math.isfinite(gives) and gives > 0):
-            raise ValueError("Say at least one item you used, the item you got and a positive count of it.")
-        output = str(output)
-        if output in used:
-            raise ValueError("The item you got cannot also be an item you used.")
-        when = int(t or self.clock())  # read before taking the lock: a rehearsal's clock takes a lock of its own
-        with self._lock, self._db:  # one transaction: a refused entry rolls back
-            before = _history(self._db, league)[2]
-            # Where this entry sits among records of the same time: after every trade recorded so far, and not
-            # before an earlier made entry whose newest trade was deleted since (see `_history`, `_next_trade_id`).
-            made_id = self._insert_made(league, when, list(used.items()), output, gives, note,
-                                        _next_trade_id(self._db) - 1)
-            _refuse_short(self._db, "An item made at that time", _newly_short(self._db, league, before) - {("made", made_id)})
-            return made_id
-
-    def _insert_made(self, league: str, t: int, inputs: list, output: str, gives: float, note: str,
-                     after_trade: int, sale: int | None = None) -> int:
-        """Write one made entry. The caller holds the lock and the transaction."""
-        return self._db.execute(
-            "INSERT INTO made(t, league, inputs, output, gives, note, after_trade, sale) VALUES (?,?,?,?,?,?,?,?)",
-            (t, league, json.dumps([[item, float(units)] for item, units in inputs]),
-             output, float(gives), str(note)[:200], int(after_trade), sale)).lastrowid
-
-    def delete_made(self, made_id: int) -> None:
-        """Delete a made entry you recorded. Refused when a later sale or made item needed the item it made,
-        and for a merge the ledger recorded with a sale, which goes only with its sale."""
-        self._delete("made", made_id)
-
-    def made(self, league: str) -> list[dict]:
-        """What you recorded making in a league, oldest first; `inputs` is [(item, units), ...]."""
-        rows = self._all("SELECT * FROM made WHERE league = ? ORDER BY t, after_trade, id", (league,))
-        # `sale` is the trade the ledger worked this entry out for, or None for one you recorded.
-        for row in rows:
-            row["inputs"] = [(item, units) for item, units in json.loads(row["inputs"])]
-        return rows
+        out: dict[str, dict] = {}
+        for tr in self.trades(league):
+            p = out.setdefault(tr["item"], {"units": 0.0, "cost": 0.0, "realized": 0.0, "unbought": 0.0, "last": 0})
+            if tr["side"] == "buy":
+                p["units"] += tr["units"]
+                p["cost"] += tr["units"] * tr["price"]
+            else:
+                taken = min(tr["units"], p["units"])
+                cost = taken * p["cost"] / p["units"] if p["units"] else 0.0
+                p["realized"] += tr["units"] * tr["price"] - cost
+                p["unbought"] += (tr["units"] - taken) * tr["price"]
+                p["units"] -= taken
+                p["cost"] -= cost
+            p["last"] = tr["t"]
+        return out
 
     def settings(self) -> dict:
         return {key: self.get(key, default) for key, default in SETTINGS.items()}
@@ -512,14 +377,12 @@ class Ledger:
         return rows[0]
 
     def fill_order(self, order_id: int, units: float, bridge: float | None = None,
-                   record_trade: bool = True, t: int | None = None,
-                   recipes: dict[str, list[dict]] | None = None) -> int | None:
+                   record_trade: bool = True, t: int | None = None) -> int | None:
         """Record that `units` more of an order filled; returns the trade it created, if any.
 
         The trade's price is Chaos per item. A Divine-market order is converted at `bridge`, the
         Divine price now, which the caller supplies so that this file stays free of market models.
-        The trade is written first: if it is refused, the order is left as it was. A sell order's
-        fill makes what it needs from `recipes`, as a sale typed in by hand does (`add_trade`).
+        The trade is written first: if it is refused, the order is left as it was.
         """
         order, units, now = self.order(order_id), float(units), int(t or self.clock())
         if order["status"] not in ("open", "part-filled"):
@@ -529,13 +392,9 @@ class Ledger:
             raise ValueError(f"Fill between 0 and the {left:g} units still open.")
         trade_id = None
         if record_trade:
-            price = order["currency_units"] / order["item_units"]
-            if order["market"] == "divine":
-                if not bridge or bridge <= 0:
-                    raise ValueError("A Divine-market fill needs the Divine price to record the trade.")
-                price *= bridge
-            trade_id = self.add_trade(order["league"], order["item"], order["side"], units, price,
-                                      note=f"order {order['id']}", t=now, order_id=order["id"], recipes=recipes)
+            trade_id = self.add_trade(order["league"], order["item"], order["side"], units,
+                                      order["currency_units"] / order["item_units"], note=f"order {order['id']}",
+                                      t=now, order_id=order["id"], market=order["market"], bridge=bridge)
         filled = order["filled"] + units
         status = "filled" if filled >= order["units"] - 1e-9 else "part-filled"
         self._run("UPDATE orders SET filled = ?, status = ?, updated = ? WHERE id = ?", (filled, status, now, order["id"]))
@@ -632,58 +491,6 @@ class Ledger:
                 row["reason"] = "No flip plan for this order today; it is on the right side of the market."
         return out
 
-    # ------------------------------------------------------------- sessions
-    def start_session(self, league: str, expected_per_hour: float | None = None, plan: dict | None = None,
-                      t: int | None = None) -> int:
-        """Start a play session. `plan` is a snapshot of what you intend to run, kept as you sent it."""
-        if self.running_session(league):
-            raise ValueError("A session is already running in this league.")
-        expected = float(expected_per_hour) if expected_per_hour not in (None, "") else None
-        return self._run("INSERT INTO sessions(league, started, expected_per_hour, plan) VALUES (?,?,?,?)",
-                         (league, int(t or self.clock()), expected, json.dumps(plan or {})))
-
-    def stop_session(self, session_id: int, gold_earned: float | None = None, t: int | None = None) -> None:
-        self._run("UPDATE sessions SET stopped = ?, gold_earned = ? WHERE id = ? AND stopped IS NULL",
-                  (int(t or self.clock()), _gold(gold_earned), int(session_id)))
-
-    def delete_session(self, session_id: int) -> None:
-        self._run("DELETE FROM sessions WHERE id = ?", (int(session_id),))
-
-    def running_session(self, league: str) -> dict | None:
-        rows = self._all("SELECT id FROM sessions WHERE league = ? AND stopped IS NULL ORDER BY id DESC LIMIT 1",
-                         (league,))
-        return rows[0] if rows else None
-
-    def sessions(self, league: str, now: int | None = None, limit: int = 20) -> list[dict]:
-        """Recent sessions with their figures; a running session is reported up to `now`.
-
-        Profit is what sales inside the session realised against the average cost of everything
-        bought before, so stock carried in from earlier counts at what you paid for it.
-        Gold spent is the Gold on trades made and orders posted inside the session.
-
-        Units sold that the ledger never saw bought or made cost nothing, so their whole price is
-        profit: loot, mostly. That is income, but it is not what your orders earned, and the Flips
-        plan a session is compared with knows nothing of it. So `loot` says how much of the profit
-        it was, and `trading` and `trading_per_hour` are the profit without it.
-        """
-        now = int(now or self.clock())
-        _, sales = self._replay(league)
-        out = []
-        for s in self._all("SELECT * FROM sessions WHERE league = ? ORDER BY id DESC LIMIT ?", (league, limit)):
-            end = s["stopped"] or now
-            spent = self._all(
-                "SELECT (SELECT COALESCE(SUM(gold), 0) FROM trades WHERE league = ?1 AND t BETWEEN ?2 AND ?3)"
-                " + (SELECT COALESCE(SUM(gold), 0) FROM orders WHERE league = ?1 AND created BETWEEN ?2 AND ?3) AS g",
-                (league, s["started"], end))[0]["g"]
-            inside = [(gain, loot) for t, gain, loot in sales if s["started"] <= t <= end]
-            profit, loot = sum(gain for gain, _ in inside), sum(loot for _, loot in inside)
-            hours = (end - s["started"]) / 3600
-            out.append(dict(s, plan=json.loads(s["plan"]), running=s["stopped"] is None, hours=hours,
-                            profit=profit, loot=loot, trading=profit - loot, gold_spent=spent,
-                            per_hour=profit / hours if hours > 0 else None,
-                            trading_per_hour=(profit - loot) / hours if hours > 0 else None))
-        return out
-
     # -------------------------------------------------------- recipe checks
     def check_recipe(self, key: str, status: str, note: str = "", t: int | None = None) -> int:
         """Record that a recipe worked (or did not) when you tried it in game. Kept for every league."""
@@ -694,6 +501,11 @@ class Ledger:
 
     def delete_recipe_check(self, check_id: int) -> None:
         self._run("DELETE FROM recipe_checks WHERE id = ?", (int(check_id),))
+
+    def clear_recipe_check(self, key: str) -> None:
+        """Forget every check of a recipe, so it reads as not tried: for a mark set by mistake. Deleting
+        only the latest check would bring back an older one."""
+        self._run("DELETE FROM recipe_checks WHERE key = ?", (str(key),))
 
     def recipe_checks(self) -> dict[str, dict]:
         """key -> the latest check of that recipe. Older checks stay in the file as history."""
@@ -714,9 +526,6 @@ class Ledger:
         self._run("INSERT INTO screen_corrections VALUES (?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET "
                   "text = excluded.text, item = excluded.item, t = excluded.t",
                   (str(key)[:200], str(text)[:200], str(item)[:200], int(t or self.clock())))
-
-    def delete_screen_correction(self, key: str) -> None:
-        self._run("DELETE FROM screen_corrections WHERE key = ?", (str(key),))
 
     def screen_corrections(self) -> list[dict]:
         """Your corrections, newest first: key, the text as read, the item it means, when saved."""
@@ -743,7 +552,43 @@ class Ledger:
             self._run("DELETE FROM stash WHERE league = ? AND item = ?", (league, item))
             return
         self._run("INSERT INTO stash VALUES (?, ?, ?, ?) ON CONFLICT(league, item) DO UPDATE SET "
-                  "units = excluded.units, updated = excluded.updated", (league, item, units, int(t or self.clock())))
+                  "units = excluded.units, updated = excluded.updated", (league, item, units, self._line_stamp(league, t)))
+
+    def _line_stamp(self, league: str, t: int | None = None) -> int:
+        """When a line set now was set: the clock, but at least a second after the league's last snapshot,
+        so the line reads as counted after it (see the module docstring). A time given is kept as it is.
+        Read before taking the lock: a rehearsal's clock takes a lock of its own."""
+        if t:
+            return int(t)
+        last = self.last_snapshot_time(league)
+        return max(int(self.clock()), last["t"] + 1 if last else 0)
+
+    def recount_stash(self, league: str, items: list[str], since: int, *, remove: bool = False,
+                      t: int | None = None) -> list[str]:
+        """Answer for lines not counted since `since` (the last snapshot's time): still right, or gone.
+
+        Still right stamps the line as counted now and keeps its units; gone removes it. Only lines still
+        not counted are touched, in the same step as the check, so a count the stack check writes a moment
+        before is never undone. Returns the items acted on. The test `updated <= since` is the one
+        `wealth.recounted` makes, written in SQL so that it holds under the lock.
+        """
+        items = sorted({str(i) for i in items})
+        if not items:
+            return []
+        now = self._line_stamp(league, t)
+        marks = ",".join("?" * len(items))
+        with self._lock, self._db:
+            hit = [r["item"] for r in self._db.execute(
+                f"SELECT item FROM stash WHERE league = ? AND updated <= ? AND item IN ({marks})",
+                (league, int(since), *items))]
+            if hit:
+                hit_marks = ",".join("?" * len(hit))
+                if remove:
+                    self._db.execute(f"DELETE FROM stash WHERE league = ? AND item IN ({hit_marks})", (league, *hit))
+                else:
+                    self._db.execute(f"UPDATE stash SET updated = ? WHERE league = ? AND item IN ({hit_marks})",
+                                     (now, league, *hit))
+        return hit
 
     def clear_stash(self, league: str) -> None:
         self._run("DELETE FROM stash WHERE league = ?", (league,))
@@ -758,7 +603,7 @@ class Ledger:
         clean = {str(item): float(units) for item, units in holdings.items()}
         if any(not math.isfinite(units) or units < 0 for units in clean.values()):
             raise ValueError("Units must be zero or more.")
-        now = int(t or self.clock())  # read before taking the lock: a rehearsal's clock takes a lock of its own
+        now = self._line_stamp(league, t)  # read before taking the lock: a rehearsal's clock takes a lock of its own
         with self._lock, self._db:
             if replace:
                 self._db.execute("DELETE FROM stash WHERE league = ?", (league,))
@@ -770,53 +615,30 @@ class Ledger:
                                      "units = excluded.units, updated = excluded.updated", (league, item, units, now))
 
     # ------------------------------------------------------------ snapshots
-    def held_leagues(self) -> list[str]:
-        """Leagues with a stash line, a trade or an item you made: the ones a snapshot could picture."""
-        rows = self._all("SELECT league FROM stash UNION SELECT league FROM trades UNION SELECT league FROM made")
-        return sorted(r["league"] for r in rows)
+    def add_snapshot(self, league: str, hour: int, *, stash: dict, known: dict, bridge: float | None,
+                     stash_value: float | None, stash_unpriced: int = 0, not_recounted: int | None = None,
+                     note: str = "", t: int | None = None) -> int:
+        """Store a snapshot of the stash valued at data hour `hour`; returns its id.
 
-    def add_snapshot(self, league: str, hour: int, kind: str, *, stash: dict, positions: dict, known: dict,
-                     bridge: float | None, stash_value: float | None, positions_value: float | None,
-                     stash_unpriced: int = 0, positions_unpriced: int = 0, realized: float | None = None,
-                     loot: float | None = None, note: str = "", t: int | None = None) -> int | None:
-        """Store a snapshot valued at data hour `hour`; returns its id, or None for a second auto one that hour.
-
-        `stash` and `positions` are {item: [units, price]}, `known` is {item: price} for items held
-        earlier but not now. An auto snapshot also thins the desk's older ones (`_thin_snapshots`).
+        `stash` is {item: [units, price]}, `known` is {item: price} for items held or traded earlier but
+        not held now. The ledger's positions are no longer pictured: the column, which may not be empty,
+        holds an empty list, and the profit figures of earlier versions stay empty. Without a time given,
+        the snapshot is stamped no earlier than the newest line it pictures (see the module docstring).
         """
-        if kind not in ("auto", "manual"):
-            raise ValueError("A snapshot is auto or manual.")
-        clock = int(self.clock())  # read before taking the lock: a rehearsal's clock takes a lock of its own
-        now = int(t or clock)
-        with self._lock, self._db:
-            cur = self._db.execute(
-                "INSERT OR IGNORE INTO snapshots(league, t, hour, kind, note, bridge, stash, positions, known, stash_value,"
-                " positions_value, stash_unpriced, positions_unpriced, realized, loot) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (league, now, int(hour), kind, str(note)[:200], bridge, json.dumps(stash), json.dumps(positions),
-                 json.dumps(known), stash_value, positions_value, int(stash_unpriced), int(positions_unpriced),
-                 realized, loot))
-            if not cur.rowcount:
-                return None
-            if kind == "auto":
-                self._thin_snapshots(clock)
-            return cur.lastrowid
-
-    def _thin_snapshots(self, now: int) -> None:
-        """Keep the desk's own snapshots hourly for `SNAPSHOT_KEEP_HOURLY`, then only each day's last one.
-
-        A day is a UTC day of the data hour. The ones you took by hand are never touched. The caller
-        holds the lock.
-        """
-        self._db.execute(
-            "DELETE FROM snapshots WHERE kind = 'auto' AND hour < ? AND hour < (SELECT max(s.hour) FROM snapshots s"
-            " WHERE s.kind = 'auto' AND s.league = snapshots.league AND s.hour / 86400 = snapshots.hour / 86400)",
-            (now - SNAPSHOT_KEEP_HOURLY,))
+        if t is None:
+            newest = self._all("SELECT max(updated) AS u FROM stash WHERE league = ?", (league,))[0]["u"]
+            t = max(int(self.clock()), int(newest or 0))
+        return self._run(
+            "INSERT INTO snapshots(league, t, hour, kind, note, bridge, stash, positions, known, stash_value,"
+            " stash_unpriced, not_recounted) VALUES (?,?,?,'manual',?,?,?,'{}',?,?,?,?)",
+            (league, int(t), int(hour), str(note)[:200], bridge, json.dumps(stash), json.dumps(known), stash_value,
+             int(stash_unpriced), None if not_recounted is None else int(not_recounted)))
 
     def snapshots(self, league: str) -> list[dict]:
         """The league's snapshots, oldest first, without the per-item lists (for a chart)."""
         return self._all(
-            "SELECT id, league, t, hour, kind, note, bridge, stash_value, positions_value, stash_unpriced,"
-            " positions_unpriced, realized, loot FROM snapshots WHERE league = ? ORDER BY t, id", (league,))
+            "SELECT id, league, t, hour, kind, note, bridge, stash_value, stash_unpriced, not_recounted"
+            " FROM snapshots WHERE league = ? ORDER BY t, id", (league,))
 
     def snapshot(self, snapshot_id: int) -> dict:
         """One snapshot with its per-item lists read back."""
@@ -828,14 +650,15 @@ class Ledger:
             row[key] = json.loads(row[key])
         return row
 
+    def last_snapshot_time(self, league: str) -> dict | None:
+        """{id, t} of the league's newest snapshot by when it was stored, or None. Light: no lists are read."""
+        rows = self._all("SELECT id, t FROM snapshots WHERE league = ? ORDER BY t DESC, id DESC LIMIT 1", (league,))
+        return rows[0] if rows else None
+
     def last_snapshot(self, league: str) -> dict | None:
         """The league's newest snapshot by when it was stored, with its lists, or None."""
-        rows = self._all("SELECT id FROM snapshots WHERE league = ? ORDER BY id DESC LIMIT 1", (league,))
-        return self.snapshot(rows[0]["id"]) if rows else None
-
-    def has_auto_snapshot(self, league: str, hour: int) -> bool:
-        return bool(self._all("SELECT 1 FROM snapshots WHERE league = ? AND hour = ? AND kind = 'auto'",
-                              (league, int(hour))))
+        last = self.last_snapshot_time(league)
+        return self.snapshot(last["id"]) if last else None
 
     def delete_snapshot(self, snapshot_id: int) -> None:
         self._run("DELETE FROM snapshots WHERE id = ?", (int(snapshot_id),))
@@ -919,292 +742,6 @@ class Ledger:
         else:
             self._run("DELETE FROM watchlist WHERE league = ? AND item = ?", (league, item))
 
-    # --------------------------------------------------------------- alerts
-    def alerts(self, league: str) -> list[dict]:
-        out = []
-        for row in self._all("SELECT * FROM alerts WHERE league = ? ORDER BY id", (league,)):
-            row["params"] = json.loads(row.get("params") or "{}")
-            row["state"] = json.loads(row.get("state") or "{}")
-            out.append(row)
-        return out
-
-    def add_alert(self, league: str, item: str = "", field: str = "price", op: str = "above",
-                  threshold: float = 0.0, kind: str = "price", params: dict | None = None) -> int:
-        """Store one alert. A price alert is item + field + op + threshold; the other kinds keep their rule in `params`.
-
-        `params` is checked and cleaned by `alert_params`, so what is stored is always a rule the
-        evaluation understands. Percentages are kept as you type them: 5 means 5%.
-        """
-        if kind == "price":
-            if field not in ALERT_FIELDS or op not in ("above", "below"):
-                raise ValueError("Unknown alert field or direction.")
-            if not item:
-                raise ValueError("A price alert needs an item.")
-            return self._run("INSERT INTO alerts(league, item, field, op, threshold) VALUES (?,?,?,?,?)",
-                             (league, item, field, op, float(threshold)))
-        clean = alert_params(kind, params or {})
-        return self._run("INSERT INTO alerts(league, item, field, op, threshold, kind, params) VALUES (?,?,?,?,?,?,?)",
-                         (league, clean.get("item") or "", kind, "above", 0.0, kind, json.dumps(clean)))
-
-    def delete_alert(self, alert_id: int) -> None:
-        self._run("DELETE FROM alerts WHERE id = ?", (int(alert_id),))
-
-    def evaluate_alerts(self, league: str, rows: dict[str, dict], now: int,
-                        context: dict | None = None) -> list[dict]:
-        """Fire alerts whose condition newly holds, and write one event per alert that fires.
-
-        `rows` is item -> market row, as before. `context` holds what the other kinds look at, all
-        plain dicts the server builds from the desk, so this file stays free of model code:
-        "flips" (flip plans), "loops" (round trips), "orders" (orders with advice), "standing"
-        (standing rows) and "playbook" (horizon -> playbook rows). A kind whose list is missing is
-        skipped and keeps its state, so a failed model call never re-arms an alert.
-
-        No repeats: each alert tracks the conditions that hold now by key (an item, a round trip,
-        an order and its advice). A key fires when it starts to hold; it can fire again only after
-        it has cleared and come back, and not within ALERT_COOLDOWN seconds of its last firing,
-        so a value hovering on the threshold does not ring every hour.
-        """
-        context = context or {}
-        fired = []
-        for alert in self.alerts(league):
-            if not alert["active"]:
-                continue
-            kind = alert.get("kind") or "price"
-            if kind == "price":
-                fired += self._evaluate_price(league, alert, rows, now)
-                continue
-            matches = _ALERT_MATCHERS[kind](alert["params"], context)
-            if matches is None:
-                continue
-            state = alert["state"]
-            was_hot = set(state.get("hot", []))
-            last = {k: t for k, t in state.get("fired", {}).items() if now - t < ALERT_COOLDOWN}
-            new = [m for m in matches if m["key"] not in was_hot and m["key"] not in last]
-            if new:
-                title = new[0]["title"]
-                body = new[0]["body"]
-                if len(new) > 1:
-                    body += f" And {len(new) - 1} more."
-                self._run("INSERT INTO events(t, league, title, body) VALUES (?,?,?,?)",
-                          (now, league, _speakable(title), body))
-                fired.append({"alert": alert["id"], "title": _speakable(title), "body": body})
-                for m in new:
-                    last[m["key"]] = now
-            state = {"hot": sorted(m["key"] for m in matches), "fired": last}
-            self._run("UPDATE alerts SET state = ?, hot = ? WHERE id = ?",
-                      (json.dumps(state), int(bool(matches)), alert["id"]))
-        return fired
-
-    def _evaluate_price(self, league: str, alert: dict, rows: dict[str, dict], now: int) -> list[dict]:
-        row = rows.get(alert["item"])
-        value = row.get(alert["field"]) if row else None
-        if value is None:
-            return []
-        crossed = value > alert["threshold"] if alert["op"] == "above" else value < alert["threshold"]
-        fired = []
-        if crossed and not alert["hot"]:
-            title = _speakable(f"{row['name']} {ALERT_FIELDS[alert['field']].lower()} {alert['op']} {alert['threshold']:g}")
-            body = f"Now {value:g}"
-            self._run("INSERT INTO events(t, league, title, body) VALUES (?,?,?,?)", (now, league, title, body))
-            fired.append({"alert": alert["id"], "title": title, "body": body})
-        if bool(alert["hot"]) != crossed:
-            self._run("UPDATE alerts SET hot = ? WHERE id = ?", (int(crossed), alert["id"]))
-        return fired
-
-    def events(self, league: str, limit: int = 30) -> list[dict]:
-        return self._all("SELECT * FROM events WHERE league = ? ORDER BY id DESC LIMIT ?", (league, limit))
-
-    def add_event(self, league: str, title: str, body: str = "") -> dict:
-        """An event from outside the alert rules, such as a screen check's verdict."""
-        title, body = _speakable(str(title)), " ".join(str(body).split())[:EVENT_BODY]
-        if not title:
-            raise ValueError("An event needs a title.")
-        now = int(time.time())
-        self._run("INSERT INTO events(t, league, title, body) VALUES (?,?,?,?)", (now, league, title, body))
-        return self._all("SELECT * FROM events WHERE league = ? ORDER BY id DESC LIMIT 1", (league,))[0]
-
-    def events_since(self, league: str, since: int = 0, limit: int = 50) -> list[dict]:
-        """Events newer than event id `since`, oldest first: a cheap poll for notifications."""
-        return self._all("SELECT * FROM events WHERE league = ? AND id > ? ORDER BY id LIMIT ?",
-                         (league, int(since), int(limit)))
-
-
-# ------------------------------------------------------------------ alert rules
-# Once a condition has fired, it stays quiet for this long even if it clears and comes back.
-ALERT_COOLDOWN = 6 * 3600
-# Event titles are read aloud and shown in a notification, so they stay short.
-TITLE_LENGTH = 60
-EVENT_BODY = 600
-ALERT_KINDS = {"price": "Price", "plan": "Flip plan", "trip": "Round trip", "order": "Your orders",
-               "precedent": "League precedent"}
-
-
-def _speakable(text: str) -> str:
-    text = " ".join(text.split())
-    return text if len(text) <= TITLE_LENGTH else text[: TITLE_LENGTH - 1].rstrip(" ,:") + "…"
-
-
-def _short(name: str, room: int = 28) -> str:
-    return name if len(name) <= room else name[: room - 1].rstrip() + "…"
-
-
-def _number(params: dict, key: str, default: float | None, what: str, low: float = 0.0) -> float | None:
-    value = params.get(key, default)
-    if value in (None, ""):
-        return default
-    try:
-        value = float(value)
-    except (TypeError, ValueError):
-        raise ValueError(f"{what} must be a number.") from None
-    if not (math.isfinite(value) and value >= low):
-        raise ValueError(f"{what} must be {low:g} or more.")
-    return value
-
-
-def alert_params(kind: str, params: dict) -> dict:
-    """Check and clean an alert rule; errors are written for the player who typed it."""
-    item = str(params.get("item") or "").strip()
-    if kind == "plan":
-        return {"item": item, "min_margin": _number(params, "min_margin", 2.0, "The margin"),
-                "min_profit": _number(params, "min_profit", 0.0, "The profit per hour")}
-    if kind == "trip":
-        return {"item": item, "min_edge": _number(params, "min_edge", 3.0, "The edge"),
-                "min_resting": _number(params, "min_resting", 0.0, "The value waiting in orders")}
-    if kind == "order":
-        return {}
-    if kind == "precedent":
-        if not item:
-            raise ValueError("A league precedent alert needs an item.")
-        mode = params.get("mode", "standing")
-        direction = params.get("direction", "cheap" if mode == "standing" else "up")
-        if mode == "standing":
-            if direction not in ("cheap", "dear"):
-                raise ValueError("Choose cheap or dear against past leagues.")
-            return {"item": item, "mode": mode, "direction": direction,
-                    "min_gap": _number(params, "min_gap", 20.0, "The gap to past leagues")}
-        if mode == "playbook":
-            if direction not in ("up", "down"):
-                raise ValueError("Choose whether the price should go up or down.")
-            horizon = _number(params, "horizon", 7, "The number of days", low=1)
-            if horizon != int(horizon) or horizon > 60:
-                raise ValueError("The number of days must be a whole number from 1 to 60.")
-            return {"item": item, "mode": mode, "direction": direction, "horizon": int(horizon),
-                    "min_move": _number(params, "min_move", 20.0, "The move")}
-        raise ValueError("A league precedent alert looks at either today's standing or the playbook.")
-    raise ValueError("Unknown alert kind. Choose price, plan, trip, order or precedent.")
-
-
-def describe_alert(alert: dict, names: dict[str, str] | None = None) -> str:
-    """One plain sentence for an alert's rule, for the alert list."""
-    names = names or {}
-    kind = alert.get("kind") or "price"
-    p = alert.get("params") or {}
-    name = names.get(p.get("item") or alert.get("item"), p.get("item") or alert.get("item"))
-    if kind == "price":
-        return f"When the {ALERT_FIELDS.get(alert['field'], alert['field']).lower()} of {name} goes {alert['op']} {alert['threshold']:g}."
-    if kind == "plan":
-        what = f"a flip plan for {name}" if p.get("item") else "a flip plan for any item"
-        return f"When {what} shows a margin of {p['min_margin']:g}% or more and makes {p['min_profit']:g} Chaos an hour or more."
-    if kind == "trip":
-        start = f" starting with {name}" if p.get("item") else ""
-        return (f"When a round trip{start} shows an edge of {p['min_edge']:g}% or more and its thinnest swap "
-                f"has orders worth {p['min_resting']:g} Chaos or more waiting.")
-    if kind == "order":
-        return "When one of your open orders should be re-priced, cancelled or collected."
-    if p.get("mode") == "playbook":
-        return (f"When past leagues moved {name} {p['direction']} by a median of {p['min_move']:g}% or more "
-                f"over the next {p['horizon']} days from today's league day.")
-    return f"When {name} is {p['min_gap']:g}% or more {p['direction']}er than on the same day of past leagues."
-
-
-def _match_plan(p: dict, ctx: dict) -> list[dict] | None:
-    plans = ctx.get("flips")
-    if plans is None:
-        return None
-    out = []
-    for plan in plans:
-        if p["item"] and plan["id"] != p["item"]:
-            continue
-        margin, profit = (plan.get("margin") or 0) * 100, plan.get("profit_per_hour") or 0
-        if margin >= p["min_margin"] and profit >= p["min_profit"]:
-            market = {"chaos": "Chaos market", "divine": "Divine market", "cross": "both markets"}.get(plan["kind"], plan["kind"])
-            out.append({"key": f"{plan['id']}:{plan['kind']}",
-                        "title": f"Flip {_short(plan['name'])}, {margin:.0f}% margin",
-                        "body": f"Flip in the {market}: buy at {plan['buy']:g}, sell at {plan['sell']:g}, "
-                                f"about {profit:.0f} Chaos an hour."})
-    return out
-
-
-def _match_trip(p: dict, ctx: dict) -> list[dict] | None:
-    loops = ctx.get("loops")
-    if loops is None:
-        return None
-    out = []
-    for loop in loops:
-        path = loop.get("path") or []
-        if not path or (p["item"] and path[0]["id"] != p["item"]):
-            continue
-        edge, resting = (loop.get("edge") or 0) * 100, loop.get("resting_value") or 0
-        if edge >= p["min_edge"] and resting >= p["min_resting"]:
-            out.append({"key": loop.get("recipe_key") or ">".join(s["id"] for s in path),
-                        "title": f"Round trip from {_short(path[0]['name'], 24)}, {edge:.0f}% edge",
-                        "body": f"{' → '.join(s['name'] for s in path)}: {edge:.1f}% back per trip, "
-                                f"{resting:.0f} Chaos of orders waiting at the thinnest swap."})
-    return out
-
-
-def _match_order(p: dict, ctx: dict) -> list[dict] | None:
-    orders = ctx.get("orders")
-    if orders is None:
-        return None
-    out = []
-    for o in orders:
-        advice = o.get("advice")
-        if advice in (None, "keep"):
-            continue
-        name = _short(o.get("name") or o["item"])
-        if advice == "collect":
-            title = f"{name} filled, post the sell" if o["side"] == "buy" else f"{name} sold, collect the currency"
-        elif advice == "re-price":
-            title = f"Re-price your {name} {o['side']}"
-        else:
-            title = f"Cancel your {name} {o['side']}"
-        out.append({"key": f"{o['id']}:{advice}", "title": title, "body": o.get("reason") or ""})
-    return out
-
-
-def _match_precedent(p: dict, ctx: dict) -> list[dict] | None:
-    if p["mode"] == "standing":
-        rows = ctx.get("standing")
-        if rows is None:
-            return None
-        row = next((r for r in rows if r["id"] == p["item"]), None)
-        gap = row and row.get("vs_typical")
-        if gap is None:
-            return []
-        gap *= 100
-        if (-gap if p["direction"] == "cheap" else gap) < p["min_gap"]:
-            return []
-        word = "cheaper" if gap < 0 else "dearer"
-        return [{"key": p["item"], "title": f"{_short(row['name'])} {abs(gap):.0f}% {word} than past leagues",
-                 "body": f"On this league day, past leagues paid about {row['typical']:g}; it is {row['price_now']:g} now."}]
-    rows = (ctx.get("playbook") or {}).get(p["horizon"])
-    if rows is None:
-        return None
-    row = next((r for r in rows if r["id"] == p["item"]), None)
-    move = row and row.get("median")
-    if move is None:
-        return []
-    move *= 100
-    if (move if p["direction"] == "up" else -move) < p["min_move"]:
-        return []
-    return [{"key": p["item"],
-             "title": f"{_short(row['name'])} {'rose' if move > 0 else 'fell'} {abs(move):.0f}% from here last leagues",
-             "body": f"From this league day, the median move over {p['horizon']} days was {move:+.0f}% "
-                     f"across {row['n']} past leagues."}]
-
-
-_ALERT_MATCHERS = {"plan": _match_plan, "trip": _match_trip, "order": _match_order, "precedent": _match_precedent}
 
 def _gold(value) -> float | None:
     """Gold as recorded: None when not given (unknown, never zero), else a non-negative number."""
@@ -1214,6 +751,18 @@ def _gold(value) -> float | None:
     if not value >= 0:
         raise ValueError("Gold cannot be negative.")
     return value
+
+
+def _chaos_each(price, market: str, bridge: float | None) -> float:
+    """A price per item in the Chaos market's or the Divine market's currency, as Chaos per item."""
+    price = float(price)
+    if market == "chaos":
+        return price
+    if market != "divine":
+        raise ValueError("The market is chaos or divine.")
+    if not (bridge and math.isfinite(bridge) and bridge > 0):
+        raise ValueError("A Divine-market price needs the Divine price to be counted in Chaos.")
+    return price * float(bridge)
 
 
 def _ratio(currency_units, item_units, units) -> tuple[int, int, float]:
@@ -1227,183 +776,3 @@ def _ratio(currency_units, item_units, units) -> tuple[int, int, float]:
     if not cu > 0 or not iu > 0 or not (n > 0 and math.isfinite(n)):
         raise ValueError("An order needs a positive ratio and positive units.")
     return int(cu), int(iu), n
-
-
-def _next_trade_id(db: sqlite3.Connection) -> int:
-    """The id for a new trade: above every trade, and above every trade id a made entry remembers.
-
-    SQLite gives the id of a deleted newest trade to the next trade. A made entry that remembered the
-    deleted id would then sort after a sale recorded later at the same time, and the sale would count
-    as selling units not yet held: it would realise its whole price, and the made item would still be
-    in your holdings to sell again. So a remembered id is never handed out again.
-    """
-    return db.execute("SELECT MAX((SELECT COALESCE(MAX(id), 0) FROM trades), "
-                      "(SELECT COALESCE(MAX(after_trade), 0) FROM made)) + 1").fetchone()[0]
-
-
-def _newly_short(db: sqlite3.Connection, league: str, before: dict) -> set[tuple[str, int]]:
-    """The entries a change leaves taking more beyond the holdings than before it (see `_history`).
-
-    By how much, not only whether: a sale that sold 2 looted units on top of 10 bought ones is short
-    already, and deleting the buy would make it 12 short and move its profit just the same.
-    """
-    return {entry for entry, units in _history(db, league)[2].items() if units > before.get(entry, 0.0) + 1e-9}
-
-
-def _plan_merges(positions: dict[str, dict], item: str, units: float, recipes: dict[str, list[dict]],
-                 max_steps: int = 3) -> list[tuple[list[tuple[str, float]], str, float]]:
-    """The merges that make what a sale of `units` needs beyond the holdings, from items held.
-
-    Returns [(inputs, output, gives)], the lowest tier first: selling 5 of an essence while holding 15
-    of the tier below gives one merge of 15 into 5, and holding 45 of the tier below that gives two.
-    Only whole batches are made (29 held make 9, not 9.67), and the rest stays uncovered. A batch
-    that makes more than the sale needs leaves the extra in the holdings, as it would in game.
-
-    When the holdings cannot make all of it, the plan is made again for exactly what they can make,
-    so the lower tiers merge only what that needs: 15 of the lowest tier make one of the tier two
-    above from 9 of them, and 6 stay held, rather than all 15 merging into 5 of which 2 sit unused.
-
-    When the sold item cannot be made at all, nothing is merged: 3 of the lowest tier make one of the
-    tier above, but not the tier two above that the sale wanted, so they stay as they are.
-
-    The ledger does not guess. An item that more than one recipe could make from what is held is not
-    made at all, and nothing is made from the item being sold or from a step further up its chain.
-    """
-    start = {k: v["units"] for k, v in positions.items()}
-
-    def plan(want: float) -> tuple[list[tuple[list[tuple[str, float]], str, float]], float]:
-        held = dict(start)
-        steps: list[tuple[list[tuple[str, float]], str, float]] = []
-
-        def reachable(thing: str, depth: int, path: frozenset) -> bool:
-            if thing in path:
-                return False
-            if held.get(thing, 0.0) > 1e-9:
-                return True
-            return depth < max_steps and any(all(reachable(i, depth + 1, path | {thing}) for i, _ in r["inputs"])
-                                             for r in recipes.get(thing, ()))
-
-        def make(thing: str, want: float, depth: int, path: frozenset) -> None:
-            if depth >= max_steps:
-                return
-            path = path | {thing}
-            usable = [r for r in recipes.get(thing, ())
-                      if r["inputs"] and all(reachable(i, depth + 1, path) for i, _ in r["inputs"])]
-            if len(usable) != 1:
-                return
-            recipe = usable[0]
-            gives = float(recipe["gives"])
-            batches = math.ceil(want / gives - 1e-9)
-            for i, n in recipe["inputs"]:
-                missing = batches * float(n) - held.get(i, 0.0)
-                if missing > 1e-9:
-                    make(i, missing, depth + 1, path)
-            batches = min([batches] + [math.floor(held.get(i, 0.0) / float(n) + 1e-9) for i, n in recipe["inputs"]])
-            if batches <= 0:
-                return
-            for i, n in recipe["inputs"]:
-                held[i] = held.get(i, 0.0) - batches * float(n)
-            held[thing] = held.get(thing, 0.0) + batches * gives
-            steps.append(([(i, batches * float(n)) for i, n in recipe["inputs"]], thing, batches * gives))
-
-        make(item, want, 0, frozenset())
-        return steps, sum(gives for _, output, gives in steps if output == item)
-
-    want = float(units) - start.get(item, 0.0)
-    if want <= 1e-9:
-        return []
-    steps, made = plan(want)
-    for _ in range(3):  # each pass asks for no more than the one before could make
-        if made <= 1e-9 or made >= want - 1e-9:
-            break
-        want = made
-        steps, made = plan(want)
-    # Merges below an item that is not made at all would only turn items held into others nobody sold.
-    return steps if made > 1e-9 else []
-
-
-def _refuse_short(db: sqlite3.Connection, action: str, short: set[tuple[str, int]]) -> None:
-    """Refuse a change that newly leaves these entries taking more than the ledger held (see `_history`)."""
-    made = [row_id for kind, row_id in short if kind == "made"]
-    if made and db.execute(f"SELECT 1 FROM made WHERE sale IS NOT NULL AND id IN ({','.join('?' * len(made))})",
-                           made).fetchone():
-        raise ValueError(f"{action} would leave a merge the ledger recorded for a sale using more than it held at "
-                         "the time. Delete that sale first, and record it again afterwards.")
-    if made:
-        raise ValueError(f"{action} would leave an item you made using more than the ledger held at the time. "
-                         "Fix or delete that entry under \"Items you made\" first.")
-    if short:
-        raise ValueError(f"{action} would leave a sale selling more than the ledger held at the time. "
-                         "Fix or delete that sale first.")
-
-
-def _history(db: sqlite3.Connection, league: str, until: tuple[int, int] | None = None
-             ) -> tuple[dict[str, dict], list[tuple[int, float]], dict[tuple[str, int], float]]:
-    """One walk over a league's trades and made items, in the order they happened.
-
-    Returns the positions (item -> {units, cost, realized, loot, last}), (time, profit realised, of
-    which loot) for every sale, and the entries that took more than the ledger held at their time, as ("trade", id) or
-    ("made", id) -> the units beyond the holdings, which come at zero cost. Everything that needs
-    holdings reads this one walk, so the positions and the checks cannot disagree. The caller holds
-    the ledger's lock. `until` = (time, trade id) stops the walk where a trade with that id and time
-    would sit.
-
-    A new entry may be short itself, but neither it nor an edit or a delete may make another entry
-    short, or short by more than it was: that would change what an earlier record realised. A sale of
-    loot is short by design, and an unrelated correction must not be blocked by it, so callers compare
-    each entry's units before and after (`_newly_short`).
-
-    Trades and made items live in two tables, and a rehearsal stamps everything recorded in one
-    practice hour with the same time, so the time alone cannot order "bought, merged, sold". A made
-    item therefore remembers the newest trade that existed when it was recorded (`after_trade`) and
-    sorts right after it. That only holds while every later trade gets a higher id, which SQLite
-    does not promise by itself (see `_next_trade_id`).
-    """
-    steps = [((tr["t"], tr["id"], 0, 0), "trade", tr)
-             for tr in db.execute("SELECT * FROM trades WHERE league = ?", (league,))]
-    steps += [((m["t"], m["after_trade"], 1, m["id"]), "made", m)
-              for m in db.execute("SELECT * FROM made WHERE league = ?", (league,))]
-    steps.sort(key=lambda step: step[0])
-    if until is not None:
-        steps = [step for step in steps if step[0] < (until[0], until[1], 0, 0)]
-    out: dict[str, dict] = {}
-    sales: list[tuple[int, float, float]] = []
-    short: dict[tuple[str, int], float] = {}
-
-    def position(item: str) -> dict:
-        return out.setdefault(item, {"units": 0.0, "cost": 0.0, "realized": 0.0, "loot": 0.0, "last": 0})
-
-    def take(item: str, units: float, entry: tuple[str, int]) -> float:
-        """Remove up to `units` at average cost; returns the cost that left with them."""
-        p = position(item)
-        if units > p["units"] + 1e-9:
-            short[entry] = short.get(entry, 0.0) + units - p["units"]
-        taken = min(units, p["units"])
-        cost = taken * (p["cost"] / p["units"]) if p["units"] else 0.0
-        p["cost"] -= cost
-        p["units"] -= taken
-        return cost
-
-    for _, kind, row in steps:
-        if kind == "made":
-            moved = sum(take(item, units, ("made", row["id"])) for item, units in json.loads(row["inputs"]))
-            for item, _units in json.loads(row["inputs"]):
-                position(item)["last"] = row["t"]
-            p = position(row["output"])
-            p["units"] += row["gives"]
-            p["cost"] += moved
-        elif row["side"] == "buy":
-            p = position(row["item"])
-            p["units"] += row["units"]
-            p["cost"] += row["units"] * row["price"]
-        else:
-            # The units sold beyond the holdings cost nothing, so their price is all profit: `loot`.
-            beyond = max(0.0, row["units"] - position(row["item"])["units"])
-            loot = beyond * row["price"] if beyond > 1e-9 else 0.0
-            gain = row["units"] * row["price"] - take(row["item"], row["units"], ("trade", row["id"]))
-            p = position(row["item"])
-            p["realized"] += gain
-            p["loot"] += loot
-            sales.append((row["t"], gain, loot))
-        p["last"] = row["t"]
-    return out, sales, short

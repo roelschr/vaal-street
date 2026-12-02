@@ -62,7 +62,7 @@ def companion(url: str, root: Path, gate: screen.PressGate, options: dict,
         screen.tell_state(client, "off", str(err))
     except Exception as err:
         say(f"The screen check is off: {type(err).__name__}: {err}")
-        screen.tell_state(client, "off", f"{type(err).__name__}: {err}")
+        screen.tell_state(client, "off", f"{type(err).__name__}: {err}. Quit the app and open it again.")
 
 
 def _watch(stream, done: threading.Event) -> None:
