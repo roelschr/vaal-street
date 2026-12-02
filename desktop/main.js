@@ -157,6 +157,8 @@ function openMain() {
     title: 'Vaal Street', icon, webPreferences: pagePreferences,
   });
   keepInside(mainWindow);
+  // Preview build only: the title bar says which build this is, so that two dev builds are told apart.
+  mainWindow.on('page-title-updated', e => { e.preventDefault(); mainWindow.setTitle(`Vaal Street Dev ${app.getVersion()}`); });
   mainWindow.loadURL(desk.url);
   mainWindow.on('closed', () => { mainWindow = null; if (!quitting) app.quit(); });
 }
