@@ -343,7 +343,7 @@ body.hideout .hobar select{font-size:12px;padding:2px 4px}
 body.hideout .hoo{padding:6px 0;border-bottom:1px solid var(--line)}
 body.hideout .hoo:first-child{padding-top:0}
 body.hideout .hoo:last-of-type{border-bottom:0}
-body.hideout .hoo .acts{display:flex;justify-content:flex-start;margin-top:4px}
+body.hideout .hoo .acts{display:flex;justify-content:flex-start;gap:6px;margin-top:6px}
 /* the Stash page: the count round's tally and meter, the question a snapshot asks, the comparison */
 .tally{line-height:1.6}
 .tallybar{height:6px;margin-top:6px;max-width:520px;background:#0d0b08;border:1px solid var(--line2);border-radius:2px;overflow:hidden}
