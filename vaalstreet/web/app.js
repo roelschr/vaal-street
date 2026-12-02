@@ -142,8 +142,9 @@ const ICONS = {
   flips: '<path d="M4 8h13l-3-3M20 16H7l3 3"/>', arbitrage: '<path d="M12 3l8 5v8l-8 5-8-5V8zM12 3v18M4 8l16 8M20 8L4 16"/>',
   league: '<path d="M5 21V4M5 4h12l-2 4 2 4H5"/>',
   ledger: '<path d="M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6"/>',
+  stash: '<path d="M3 9h18v11H3zM3 9l2-4h14l2 4M10 13h4"/>',
 };
-const PAGES = [['desk', 'Desk'], ['markets', 'Markets'], ['flips', 'Flips'], ['arbitrage', 'Arbitrage'], ['league', 'League start'], ['ledger', 'Ledger']];
+const PAGES = [['desk', 'Desk'], ['markets', 'Markets'], ['flips', 'Flips'], ['arbitrage', 'Arbitrage'], ['ledger', 'Ledger'], ['stash', 'Stash'], ['league', 'League start']];
 // poe.ninja, quietly: on or off, and when its prices were last fetched.
 function ninjaLine() {
   const n = state.status?.ninja;
@@ -936,74 +937,12 @@ function askPosted(o) {
 }
 document.addEventListener('click', e => { const b = e.target.closest('[data-post]'); if (b) askPosted(JSON.parse(b.dataset.post)); });
 
-// What you hold, valued now: typed in, or the positions your recorded trades add up to.
-async function stashPanel(names) {
-  const source = localStorage.stashSource === 'ledger' ? 'ledger' : 'stash';
-  const p = panel('Stash', 'c12', `<div class="seg" id="stsrc" title="Value what you typed in, or the positions your recorded trades add up to">${[['stash', 'What I entered'], ['ledger', 'My ledger positions']].map(([k, l]) => `<button type="button" data-s="${k}" class="${k === source ? 'on' : ''}">${l}</button>`).join('')}</div>${source === 'stash' ? exportLink('stash') : ''}`);
-  let d;
-  try { d = await api(withLeague('/api/stash', source === 'ledger' ? { source } : {})); }
-  catch (err) { p.insertAdjacentHTML('beforeend', `<div class="empty">${esc(err.message)}</div>`); return p; }
-  const t = d.total, body = document.createElement('div'); body.className = 'body';
-  body.innerHTML = `<div class="kpis" style="margin-bottom:10px">
-      <div class="kpi"><span>Worth at fair value</span><b>${money(t.value)}</b></div>
-      <div class="kpi" title="Every line's low added up, and every line's high: assumes all prices are wrong the same way at once, so the true range is narrower"><span>Range</span><b>${money(t.low)} <span class="dim">to</span> ${money(t.high)}</b></div>
-      <div class="kpi" title="Each line sold in whichever market pays more for it, at that market's own price"><span>Sold in the better market</span><b>${money(t.best)}</b></div>
-    </div>
-    ${source === 'stash' ? `<form class="bar" style="margin:0 0 4px" autocomplete="off">
-      <label class="f">Item<input type="text" name="what" list="items" placeholder="Start typing…" style="width:240px"></label>
-      <label class="f">Units you hold<input type="number" name="units" min="0" step="any" title="0 removes the line"></label>
-      <button class="btn primary">Set</button><button type="button" class="btn" data-paste title="Paste a list of what you hold, or read it from a file, instead of typing each line">Paste a list…</button><button type="button" class="btn ghost" data-clear>Clear the stash</button>
-      <span class="muted small" style="padding-bottom:7px">Setting 0 units removes a line. Kept on this machine, per league.</span></form>
-    <form id="stpaste" hidden autocomplete="off" style="margin:8px 0 4px">
-      <textarea name="list" rows="7" spellcheck="false" placeholder="One item per line, the count and the name in either order:&#10;45 Screaming Essence of Greed&#10;Divine Orb 12&#10;Orb of Alchemy x300&#10;Rows copied from a spreadsheet or a CSV file work too."></textarea>
-      <div class="bar" style="margin:6px 0 0">
-        <button class="btn primary">Read the list</button>
-        <label class="btn ghost" style="cursor:pointer" title="A text or CSV file. It is read by this page and goes nowhere else">…or choose a file<input type="file" name="file" accept=".txt,.csv,.tsv,text/plain,text/csv" hidden></label>
-        <label class="f" style="flex-direction:row;align-items:center;gap:6px;padding-bottom:7px" title="Unticked, the list only sets the lines it names and every other line stays"><input type="checkbox" name="replace"> The list is my whole stash: remove every line it does not name</label>
-      </div>
-      <div id="stread"></div></form>`
-    : '<p class="note">Valued from the units your recorded trades leave you holding. Switch to “What I entered” to type in a stash instead.</p>'}
-    ${d.unpriced ? `<p class="note">${d.unpriced} item${d.unpriced === 1 ? ' has' : 's have'} no price in this league and ${d.unpriced === 1 ? 'is' : 'are'} not counted.</p>` : ''}`;
-  const better = r => {
-    if (!r.best) return '<span class="dim">neither trades steadily</span>';
-    return r.best_by == null ? `${marketTag(r.best)} <span class="dim">the only market trading steadily</span>` : `${marketTag(r.best)} pays ${plainPct(r.best_by, 1)} more`;
-  };
-  const tbl = table([
-    { h: 'Item', l: 1, f: r => itemCell(r, r.note ? esc(r.note) : ''), s: r => r.name },
-    { h: 'Units', f: r => fmt(r.units), s: r => r.units },
-    ...(source === 'stash' ? [{ h: 'Counted', f: r => r.counted_ago == null ? '–' : `<span class="muted">${agoSeconds(r.counted_ago)}</span>`, s: r => r.counted_ago, title: 'When you last set this line: typed, pasted, or copied in game with the stack check. What you looted or sold since then is not in it. Click to sort and see the oldest lines' }] : []),
-    { h: 'Worth', f: r => money(r.value), s: r => r.value, title: 'Units at fair value' },
-    { h: 'Low – high', f: r => r.value == null ? '–' : `${money(r.low)} <span class="dim">–</span> ${money(r.high)}`, s: r => r.high, title: 'Units at the low and high end of how sure the model is of the value now. Not what a sale will fetch' },
-    { h: 'Chaos market', f: r => money(r.chaos?.value), s: r => r.chaos?.value, title: 'Units at the Chaos market’s own price' },
-    { h: 'Divine market', f: r => money(r.divine?.value), s: r => r.divine?.value, title: 'Units at the Divine market’s own price, converted at the current Divine price' },
-    { h: 'Better market', l: 1, f: r => r.value == null ? '' : better(r), s: r => r.best_by },
-    { h: 'Selling it all', l: 1, f: r => r.value == null || !r.best ? '' : r.thin ? `<span class="gold" title="More than three hours of that market's volume: selling it all will push the price">thin market${r.hours != null ? ` · ${dur(r.hours)} of volume` : ''}</span>` : `<span class="muted">${dur(r.hours)} of volume</span>`, s: r => r.hours, title: 'How many hours of the better market’s volume this holding is' },
-    ...(source === 'stash' ? [{ h: '', f: r => `<button class="btn ghost" data-edit="${esc(r.name)}" data-units="${r.units}" title="Change the units">Edit</button><button class="btn ghost" data-rm="${esc(r.name)}" title="Remove this line">✕</button>` }] : []),
-  ], d.rows, { sort: source === 'stash' ? 3 : 2, onRow: r => openItem(r.id), empty: source === 'stash' ? 'Enter what you hold to see what it is worth and where to sell it.' : 'Your recorded trades leave you holding nothing in this league.' });
-  p.append(body, tbl);
-  const set = async (item, units) => { try { await api('/api/stash', { league: state.league, item, units }); route(); } catch (err) { toast(err.message, true); } };
-  $('#stsrc', p).onclick = e => { const s = e.target.dataset.s; if (s) { localStorage.stashSource = s; route(); } };
-  const form = $('form', body);
-  if (form) {
-    form.onsubmit = e => { e.preventDefault(); const item = form.elements.what.value.trim(); if (!item) return toast('Pick an item from the list.', true); set(item, +form.elements.units.value || 0); };
-    $('[data-clear]', form).onclick = async () => { if (!confirm('Remove every line of the stash you entered?')) return; try { await api('/api/stash', { league: state.league, clear: true }); route(); } catch (err) { toast(err.message, true); } };
-    pasteStash($('#stpaste', body), $('[data-paste]', form));
-  }
-  tbl.addEventListener('click', e => {
-    const rm = e.target.closest('[data-rm]'), ed = e.target.closest('[data-edit]');
-    if (rm) set(rm.dataset.rm, 0);
-    if (ed && form) { form.elements.what.value = ed.dataset.edit; form.elements.units.value = ed.dataset.units; form.elements.units.focus(); form.elements.units.select(); }
-  });
-  p.append(sellPlan(source));
-  return p;
-}
-
 // The sale of a whole stash: for each line, the market, the sell order to post and about how long it
 // takes, at the flip plans' own sell levels. One control picks how patient the orders are, and a
 // minimum leaves small lines out (always saying which). Both are remembered in this browser.
 const stored = (key, fallback) => { try { return localStorage[key] ?? fallback; } catch { return fallback; } };
 const store = (key, value) => { try { localStorage[key] = value; } catch { /* forgotten next visit; harmless */ } };
-function sellPlan(source) {
+function sellPlan() {
   const box = document.createElement('details'); box.className = 'body sellplan';
   box.open = stored('sellPlanOpen', '0') === '1';
   box.innerHTML = `<summary><b>How to sell it</b> <span class="muted small">the order to post for each line, in the market that brings in more, and about how long it takes</span></summary><div data-in></div>`;
@@ -1011,7 +950,7 @@ function sellPlan(source) {
   const draw = async () => {
     const reach = stored('sellReach', '0.35'), min = stored('sellMin', '0');
     let d;
-    try { d = await api(withLeague('/api/stash_plan', { reach, min_value: min || 0, share: state.share, ...(source === 'ledger' ? { source } : {}) })); }
+    try { d = await api(withLeague('/api/stash_plan', { reach, min_value: min || 0, share: state.share })); }
     catch (err) {
       inner.innerHTML = `<div class="empty"><span class="down">${esc(err.message)}</span> <button type="button" class="btn ghost small" data-reset>Use the defaults</button></div>`;
       $('[data-reset]', inner).onclick = () => { store('sellReach', '0.35'); store('sellMin', '0'); draw(); };
@@ -1058,44 +997,236 @@ function sellPlan(source) {
   return box;
 }
 
-// Your worth over time, from snapshots: the desk takes one each hour while it runs, and you can take one
-// at any time. Each was valued at its own hour, so an amount in Divines uses that hour's Divine price.
+// ------------------------------------------------------------------- stash
+// The Stash page: what the stash is worth now, the count round, and your worth over time from the
+// snapshots you take. The rule for the count round (counted since the last snapshot, or not) is the
+// server's (`wealth.count_round`); the page only shows it and sends your answers.
+const signedIn = (v, unit) => v == null ? '<span class="dim">–</span>' : `<span class="${v > 0 ? 'up' : v < 0 ? 'down' : 'muted'}">${v > 0 ? '+' : ''}${fmt(v)}${unit === 'divine' ? CUR.d : CUR.c}</span>`;
+const perHour = (v, unit) => v == null ? '<span class="dim">–</span>' : `${signedIn(v, unit)}<span class="dim"> / h</span>`;
+// An amount in Chaos and in Divines, the top bar's unit first.
+const both = (c, d, f = signedIn) => state.unit === 'divine' ? [f(d, 'divine'), f(c, 'chaos')] : [f(c, 'chaos'), f(d, 'divine')];
+const lineCount = n => `${n} line${n === 1 ? '' : 's'}`;
+const staleList = (stale, max = 40) => stale.slice(0, max).map(r => `${esc(r.name)} <span class="dim">(${itemCount(r.units)})</span>`).join(', ') + (stale.length > max ? ` and ${stale.length - max} more` : '');
+const STASH_EMPTY = `<div class="note" style="margin:0"><b>Your stash list is empty.</b> Fill it in any of three ways:
+  <br>· <b>In game:</b> turn on the stack check writing to your stash list (in the app, tick “Also write each copied stack to my stash list” under Screen check; from the command line, <code>screen --stash</code>), hover a stack and press Ctrl+C. Each copy sets that item’s line.
+  <br>· <b>Paste a list:</b> “Paste a list…” below reads one item per line, typed or from a spreadsheet or a CSV file.
+  <br>· <b>Type a line:</b> pick the item, enter how many you hold, press Set.</div>`;
+
+async function viewStash(main) {
+  if (!state.summary) await loadDesk();
+  let [d, snaps] = await Promise.all([api(withLeague('/api/stash')), api(withLeague('/api/snapshots'))]);
+  state.bridge = d.bridge; renderTop();
+  const names = state.market.map(r => r.name);
+  main.innerHTML = `<div class="head"><div><h1>Stash</h1><p>What your stash is worth now, and over time. Count it by copying stacks in game, pasting a list or typing a line, then take a snapshot.</p></div></div>
+    <div class="grid" id="g"></div><datalist id="stnames">${names.map(n => `<option value="${esc(n)}">`).join('')}</datalist>`;
+
+  // 1. Worth now: valued at the latest hour on every load, so it is never stored.
+  const wn = panel('Worth now', 'c12', '<span class="muted small" title="Every line at the fair value of the latest hour the desk has. Recounted on every visit and every new hour; nothing here is saved">at the latest hour’s prices</span>');
+  const wnBody = document.createElement('div'); wnBody.className = 'body'; wn.append(wnBody);
+  const drawWorth = () => {
+    const t = d.total, s = d.since_last;
+    const [chg, chg2] = s ? both(s.change, s.change_divine) : [];
+    const [rate, rate2] = s ? both(s.per_hour, s.per_hour_divine, perHour) : [];
+    wnBody.innerHTML = `<div class="kpis" style="margin:0">
+        <div class="kpi"><span>Worth at fair value</span><b>${money(t.value)}</b></div>
+        <div class="kpi" title="Every line's low added up, and every line's high: assumes all prices are wrong the same way at once, so the true range is narrower"><span>Range</span><b>${money(t.low)} <span class="dim">to</span> ${money(t.high)}</b></div>
+        <div class="kpi" title="Each line sold in whichever market pays more for it, at that market's own price"><span>Sold in the better market</span><b>${money(t.best)}</b></div>
+        <div class="kpi" title="From the worth your last snapshot stored to the worth now. In Divines, each end at its own Divine price, so the two can differ in sign"><span>Since your last snapshot</span>${s ? `<b>${chg}</b><div class="small">${chg2} <span class="muted">· taken ${dur(Math.max(0, s.hours))} ago</span></div>` : '<b class="dim">–</b><div class="muted small">no snapshot yet</div>'}</div>
+        <div class="kpi" title="The change since your last snapshot, per hour since you took it, in Chaos and in Divines. None in its first quarter of an hour"><span>Per hour since then</span>${s && s.per_hour != null ? `<b>${rate}</b><div class="small">${rate2}</div>` : `<b class="dim">–</b><div class="muted small">${s ? 'after a quarter of an hour' : 'after your first snapshot'}</div>`}</div>
+      </div>${d.unpriced ? `<p class="note" style="margin:10px 0 0">${d.unpriced} item${d.unpriced === 1 ? ' has' : 's have'} no price in this league and ${d.unpriced === 1 ? 'is' : 'are'} not counted.</p>` : ''}`;
+  };
+
+  // 2. The stash list and its count round.
+  const sp = panel('Your stash', 'c12', exportLink('stash'));
+  const roundBox = document.createElement('div'); roundBox.className = 'body stround';
+  // Only the tally is redrawn; the snapshot form beside it stays in place, so a note being typed keeps its focus.
+  const tallyEl = document.createElement('div');
+  const snapForm = document.createElement('form'); snapForm.className = 'bar'; snapForm.autocomplete = 'off'; snapForm.style.margin = '10px 0 0';
+  snapForm.innerHTML = `<label class="f">Snapshot note<input type="text" name="note" maxlength="200" placeholder="optional, such as “before mapping”" style="width:230px"></label>
+    <button class="btn primary" data-snap>Take a snapshot</button><span class="muted small" data-hint style="padding-bottom:7px"></span>`;
+  const ask = document.createElement('div'); ask.className = 'ask'; ask.hidden = true;
+  const formBox = document.createElement('div'); formBox.className = 'body'; formBox.style.paddingTop = '0';
+  formBox.innerHTML = `<form class="bar" style="margin:0 0 4px" autocomplete="off" data-set>
+      <label class="f">Item<input type="text" name="what" list="stnames" placeholder="Start typing…" style="width:240px"></label>
+      <label class="f">Units you hold<input type="number" name="units" min="0" step="any" title="0 removes the line"></label>
+      <button class="btn primary">Set</button><button type="button" class="btn" data-paste title="Paste a list of what you hold, or read it from a file, instead of typing each line">Paste a list…</button><button type="button" class="btn ghost" data-clear>Clear the stash</button>
+      <span class="muted small" style="padding-bottom:7px">0 units removes a line. Kept on this machine, per league.</span></form>
+    <form id="stpaste" hidden autocomplete="off" style="margin:8px 0 4px">
+      <textarea name="list" rows="7" spellcheck="false" placeholder="One item per line, the count and the name in either order:&#10;45 Screaming Essence of Greed&#10;Divine Orb 12&#10;Orb of Alchemy x300&#10;Rows copied from a spreadsheet or a CSV file work too."></textarea>
+      <div class="bar" style="margin:6px 0 0">
+        <button class="btn primary">Read the list</button>
+        <label class="btn ghost" style="cursor:pointer" title="A text or CSV file. It is read by this page and goes nowhere else">…or choose a file<input type="file" name="file" accept=".txt,.csv,.tsv,text/plain,text/csv" hidden></label>
+        <label class="f" style="flex-direction:row;align-items:center;gap:6px;padding-bottom:7px" title="Unticked, the list only sets the lines it names and every other line stays"><input type="checkbox" name="replace"> The list is my whole stash: remove every line it does not name</label>
+      </div>
+      <div id="stread"></div></form>`;
+  const tableHost = document.createElement('div');
+  sp.append(roundBox, formBox, tableHost, sellPlan());
+  roundBox.after(ask); roundBox.append(tallyEl, snapForm);
+  const setForm = $('[data-set]', formBox);
+  let only = stored('stashOnlyStale', '0') === '1', asking = null;  // asking: null, 'snapshot' or 'remove'
+
+  const drawRound = () => {
+    const r = d.round, n = r.not_recounted, done = r.lines ? Math.round(r.counted / r.lines * 100) : 0;
+    let head;
+    if (!r.lines) head = d.last ? `<p class="note" style="margin:0">Your stash list is empty. A snapshot now records that you hold nothing.</p>` : STASH_EMPTY;
+    else if (r.since == null) head = `<div class="tally"><b>No snapshot yet:</b> every line counts as counted. <span class="muted">Take your first snapshot once the list holds everything you want to follow.</span></div>`;
+    else head = `<div class="tally"><div><b>Counted since your last snapshot: ${r.counted} of ${lineCount(r.lines)}.</b> ${n ? `<span class="gold">${n} not recounted.</span>` : '<span class="up">Every line is counted.</span>'}
+        <span class="muted small" title="Copy a stack in game, set a line, or answer “Still right” or “Gone”: each counts the line again. A line you did not count keeps its old units">Last snapshot ${agoSeconds(Math.max(0, Date.now() / 1000 - r.since))}.</span></div>
+        <div class="tallybar" role="progressbar" aria-valuenow="${done}" aria-valuemin="0" aria-valuemax="100" title="${done}% of the lines counted since your last snapshot"><i style="width:${done}%"></i></div>
+        ${n ? `<div class="bar" style="margin:8px 0 0;gap:8px">
+          <label class="f" style="flex-direction:row;align-items:center;gap:6px" title="Show only the lines still to count"><input type="checkbox" data-only ${only ? 'checked' : ''}> Only not recounted</label>
+          <button type="button" class="btn" data-rest="unchanged" title="Mark every line not recounted as counted, at the units it holds">The rest are unchanged</button>
+          <button type="button" class="btn ghost" data-rest="remove" title="Remove every line not recounted from the list: for what you sold or used up">Remove the rest…</button></div>` : ''}</div>`;
+    tallyEl.innerHTML = head + (r.paused ? '<p class="note" style="margin:10px 0 0">Snapshots pause while you practise: this is the practice stash. They are back when you stop.</p>' : '');
+    snapForm.style.display = r.paused || (!r.lines && !d.last) ? 'none' : '';  // .bar sets display, which beats hidden
+    $('[data-hint]', snapForm).textContent = r.paused ? '' : n ? `${lineCount(n)} not recounted: you will be asked what to do with them.` : r.since == null ? 'Your first snapshot: every line as it is.' : '';
+  };
+
+  const drawAsk = () => {
+    const stale = d.round.stale;
+    if (!asking) { ask.hidden = true; ask.innerHTML = ''; return; }
+    ask.hidden = false;
+    if (asking === 'remove') {
+      if (!stale.length) { asking = null; return drawAsk(); }
+      ask.innerHTML = `<p style="margin:0 0 6px"><b>Remove these ${lineCount(stale.length)} from your stash list?</b> <span class="muted">For what you sold or used up. A line counted again in the meantime is kept.</span></p>
+        <p class="small" style="margin:0 0 8px">${staleList(stale)}</p>
+        <div class="bar" style="margin:0"><button type="button" class="btn primary" data-confirm-remove>Remove ${lineCount(stale.length)}</button><button type="button" class="btn ghost" data-back>Cancel</button></div>`;
+      return;
+    }
+    ask.innerHTML = stale.length ? `<p style="margin:0 0 6px"><b>${lineCount(stale.length)} ${stale.length === 1 ? 'was' : 'were'} not counted again since your last snapshot.</b> What should this snapshot do with ${stale.length === 1 ? 'it' : 'them'}?</p>
+        <p class="small" style="margin:0 0 8px">${staleList(stale)}</p>
+        <div class="bar" style="margin:0"><button type="button" class="btn" data-left="keep" title="The snapshot counts them at the units they hold and is marked with how many were not recounted">Keep them as they are</button>
+          <button type="button" class="btn" data-left="remove" title="They leave your stash list first: for what you sold or used up">Remove them</button>
+          <button type="button" class="btn ghost" data-back title="Copy them in game, or answer for each line in the table">Go back and count</button></div>`
+      : `<p style="margin:0 0 8px"><b>Every line is counted now.</b></p><div class="bar" style="margin:0"><button type="button" class="btn primary" data-left="">Take the snapshot</button><button type="button" class="btn ghost" data-back>Cancel</button></div>`;
+  };
+
+  const drawTable = () => {
+    const r = d.round, stale = r.not_recounted > 0, show = only && stale ? d.rows.filter(x => !x.counted) : d.rows;
+    // The lines still to count come first while any remain, then the dearest.
+    const rows = [...show].sort((a, b) => (a.counted - b.counted) || ((b.value ?? -1) - (a.value ?? -1)));
+    const better = x => !x.best ? '<span class="dim">neither trades steadily</span>' : x.best_by == null ? `${marketTag(x.best)} <span class="dim">the only one trading steadily</span>` : `${marketTag(x.best)} pays ${plainPct(x.best_by, 1)} more`;
+    // How many hours of the better market's volume the line is: selling it all at once pushes a thin market.
+    const volume = x => x.value == null || !x.best ? '' : x.thin ? `<div class="small gold" title="More than three hours of that market's volume: selling it all will push the price">thin market${x.hours != null ? ` · ${dur(x.hours)} of volume` : ''}</div>` : `<div class="small muted" title="How many hours of the better market’s volume this holding is">${dur(x.hours)} of volume</div>`;
+    const count = x => x.counted
+      ? `<span class="muted" title="${r.since == null ? 'No snapshot yet, so every line counts' : 'Counted since your last snapshot'}">✓ ${x.counted_ago == null ? '' : agoSeconds(x.counted_ago)}</span>`
+      : `<span class="gold" title="Set before your last snapshot and not counted since: its units may be old">● not recounted</span><div class="muted small">set ${x.counted_ago == null ? '' : agoSeconds(x.counted_ago)}</div>`;
+    const acts = x => x.counted
+      ? `<button class="btn ghost" data-edit="${esc(x.name)}" data-units="${x.units}" title="Change the units">Edit</button><button class="btn ghost" data-rm="${esc(x.name)}" title="Remove this line">✕</button>`
+      : `<span class="stacts"><button class="btn small" data-still="${esc(x.id)}" title="You looked and the count is right: mark it counted, units unchanged">Still right</button><button class="btn ghost small" data-gone="${esc(x.id)}" data-name="${esc(x.name)}" title="Sold or used up: remove the line">Gone</button><button class="btn ghost small" data-edit="${esc(x.name)}" data-units="${x.units}" title="Change the units">Edit</button></span>`;
+    tableHost.replaceChildren(table([
+      { h: 'Item', l: 1, f: x => itemCell(x, x.note ? esc(x.note) : ''), s: x => x.name },
+      { h: 'Units', f: x => fmt(x.units), s: x => x.units },
+      { h: 'Counted', l: 1, f: count, s: x => (x.counted ? 1e12 : 0) + (x.counted_ago ?? 0), title: 'Counted since your last snapshot, and when you last set the line: typed, pasted, or copied in game with the stack check' },
+      { h: 'Worth', f: x => x.value == null ? money(null) : `<span title="${esc(`Low ${fmt(x.low)} c to high ${fmt(x.high)} c: how sure the model is of the value now. Not what a sale will fetch`)}">${money(x.value)}</span>`, s: x => x.value, title: 'Units at fair value. Hover a value for its low and high' },
+      { h: 'Chaos market', f: x => money(x.chaos?.value), s: x => x.chaos?.value, title: 'Units at the Chaos market’s own price' },
+      { h: 'Divine market', f: x => money(x.divine?.value), s: x => x.divine?.value, title: 'Units at the Divine market’s own price, converted at the current Divine price' },
+      { h: 'Better market', l: 1, f: x => x.value == null ? '' : better(x) + volume(x), s: x => x.best_by, title: 'The market that pays more for the line, and how many hours of its volume the line is' },
+      { h: '', f: acts },
+    ], rows, { onRow: x => openItem(x.id), empty: d.rows.length ? 'No line left to count.' : 'Nothing in your stash list yet.' }));
+  };
+
+  const drawAll = () => { drawWorth(); drawRound(); drawAsk(); drawTable(); };
+  let looking = false;
+  const refresh = async () => {
+    looking = true;
+    try { d = await api(withLeague('/api/stash')); state.bridge = d.bridge; drawAll(); }
+    catch (err) { toast(err.message, true); } finally { looking = false; }
+  };
+  // Answers for lines not recounted. The server acts only on lines still not recounted, so a stack
+  // copied in game a moment before is never undone; `done` says which it acted on.
+  const recount = async (how, items, words) => {
+    try {
+      const out = await api('/api/stash', { league: state.league, recount: how, items });
+      const missed = items.length - out.done.length;
+      toast(`${words(out.done.length)}${missed ? ` ${lineCount(missed)} counted again in the meantime ${missed === 1 ? 'was' : 'were'} left as ${missed === 1 ? 'it was' : 'they were'}.` : ''}`);
+    } catch (err) { toast(err.message, true); }
+    await refresh();
+  };
+  const set = async (item, units) => { try { await api('/api/stash', { league: state.league, item, units }); } catch (err) { return toast(err.message, true); } await refresh(); return true; };
+
+  setForm.onsubmit = async e => {
+    e.preventDefault();
+    const f = setForm.elements, item = f.what.value.trim();
+    if (!item) return toast('Pick an item from the list.', true);
+    if (await set(item, +f.units.value || 0)) { f.what.value = f.units.value = ''; f.what.focus(); }
+  };
+  $('[data-clear]', setForm).onclick = async () => {
+    if (!confirm('Remove every line of your stash list?')) return;
+    try { await api('/api/stash', { league: state.league, clear: true }); } catch (err) { toast(err.message, true); }
+    refresh();
+  };
+  pasteStash($('#stpaste', formBox), $('[data-paste]', setForm));
+  tableHost.addEventListener('click', e => {
+    const b = e.target.closest('button'); if (!b) return;
+    if (b.dataset.still) recount('unchanged', [b.dataset.still], () => 'Counted: the units stay as they were.');
+    else if (b.dataset.gone) recount('remove', [b.dataset.gone], n => n ? `Removed ${b.dataset.name}.` : '');
+    else if (b.dataset.rm) set(b.dataset.rm, 0);
+    else if (b.dataset.edit) { const f = setForm.elements; f.what.value = b.dataset.edit; f.units.value = b.dataset.units; f.units.focus(); f.units.select(); }
+  });
+  roundBox.addEventListener('change', e => { if (e.target.matches('[data-only]')) { only = e.target.checked; store('stashOnlyStale', only ? '1' : '0'); drawTable(); } });
+  roundBox.addEventListener('click', e => {
+    const rest = e.target.closest('[data-rest]')?.dataset.rest;
+    if (rest === 'unchanged') recount('unchanged', d.round.stale.map(r => r.id), n => `${lineCount(n)} counted as unchanged.`);
+    if (rest === 'remove') { asking = 'remove'; drawAsk(); ask.scrollIntoView({ block: 'nearest' }); }
+  });
+  const snap = async left => {
+    try {
+      await api('/api/snapshot', { league: state.league, note: snapForm.elements.note.value.trim(), ...(left ? { left } : {}) });
+      toast(left === 'keep' ? 'Snapshot taken, with the lines not recounted kept as they were.' : left === 'remove' ? 'Snapshot taken, after removing the lines not recounted.' : 'Snapshot taken.');
+      snapForm.elements.note.value = ''; asking = null; route();
+    } catch (err) { toast(err.message, true); refresh(); }
+  };
+  snapForm.onsubmit = e => {
+    e.preventDefault();
+    // With lines not recounted the snapshot asks first; it never decides for you.
+    if (d.round.not_recounted) { asking = 'snapshot'; drawAsk(); ask.scrollIntoView({ block: 'nearest' }); } else snap('');
+  };
+  ask.addEventListener('click', e => {
+    const b = e.target.closest('button'); if (!b) return;
+    if (b.dataset.back != null) { asking = null; drawAsk(); }
+    else if (b.dataset.confirmRemove != null) { asking = null; drawAsk(); recount('remove', d.round.stale.map(r => r.id), n => `Removed ${lineCount(n)}.`); }
+    else if (b.dataset.left != null) snap(b.dataset.left);
+  });
+  drawAll();
+
+  // A copy in game writes a line at any moment: look every three seconds, and draw again only when the
+  // round's key changed. Only the tally, the table and the worth are redrawn, never the forms, so nothing
+  // you are typing is lost.
+  const timer = setInterval(async () => {
+    if (!sp.isConnected) return clearInterval(timer);
+    if (looking) return;
+    looking = true;
+    try { const r = await api(withLeague('/api/stash_round')); if (r.key !== d.round.key) await refresh(); }
+    catch { /* the next look tries again */ } finally { looking = false; }
+  }, 3000);
+
+  $('#g', main).append(wn, sp, wealthPanel(snaps));
+}
+
+// Your worth over time, from the snapshots you take. Each was valued at its own hour, so an amount in
+// Divines uses that hour's Divine price; the rates between two come from the server (`wealth.chart_rows`).
 const WEALTH_RANGES = [[24, '24 hours'], [168, '7 days'], [720, '30 days'], [0, 'All']];
 const atHour = (v, bridge) => v == null ? '<span class="dim">–</span>' : state.unit === 'divine' && bridge ? `${fmt(v / bridge)}${CUR.d}` : `${fmt(v)}${CUR.c}`;
-async function wealthPanel() {
-  const source = (localStorage.wealthSource || localStorage.stashSource) === 'ledger' ? 'ledger' : 'stash';
-  const range = WEALTH_RANGES.some(([h]) => h === +localStorage.wealthRange) ? +localStorage.wealthRange : 168;
-  const p = panel('Wealth over time', 'c12', `<div class="seg" id="wsrc" title="Chart what you typed in, or the positions your recorded trades add up to">${[['stash', 'What I entered'], ['ledger', 'My ledger positions']].map(([k, l]) => `<button type="button" data-s="${k}" class="${k === source ? 'on' : ''}">${l}</button>`).join('')}</div>
-    <div class="seg" id="wrange">${WEALTH_RANGES.map(([h, l]) => `<button type="button" data-h="${h}" class="${h === range ? 'on' : ''}">${l}</button>`).join('')}</div>`);
-  let d;
-  try { d = await api(withLeague('/api/snapshots', { source })); }
-  catch (err) { p.insertAdjacentHTML('beforeend', `<div class="empty">${esc(err.message)}</div>`); return p; }
-  const body = document.createElement('div'); body.className = 'body'; p.append(body);
-  $('#wsrc', p).onclick = e => { const s = e.target.dataset.s; if (s) { localStorage.wealthSource = s; route(); } };
-  $('#wrange', p).onclick = e => { const h = e.target.dataset.h; if (h != null) { localStorage.wealthRange = h; route(); } };
-  if (d.paused) {
-    body.innerHTML = '<p class="note" style="margin:0">Snapshots pause while you practise: practice has no wealth of yours to chart. The desk takes them again when you stop.</p>';
+const carried = r => r.not_recounted == null ? '<span class="dim" title="Taken by an earlier version of the desk, which did not keep this">–</span>'
+  : r.not_recounted ? `<span class="gold" title="Lines carried over from the snapshot before without being counted again: their units may be old">${r.not_recounted}</span>` : '<span class="muted">0</span>';
+const snapLabel = r => `${new Date(r.t * 1000).toLocaleString()}${r.kind === 'auto' ? ' · automatic, older version' : ''}${r.note ? ' · ' + r.note : ''}`;
+function wealthPanel(snaps) {
+  const range = WEALTH_RANGES.some(([h]) => h === +stored('wealthRange', '')) ? +stored('wealthRange', '') : 0;
+  const p = panel('Worth over time', 'c12', `<div class="seg" id="wrange">${WEALTH_RANGES.map(([h, l]) => `<button type="button" data-h="${h}" class="${h === range ? 'on' : ''}">${l}</button>`).join('')}</div>`);
+  const out = document.createElement('div'); out.className = 'body'; p.append(out);
+  $('#wrange', p).onclick = e => { const h = e.target.dataset.h; if (h != null) { store('wealthRange', h); route(); } };
+  if (snaps.paused) {
+    out.innerHTML = '<p class="note" style="margin:0">Snapshots pause while you practise: practice has no wealth of yours to chart. They are back when you stop.</p>';
     return p;
   }
-  body.innerHTML = `<form class="bar" style="margin:0 0 10px" autocomplete="off">
-      <label class="f">Note<input type="text" name="note" maxlength="200" placeholder="optional, such as “before mapping”" style="width:240px"></label>
-      <button class="btn primary">Snapshot now</button>
-      <label class="f" style="flex-direction:row;align-items:center;gap:6px;padding-bottom:7px" title="After each new hour of prices, the desk records what you hold and what it is worth. Older than 30 days, it keeps one a day; the ones you take stay"><input type="checkbox" name="auto" ${d.auto ? 'checked' : ''}> Take one every hour</label>
-    </form><div id="wbody"></div>`;
-  const form = $('form', body), out = $('#wbody', body);
-  form.onsubmit = async e => {
-    e.preventDefault();
-    try { await api('/api/snapshot', { league: state.league, note: form.elements.note.value.trim() }); toast('Snapshot taken.'); route(); }
-    catch (err) { toast(err.message, true); }
-  };
-  form.elements.auto.onchange = e => api('/api/settings', { auto_snapshots: e.target.checked ? 1 : 0 }).then(route, err => toast(err.message, true));
-  const rows = d.rows, since = Date.now() / 1000 - range * 3600, shown = range ? rows.filter(r => r.t >= since) : rows;
+  const rows = snaps.rows, since = Date.now() / 1000 - range * 3600, shown = range ? rows.filter(r => r.t >= since) : rows;
   if (!rows.length) {
-    out.innerHTML = '<p class="note" style="margin:0">No snapshot yet. The desk takes one of what you hold each hour while it runs, and “Snapshot now” takes one at once.</p>';
+    out.innerHTML = '<p class="note" style="margin:0">No snapshot yet. Take one above once your stash is counted. The desk takes none by itself: a snapshot is your word that the list is right.</p>';
     return p;
   }
   if (!shown.length) {
-    out.innerHTML = '<p class="note" style="margin:0">No snapshot in this range. Pick a longer one, or take one now.</p>';
+    out.innerHTML = '<p class="note" style="margin:0">No snapshot in this range. Pick a longer one.</p>';
     return p;
   }
   const div = state.unit === 'divine', inUnit = (v, bridge) => v == null || (div && !bridge) ? null : div ? v / bridge : v;
@@ -1105,15 +1236,21 @@ async function wealthPanel() {
   const held = r => divines == null || !r.bridge ? null : divines * r.bridge;
   const change = last.value != null && first.value != null ? inUnit(last.value, last.bridge) - inUnit(first.value, first.bridge) : null;
   const versus = held(last) == null || last.value == null ? null : inUnit(last.value - held(last), last.bridge);
-  const signed = v => v == null ? '<span class="dim">–</span>' : `<span class="${v > 0 ? 'up' : v < 0 ? 'down' : 'muted'}">${v > 0 ? '+' : ''}${fmt(v)}${div ? CUR.d : CUR.c}</span>`;
+  const signed = v => signedIn(v, div ? 'divine' : 'chaos');
+  const marked = shown.filter(r => r.not_recounted > 0);
+  const rateKey = div ? 'per_hour_divine' : 'per_hour', rated = shown.filter(r => r[rateKey] != null);
   out.innerHTML = `<div class="kpis" style="margin-bottom:10px">
       <div class="kpi"><span>Worth at the last snapshot</span><b>${atHour(last.value, last.bridge)}</b></div>
       <div class="kpi" title="From the first snapshot in this range to the last, each valued at its own hour"><span>Change</span><b>${signed(change)}</b></div>
       <div class="kpi" title="Against turning the worth at the first snapshot in this range into Divine Orbs and holding them"><span>Against holding Divines</span><b>${signed(versus)}</b></div>
     </div>
-    <div class="legend"><span><i style="background:var(--fair)"></i>Your worth</span><span><i style="background:var(--divine)"></i>Had you held Divines instead</span></div>
+    <h3 class="sub3">Worth</h3>
+    <div class="legend"><span><i style="background:var(--fair)"></i>Your worth</span><span><i style="background:var(--divine)"></i>Had you held Divines instead</span>${marked.length ? '<span><i style="background:var(--gold);height:7px;width:7px;border-radius:50%"></i>Lines carried over not recounted</span>' : ''}</div>
     <div id="wchart"></div>
-    ${last.unpriced ? `<p class="note">${last.unpriced} item${last.unpriced === 1 ? ' had' : 's had'} no price at the last snapshot and ${last.unpriced === 1 ? 'is' : 'are'} not counted.</p>` : ''}`;
+    <h3 class="sub3" title="Between each snapshot and the one before: the change in worth over the hours between them, green for a gain and red for a loss. ${div ? 'In Divines each end is turned at its own Divine price, so it can show a loss where the Chaos rate shows a gain. ' : ''}The top bar switches between Chaos and Divines">Gained per hour, between snapshots, in ${div ? 'Divines' : 'Chaos'}</h3>
+    <div id="wrate"></div>
+    ${last.unpriced ? `<p class="note">${last.unpriced} item${last.unpriced === 1 ? ' had' : 's had'} no price at the last snapshot and ${last.unpriced === 1 ? 'is' : 'are'} not counted.</p>` : ''}
+    <h3 class="sub3" style="margin-top:14px">Snapshots <span class="muted small" style="font-weight:400">tick two to see what changed between them</span></h3>`;
   const yf = x => fmt(x) + (div ? ' d' : ' c');
   if (shown.length === 1) {
     // One point makes no line: say so rather than draw a dot on an empty time axis.
@@ -1123,68 +1260,138 @@ async function wealthPanel() {
     series: [
       { label: 'Your worth', color: css('--fair'), x: shown.map(r => r.t), y: shown.map(r => inUnit(r.value, r.bridge)), width: 2 },
       { label: 'Had you held Divines', color: css('--divine'), x: shown.map(r => r.t), y: shown.map(r => inUnit(held(r), r.bridge)), dash: [5, 4] },
+      ...(marked.length ? [{ label: 'Not recounted', color: css('--gold'), x: marked.map(r => r.t), y: marked.map(r => inUnit(r.value, r.bridge)), dots: true, radius: 4.5 }] : []),
     ], yFormat: yf, tickFormat: tick(div ? 'd' : 'c'), height: 240,
   });
+  // A step for each interval: flat from one snapshot to the next at the rate between them.
+  if (!rated.length) {
+    $('#wrate', out).previousElementSibling.remove();
+    $('#wrate', out).outerHTML = '<p class="note">Rates appear between two snapshots taken at least a quarter of an hour apart.</p>';
+  } else {
+    const steps = key => {
+      const x = [], y = [];
+      shown.forEach((r, i) => { const prev = i ? shown[i - 1] : rows[rows.indexOf(r) - 1]; if (!prev) return; x.push(prev.t, r.t); y.push(r[key], r[key]); x.push(r.t); y.push(null); });
+      return { x, y };
+    };
+    // One series, in the top bar's unit, as every other figure on the page; the table keeps both.
+    const st = steps(rateKey), u = div ? 'd/h' : 'c/h';
+    drawChart($('#wrate', out), {
+      series: [{ label: div ? 'Divines per hour' : 'Chaos per hour', color: css('--muted'), signs: { up: css('--up'), down: css('--down') }, x: st.x, y: st.y, width: 2.5 }],
+      yFormat: x => fmt(x) + ' ' + u, tickFormat: tick(u), zero: true, height: 200,
+    });
+  }
+  // Two rows ticked make the comparison: the last two shown, unless you tick others.
+  let picked = shown.slice(-2).map(r => r.id);
   const list = table([
-    { h: 'When', l: 1, f: r => new Date(r.t * 1000).toLocaleString(), s: r => r.t },
-    { h: 'Taken', l: 1, f: r => r.kind === 'auto' ? '<span class="muted">by the desk</span>' : 'by you' },
-    { h: 'Note', l: 1, f: r => esc(r.note) },
+    { h: 'When', l: 1, f: r => `${new Date(r.t * 1000).toLocaleString()}${r.kind === 'auto' ? '<div class="muted small" title="An earlier version of the desk took a snapshot each hour by itself">automatic, older version</div>' : ''}`, s: r => r.t },
     { h: 'Worth', f: r => atHour(r.value, r.bridge), s: r => r.value, title: 'At fair value at the hour the snapshot was taken, and in Divines at that hour’s Divine price' },
-    { h: 'Realised so far', f: r => atHour(r.realized, r.bridge), s: r => r.realized, title: 'Profit from everything your ledger had recorded as sold by then' },
+    { h: 'Change', f: r => signed(div ? r.change_divine : r.change), s: r => r.change, title: 'From the snapshot before, each at its own hour' },
+    { h: 'Chaos / h', f: r => perHour(r.per_hour, 'chaos'), s: r => r.per_hour, title: 'The change in Chaos from the snapshot before, per hour between them. None under a quarter of an hour' },
+    { h: 'Divine / h', f: r => perHour(r.per_hour_divine, 'divine'), s: r => r.per_hour_divine, title: 'The change in Divines from the snapshot before, each end at its own Divine price, per hour between them' },
+    { h: 'Not recounted', f: carried, s: r => r.not_recounted, title: 'Lines this snapshot carried over from the one before without a new count' },
+    { h: 'Note', l: 1, f: r => esc(r.note) },
+    { h: 'Compare', f: r => `<input type="checkbox" data-pick="${r.id}" ${picked.includes(r.id) ? 'checked' : ''} aria-label="Compare this snapshot">`, title: 'Tick two snapshots to see what changed between them' },
     { h: '', f: r => `<button class="btn ghost" data-del="${r.id}" title="Delete this snapshot">✕</button>` },
   ], [...shown].reverse(), { limit: 50 });
+  const changes = document.createElement('div'); changes.style.marginTop = '16px';
+  const compareNow = () => {
+    list.querySelectorAll('[data-pick]').forEach(cb => { cb.checked = picked.includes(+cb.dataset.pick); });
+    if (picked.length < 2) { changes.innerHTML = '<p class="note" style="margin:0">Tick two snapshots to see what changed between them.</p>'; return; }
+    snapshotChanges(changes, picked[0], picked[1], signed, inUnit);
+  };
+  list.addEventListener('change', e => {
+    const cb = e.target.closest('[data-pick]'); if (!cb) return;
+    const id = +cb.dataset.pick;
+    picked = picked.filter(x => x !== id);
+    if (cb.checked) picked = [...picked, id].slice(-2);
+    compareNow();
+  });
+  list.addEventListener('rendered', () => list.querySelectorAll('[data-pick]').forEach(cb => { cb.checked = picked.includes(+cb.dataset.pick); }));
   list.onclick = async e => {
     const b = e.target.closest('[data-del]'); if (!b) return;
+    if (!confirm('Delete this snapshot? It cannot be taken again at its hour.')) return;
     try { await api('/api/snapshot', { delete: +b.dataset.del }); route(); } catch (err) { toast(err.message, true); }
   };
-  out.append(list);
-  if (shown.length >= 2) out.append(snapshotChanges(shown, source, signed, inUnit));
+  out.append(list, changes);
+  if (shown.length >= 2) compareNow(); else changes.remove();
   return p;
 }
 
 // What changed between two snapshots, item by item. Amounts are at the later snapshot's prices, and in
-// Divines at its Divine price. `signed` and `inUnit` come from the Wealth panel, so both read alike.
-function snapshotChanges(shown, source, signed, inUnit) {
-  const box = document.createElement('div'); box.style.marginTop = '16px';
-  const label = r => `${new Date(r.t * 1000).toLocaleString()}${r.kind === 'manual' ? ' · by you' : ''}${r.note ? ' · ' + r.note : ''}`;
-  const options = chosen => [...shown].reverse().map(r => `<option value="${r.id}" ${r.id === chosen ? 'selected' : ''}>${esc(label(r))}</option>`).join('');
-  box.innerHTML = `<h2 style="margin:0 0 8px">What changed</h2>
-    <div class="bar" style="margin:0 0 10px"><label class="f">From<select name="a">${options(shown[0].id)}</select></label>
-      <label class="f">To<select name="b">${options(shown[shown.length - 1].id)}</select></label></div><div></div>`;
-  const out = box.lastElementChild, [a, b] = box.querySelectorAll('select');
-  const draw = async () => {
-    if (a.value === b.value) { out.innerHTML = '<p class="note" style="margin:0">Pick two different snapshots.</p>'; return; }
-    let r;
-    try { r = await api(`/api/snapshot_diff?${new URLSearchParams({ a: a.value, b: b.value, source })}`); }
-    catch (err) { out.innerHTML = `<div class="empty">${esc(err.message)}</div>`; return; }
-    const later = r.now.bridge, at = v => signed(inUnit(v, later));
-    const units = v => (v > 0 ? '+' : '') + itemCount(v);
-    const cols = [
-      { h: 'Item', l: 1, f: x => itemCell(x), s: x => x.name },
-      { h: 'Then', f: x => itemCount(x.units_then), s: x => x.units_then }, { h: 'Now', f: x => itemCount(x.units_now), s: x => x.units_now },
-      { h: 'Change', f: x => units(x.change), s: x => x.change },
-      { h: 'Worth', f: x => at(x.worth), s: x => Math.abs(x.worth), title: 'The change in units at the later snapshot’s price' },
-    ];
-    const side = (title, rows, total, empty) => {
-      const el = document.createElement('div');
-      el.innerHTML = `<h3 style="margin:0 0 6px;font-size:13px">${title} <span class="muted" style="font-weight:400">${rows.length ? at(total) : ''}</span></h3>`;
-      el.append(table(cols, rows, { sort: 4, onRow: x => openItem(x.id), empty, limit: 50 }));
-      return el;
-    };
-    const missing = { then: 'at the earlier snapshot', now: 'at the later snapshot', 'then and now': 'at either snapshot' };
-    out.innerHTML = `<div class="kpis" style="margin-bottom:10px">
-        <div class="kpi" title="From the earlier snapshot to the later one, over the items priced at both. In Divines, every amount here uses the later snapshot’s Divine price, so it can differ from the chart’s change, which values each end at its own"><span>Change in worth</span><b>${at(r.change)}</b>${r.per_hour != null ? `<div class="muted small">${at(r.per_hour)} an hour</div>` : ''}</div>
-        <div class="kpi" title="The change in units, at the later snapshot’s prices: what you gained, looted, bought, sold or used"><span>You hold more or less</span><b>${at(r.held_more)}</b></div>
-        <div class="kpi" title="The units you held at the earlier snapshot, times how far each price moved by the later one"><span>Prices moved</span><b>${at(r.prices_moved)}</b></div>
-        <div class="kpi" title="Time between the two snapshots"><span>Time between</span><b>${dur(r.hours)}</b></div>
-      </div><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(380px,1fr));gap:14px"></div>
-      ${r.no_price.length ? `<p class="note" style="margin:10px 0 0">No price then, so not counted: ${r.no_price.map(x => `${esc(x.name)} (${itemCount(x.units_then)} → ${itemCount(x.units_now)}, no price ${missing[x.missing]})`).join('; ')}.</p>` : ''}
-      ${source === 'stash' ? '<p class="muted small" style="margin:8px 0 0">Count your stash before a farming session and after it, with a snapshot each time: the loot shows here under Gained, which the ledger cannot see.</p>' : ''}`;
-    out.children[1].append(side('Gained', r.gained, r.gained_total, 'Nothing gained.'), side('Lost', r.lost, r.lost_total, 'Nothing lost.'));
+// Divines at its Divine price. The change in units splits into your recorded trades and everything else.
+async function snapshotChanges(out, a, b, signed, inUnit) {
+  out.innerHTML = '<h2 style="margin:0 0 8px">What changed</h2><div class="muted small">Loading…</div>';
+  let r;
+  try { r = await api(`/api/snapshot_diff?${new URLSearchParams({ a, b })}`); }
+  catch (err) { out.innerHTML = `<div class="empty">${esc(err.message)}</div>`; return; }
+  const later = r.now.bridge, at = v => signed(inUnit(v, later));
+  const units = v => v == null ? '<span class="dim" title="A trade keeps its price in Chaos, not which currency paid, so the Chaos Orb and Divine Orb lines are not split">not split</span>' : v === 0 ? '<span class="dim">0</span>' : (v > 0 ? '+' : '') + itemCount(v);
+  const cols = [
+    { h: 'Item', l: 1, f: x => itemCell(x), s: x => x.name },
+    { h: 'Then', f: x => itemCount(x.units_then), s: x => x.units_then }, { h: 'Now', f: x => itemCount(x.units_now), s: x => x.units_now },
+    { h: 'Change', f: x => units(x.change), s: x => x.change },
+    { h: 'Your trades', f: x => units(x.traded), s: x => x.traded, title: 'Bought minus sold in the trades you recorded between the two snapshots' },
+    { h: 'Everything else', f: x => units(x.other), s: x => x.other, title: 'The rest of the change: loot, trades you did not record, things bought outside the exchange, items used' },
+    { h: 'Worth', f: x => at(x.worth), s: x => Math.abs(x.worth), title: 'The change in units at the later snapshot’s price' },
+  ];
+  const side = (title, rows, total, empty) => {
+    const el = document.createElement('div');
+    el.innerHTML = `<h3 style="margin:0 0 6px;font-size:13px">${title} <span class="muted" style="font-weight:400">${rows.length ? at(total) : ''}</span></h3>`;
+    el.append(table(cols, rows, { sort: 6, onRow: x => openItem(x.id), empty, limit: 50 }));
+    return el;
   };
-  a.onchange = b.onchange = draw;
-  draw();
-  return box;
+  const missing = { then: 'at the earlier snapshot', now: 'at the later snapshot', 'then and now': 'at either snapshot' };
+  const carry = [r.then, r.now].filter(s => s.not_recounted > 0);
+  out.innerHTML = `<h2 style="margin:0 0 8px">What changed <span class="muted small" style="font-weight:400">${esc(snapLabel(r.then))} → ${esc(snapLabel(r.now))}</span></h2>
+    <div class="kpis" style="margin-bottom:10px">
+      <div class="kpi" title="From the earlier snapshot to the later one, over the items priced at both. In Divines, every amount here uses the later snapshot’s Divine price, so it can differ from the chart’s change, which values each end at its own"><span>Change in worth</span><b>${at(r.change)}</b>${r.per_hour != null ? `<div class="muted small">${at(r.per_hour)} an hour</div>` : ''}</div>
+      <div class="kpi" title="The units you held at the earlier snapshot, times how far each price moved by the later one"><span>Prices moved</span><b>${at(r.prices_moved)}</b></div>
+      <div class="kpi" title="The change in units, at the later snapshot’s prices: recorded trades, everything else, and the change in Chaos and Divine Orbs"><span>You hold more or less</span><b>${at(r.held_more)}</b></div>
+      <div class="kpi" title="Bought minus sold in the ${r.trades} trade${r.trades === 1 ? '' : 's'} you recorded between the two, at the later prices"><span>Of it, your recorded trades</span><b>${at(r.traded_worth)}</b></div>
+      <div class="kpi" title="Loot, trades you did not record, things bought outside the exchange, items used: what the recorded trades do not explain, at the later prices"><span>Of it, everything else</span><b>${at(r.other_worth)}</b></div>
+      <div class="kpi" title="Chaos Orbs and Divine Orbs are not split: a trade keeps its price in Chaos, not which currency paid"><span>Of it, Chaos and Divine Orbs</span><b>${at(r.anchors_worth)}</b></div>
+      <div class="kpi" title="Time between the two snapshots"><span>Time between</span><b>${dur(r.hours)}</b></div>
+    </div>
+    <p class="muted small" style="margin:0 0 10px">Recording a trade never changes your stash: only a count does. ${r.trades} recorded trade${r.trades === 1 ? '' : 's'} between the two.</p>
+    ${carry.length ? `<p class="note">${carry.map(s => `The ${s === r.then ? 'earlier' : 'later'} snapshot carried ${lineCount(s.not_recounted)} over not recounted`).join('; ')}: their units may be old, so part of this change may be missing.</p>` : ''}
+    <div class="wchg"></div>
+    ${r.traded_only.length ? `<p class="note" style="margin:10px 0 0">Traded and gone again, in neither snapshot: ${r.traded_only.map(x => `${esc(x.name)} (your trades ${units(x.traded)}, everything else ${units(x.other)}, ${at(x.other_worth)})`).join('; ')}.</p>` : ''}
+    ${r.no_price.length ? `<p class="note" style="margin:10px 0 0">No price then, so not counted: ${r.no_price.map(x => `${esc(x.name)} (${itemCount(x.units_then)} → ${itemCount(x.units_now)}, no price ${missing[x.missing]})`).join('; ')}.</p>` : ''}`;
+  $('.wchg', out).append(side('Gained', r.gained, r.gained_total, 'Nothing gained.'), side('Lost', r.lost, r.lost_total, 'Nothing lost.'));
+}
+
+// The hideout window's stash count: the tally, the next lines to count and "Take a snapshot". While
+// lines are not recounted it says how many and points to the Stash page, where you decide what to do
+// with them; it never decides for you. It looks every three seconds, so a Ctrl+C in game shows at once.
+function stashCountPanel() {
+  const p = panel('Stash count', '', '<span class="muted small" data-sum></span>');
+  const body = document.createElement('div'); body.className = 'body small'; p.append(body);
+  let key = null, busy = false;
+  const draw = r => {
+    $('[data-sum]', p).textContent = r.lines ? `${r.counted} of ${r.lines} counted` : '';
+    const n = r.not_recounted, done = r.lines ? Math.round(r.counted / r.lines * 100) : 0;
+    if (!r.lines) { body.innerHTML = '<p class="muted" style="margin:0">Your stash list is empty. Tick “Also write each copied stack to my stash list” under Screen check (or start it with <code>--stash</code>), then press Ctrl+C over a stack in game.</p>'; return; }
+    const meter = r.since == null ? '' : `<div class="tallybar" title="${done}% counted since your last snapshot"><i style="width:${done}%"></i></div>`;
+    const next = n ? `<div style="margin-top:6px"><span class="gold">${n} not recounted.</span> <span class="muted">Next:</span> ${staleList(r.stale, 5)}</div>
+        <p class="muted" style="margin:6px 0 0">Copy them in game, or decide on the desk’s Stash page what to do with them before a snapshot.</p>` : '';
+    const head = r.since == null ? `<b>No snapshot yet:</b> ${lineCount(r.lines)}, all counted.` : n ? `<b>Counted ${r.counted} of ${lineCount(r.lines)}</b> since your last snapshot.` : `<b>Every line is counted</b> <span class="muted">(${lineCount(r.lines)}).</span>`;
+    body.innerHTML = `<div>${head}</div>${meter}${next}
+      ${r.paused ? '<p class="muted" style="margin:6px 0 0">Snapshots pause while you practise.</p>' : n ? '' : '<div class="bar" style="margin:8px 0 0"><button type="button" class="btn small" data-snap>Take a snapshot</button></div>'}`;
+  };
+  const load = async force => {
+    if (busy) return; busy = true;
+    try { const r = await api(withLeague('/api/stash_round')); if (force || r.key !== key) { key = r.key; draw(r); } }
+    finally { busy = false; }
+  };
+  body.addEventListener('click', async e => {
+    const b = e.target.closest('[data-snap]'); if (!b) return;
+    b.disabled = true;
+    try { await api('/api/snapshot', { league: state.league }); toast('Snapshot taken.'); } catch (err) { toast(err.message, true); }
+    load(true).catch(() => {});
+  });
+  load(true).catch(err => { body.innerHTML = `<div class="down">${esc(err.message)}</div>`; });
+  const timer = setInterval(() => { if (!p.isConnected) clearInterval(timer); else load().catch(() => {}); }, 3000);
+  return p;
 }
 
 // A pasted list of holdings. It is read first and shown line by line with what it would replace;
@@ -1504,8 +1711,7 @@ async function viewLedger(main) {
   tr.append(tt);
   hist = [done, tr];
   showAll(stored('ledgerAll', '') === '1');
-  const [wealth, stash] = await Promise.all([wealthPanel(), stashPanel(names)]);
-  $('#g', main).append(fold(readingsPanel(names, 'c12'), 'ledger_read', true), ord, all, done, tr, wealth, stash);
+  $('#g', main).append(fold(readingsPanel(names, 'c12'), 'ledger_read', true), ord, all, done, tr);
 }
 
 // ------------------------------------------------------------------ drawer
@@ -1693,10 +1899,14 @@ const TOUR = [
   { page: 'arbitrage', title: 'Arbitrage', body: `<p>Things that turn into something dearer: card sets, shards and splinters, three-for-one essence and oil upgrades, and round trips through item-for-item markets.</p>
     <p>Mark ✓ or ✗ once you tried one in game, and add your own recipes and vendor prices at the bottom.</p>` },
   { page: 'ledger', title: 'Ledger', body: `<p>Record the orders you post and the trades you make, with the Gold they cost, in one form: type a price each or the two amounts of the order. This is what makes the desk yours:</p>
-    <ul><li>It learns each item’s Gold fee from your records.</li><li>It tells you when an order should be re-priced, cancelled or collected.</li></ul><p>Orders still to deal with stay on top. “Show all” opens the finished orders and every trade; fix a trade with ✎.</p>` },
+    <ul><li>It learns each item’s Gold fee from your records.</li><li>It tells you when an order should be re-priced, cancelled or collected.</li></ul><p>Orders still to deal with stay on top. “Show all” opens the finished orders and every trade; fix a trade with ✎. Recording a trade never changes your stash: that is the next page.</p>` },
+  { page: 'stash', title: 'Stash', body: `<p>What your stash is worth now and over time. Fill the list by copying stacks in game (Ctrl+C, with “Also write each copied stack to my stash list” ticked under Screen check, or <code>--stash</code>), pasting a list, or typing a line.</p>
+    <ul><li>After a snapshot, every line waits to be counted again: copy it, or answer “Still right” or “Gone”. The tally says how many are left.</li>
+    <li>Take a snapshot when you have counted. The charts show your worth and what you gained per hour between snapshots.</li></ul>` },
   { page: 'league', title: 'Planning and practice', body: `<ul><li><b>League start</b> (this page): what past leagues did from today’s league day, and when Divines were cheapest. You can also <b>rehearse a past league</b> here, hour by hour, without touching your real ledger.</li></ul>` },
-  { title: 'While you play', body: `<ul><li><kbd>H</kbd> opens the hideout window: what the screen check read, your orders, top flips and your watchlist in a small window that stays on top in Chrome, Edge and the Windows app. Run the game in windowed or borderless mode to see it over the game.</li>
+  { title: 'While you play', body: `<ul><li><kbd>H</kbd> opens the hideout window: what the screen check read, the stash count, your orders, top flips and your watchlist in a small window that stays on top in Chrome, Edge and the Windows app. Run the game in windowed or borderless mode to see it over the game.</li>
     <li>With the screen check running, <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>F10</kbd> in game reads the order you are posting and records it in the Ledger. The desk passes no judgement on an order: check it against the live order book in game.</li>
+    <li>With the stack check writing to your stash list, <kbd>Ctrl</kbd>+<kbd>C</kbd> over a stack writes its count there; the hideout window’s “Stash count” shows what is left to count.</li>
     <li>A price in mind but the exchange wants whole numbers? Type it as the price each in the Ledger’s record form, or open the ratio helper under it, and the desk gives the ratio to type.</li>
     <li><kbd>?</kbd> brings this tour back.</li></ul>` },
 ];
@@ -1996,7 +2206,7 @@ async function viewHideout(main) {
 
   const wp = panel('Watchlist', '', `<span class="muted small">${watched.length || 'no'} item${watched.length === 1 ? '' : 's'}</span>`);
   wp.append(table([{ h: 'Item', l: 1, f: r => esc(r.name) }, { h: 'Price', f: r => money(r.price) }, { h: '24h', f: r => pct(r.change_24h, 0) }], watched, { empty: 'Star items in Markets.' }));
-  main.append(fold(readingsPanel(d.market.map(r => r.name), '', true), 'read'), fold(op, 'orders'), fold(fp, 'flips'), fold(wp, 'watch', !watched.length));
+  main.append(fold(readingsPanel(d.market.map(r => r.name), '', true), 'read'), fold(stashCountPanel(), 'stash'), fold(op, 'orders'), fold(fp, 'flips'), fold(wp, 'watch', !watched.length));
 }
 async function openHideout() {
   const url = '/?hideout=1';
@@ -2013,7 +2223,7 @@ async function openHideout() {
 }
 
 // ------------------------------------------------------------------- router
-const VIEWS = { desk: viewDesk, markets: viewMarkets, flips: viewFlips, arbitrage: viewArbitrage, league: viewLeague, ledger: viewLedger };
+const VIEWS = { desk: viewDesk, markets: viewMarkets, flips: viewFlips, arbitrage: viewArbitrage, league: viewLeague, ledger: viewLedger, stash: viewStash };
 let routing = 0;
 async function route() {
   if (practiceStale) { practiceStale = false; drawPractice(); }

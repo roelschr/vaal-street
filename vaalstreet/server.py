@@ -331,7 +331,6 @@ class App:
                     state["message"] = f"Indexing: {done}/{len(todo)} hours"
                     ingest(self.root, log=None)
                     self._invalidate()
-                self._after_refresh()
                 self._warm()  # here, in the sync thread; a rehearsal step refreshes in the request thread and is not warmed
             elif not db.has_data(self.root, REALM):
                 ingest(self.root, log=None)
@@ -345,35 +344,6 @@ class App:
             traceback.print_exc()
         finally:
             state.update(running=False, last_run=int(time.time()), backfill=False)
-
-    def _after_refresh(self) -> None:
-        try:
-            self._auto_snapshots()
-        except Exception:  # a snapshot must never take the refresh down, nor mark the sync as failed
-            traceback.print_exc()
-
-    def _auto_snapshots(self) -> list[int]:
-        """One snapshot of each league you hold something in, at the hour just published; returns the new ids.
-
-        Paused for the whole of a rehearsal, in the sync thread too: practice has no wealth to chart, and
-        the pause keeps the real ledger exactly as it was. A league with an auto snapshot at its newest
-        hour already (one that ended, say) is skipped before its desk is built.
-        """
-        if self.rehearsal is not None or not self.settings().get("auto_snapshots"):
-            return []
-        ledger = self.ledger
-        last_hour = {l["league"]: l["last_hour"] for l in self.leagues()}
-        taken = []
-        for league in ledger.held_leagues():
-            if league not in last_hour or ledger.has_auto_snapshot(league, last_hour[league]):
-                continue
-            try:
-                new = wealth.take(ledger, self.desk(league), "auto")
-            except (ApiError, LookupError):
-                continue
-            if new is not None:
-                taken.append(new)
-        return taken
 
     def _warm(self) -> None:
         """Compute the slow answers now, after each rebuild in the sync thread, so a page load never waits.
@@ -838,25 +808,59 @@ class App:
         return {"league": desk.league, "lines": sorted(lines, key=lambda row: row["lines"][0]), "unread": unread,
                 "dropped": dropped, "replace": replace, "written": written}
 
-    def _holdings(self, desk, source: str | None) -> dict[str, float]:
-        """What the Stash panel values: the stash you entered, or with source=ledger the ledger's positions."""
-        if source == "ledger":
-            return {k: p["units"] for k, p in self.ledger.positions(desk.league).items() if p["units"] > 1e-9}
-        return self.ledger.stash(desk.league)
+    def _round(self, league: str) -> dict:
+        """The count round of the league's stash (`wealth.count_round`) with what the page shows of it.
+
+        `key` changes whenever a line is set, counted again or removed, or a snapshot is taken or deleted,
+        so an open page can look every few seconds and draw again only when something changed. It is
+        built from stored rows and values nothing, so the look is cheap.
+        """
+        state = wealth.count_round(self.ledger, league)
+        held = self.ledger.stash(league)
+        newest = max(state["updated"].values(), default=0)
+        stamps = sum(state["updated"].values())  # moves when a line is counted again at the units it held
+        state["key"] = f"{state['snapshot']}:{len(held)}:{state['counted']}:{newest}:{stamps}:{sum(held.values()):.6g}"
+        state["paused"] = self.rehearsal is not None
+        return state
 
     def api_stash(self, q: dict) -> dict:
-        """Your stash (or, with source=ledger, the ledger's positions) valued at today's prices."""
+        """Your stash valued at today's prices, with the count round and the change since the last snapshot.
+
+        Each row says whether it was counted since the last snapshot (`counted`) and how long ago it was
+        last set (`counted_ago`), by the ledger's own clock: in a rehearsal that is practice time. `round`
+        is the tally; `last` the last snapshot as stored, and `since_last` the change from it to the worth
+        now, in Chaos and in Divines, each end at its own Divine price. Nothing here is stored.
+        """
         desk = self.desk(q.get("league"))
-        out = check.stash_value(desk, self._holdings(desk, q.get("source"))) | {"source": q.get("source") or "stash"}
-        if out["source"] == "stash":
-            # How long ago each line was last set, by the ledger's own clock: in a rehearsal that is practice time.
-            counted, now = self.ledger.stash_counted(desk.league), self.ledger.clock()
-            for row in out["rows"]:
-                row["counted_ago"] = max(0, int(now - counted[row["id"]])) if row["id"] in counted else None
+        out = check.stash_value(desk, self.ledger.stash(desk.league))
+        state, now = self._round(desk.league), self.ledger.clock()
+        for row in out["rows"]:
+            t = state["updated"].get(row["id"])
+            row["counted_ago"] = max(0, int(now - t)) if t is not None else None
+            row["counted"] = t is None or wealth.recounted(t, state["since"])
+        out["round"] = self._tally(desk, state)
+        rows = [] if state["paused"] else wealth.chart_rows(self.ledger, desk.league)
+        last = rows[-1] if rows else None
+        out["last"] = last
+        out["since_last"] = (wealth.interval(last, {"t": now, "value": out["total"]["value"], "bridge": out["bridge"]})
+                             if last else None)
         return out
 
+    def _tally(self, desk, state: dict) -> dict:
+        """What the page and the hideout window show of the count round: counts, and the lines still to count."""
+        held = self.ledger.stash(desk.league)
+        return {k: state[k] for k in ("since", "snapshot", "lines", "counted", "key", "paused")} | {
+            "not_recounted": len(state["stale"]),
+            "stale": [{"id": i, "name": desk._name(i), "units": _num(held.get(i)), "updated": state["updated"][i]}
+                      for i in state["stale"]]}
+
+    def api_stash_round(self, q: dict) -> dict:
+        """The count round alone, for a page that looks every few seconds: no line is valued."""
+        desk = self.desk(q.get("league"))
+        return {"league": desk.league} | self._tally(desk, self._round(desk.league))
+
     def api_stash_plan(self, q: dict) -> dict:
-        """A sell order for every line of the stash (or the ledger's positions), as `check.stash_plan` makes it.
+        """A sell order for every line of the stash, as `check.stash_plan` makes it.
 
         `reach` is how patient the orders are (one of the flip plans' levels), `min_value` leaves out lines
         worth less in Chaos. Each item sells at `share` of the flow, the share set on the Flips page, and
@@ -869,11 +873,11 @@ class App:
             share = float(q.get("share", 0.1))
             if not 0 < share <= 1:
                 raise ValueError("share must be above 0 and at most 1.")
-            out = check.stash_plan(desk, self._holdings(desk, q.get("source")), reach=reach, min_value=min_value,
+            out = check.stash_plan(desk, self.ledger.stash(desk.league), reach=reach, min_value=min_value,
                                    share=share)
         except ValueError as err:
             raise ApiError(f"Bad request: {err}") from err
-        return out | {"source": q.get("source") or "stash", "reaches": list(PATIENCE),
+        return out | {"reaches": list(PATIENCE),
                       "orders": self._posted(desk.league)}
 
     def export(self, what: str, league: str | None = None) -> tuple[str, str]:
@@ -903,48 +907,51 @@ class App:
         return export.filename(desk.league, what, practice=self._practice() is not None), export.text(what, rows)
 
     def api_snapshots(self, q: dict) -> dict:
-        """Your worth over time for the Wealth panel: the stored snapshots of one picture, read as stored.
-
-        `source` is "stash" (what you entered) or "ledger" (your ledger positions). During a rehearsal
-        snapshots pause, and the answer says so instead of listing anything.
-        """
-        source = q.get("source") or "stash"
-        if source not in wealth.SOURCES:
-            raise ApiError("Bad request: source must be stash or ledger.")
-        auto = bool(self.settings().get("auto_snapshots"))
+        """Your worth over time for the Stash page: the stored snapshots, read as stored, each with the change
+        and the rate from the one before (`wealth.chart_rows`). During a rehearsal snapshots pause, and the
+        answer says so instead of listing anything."""
         if self.rehearsal is not None:
-            return {"league": self.default_league(), "source": source, "auto": auto, "paused": True, "rows": []}
+            return {"league": self.default_league(), "paused": True, "rows": []}
         league = q.get("league") or self.default_league()
-        return {"league": league, "source": source, "auto": auto, "paused": False,
-                "rows": wealth.chart_rows(self.ledger, league, source)}
+        return {"league": league, "paused": False, "rows": wealth.chart_rows(self.ledger, league)}
 
     def api_snapshot_diff(self, q: dict) -> dict:
-        """What changed between snapshots `a` and `b`, item by item, from what they stored (`wealth.compare`)."""
+        """What changed between snapshots `a` and `b`, item by item, from what they stored and the trades
+        recorded between them (`wealth.compare`)."""
         if self.rehearsal is not None:
             raise ApiError("Snapshots pause during a practice run. Stop the practice to compare them.", 409)
         try:
-            out = wealth.compare(self.ledger.snapshot(int(q["a"])), self.ledger.snapshot(int(q["b"])),
-                                 q.get("source") or "stash")
+            a, b = self.ledger.snapshot(int(q["a"])), self.ledger.snapshot(int(q["b"]))
+            out = wealth.compare(a, b, self.ledger.trades(a["league"]))
         except (KeyError, ValueError, TypeError) as err:
             raise ApiError(f"Bad request: {err}") from err
         name = self.desk(out["league"])._name  # for the names only; nothing is valued again
-        for key in ("gained", "lost", "no_price"):
+        for key in ("gained", "lost", "traded_only", "no_price"):
             for row in out[key]:
                 row["name"] = name(row["id"])
         return out
 
     def api_snapshot_post(self, league: str, body: dict) -> dict:
-        """Take a snapshot now (`note` optional), or delete one (`delete`: its id)."""
+        """Take a snapshot now (`note` optional), or delete one (`delete`: its id).
+
+        While lines are not recounted since the last snapshot, a snapshot needs `left`: "keep" carries
+        them over as they are, "remove" removes them first. Without it the answer is a refusal (409) that
+        lists them; the page asks the player before it sends either.
+        """
         if self.rehearsal is not None:
             raise ApiError("Snapshots pause during a practice run: practice has no wealth of yours to chart. "
                            "Stop the practice to take one.", 409)
         if body.get("delete"):
             self.ledger.delete_snapshot(int(body["delete"]))
             return {}
-        new = wealth.take(self.ledger, self.desk(league), "manual", str(body.get("note") or ""))
+        desk = self.desk(league)
+        try:
+            new = wealth.take(self.ledger, desk, str(body.get("note") or ""), body.get("left") or None)
+        except wealth.NotRecounted as err:
+            raise ApiError(str(err), 409) from err
         if new is None:
-            raise ApiError("There is nothing to picture yet: enter what you hold in the Stash panel, "
-                           "or record a trade, then take a snapshot.")
+            raise ApiError("There is nothing to picture yet: put what you hold in the stash list first "
+                           "(copy stacks in game with the stack check, paste a list, or type a line).")
         return {"snapshot": new}
 
     def api_worth(self, q: dict) -> dict:
@@ -961,13 +968,24 @@ class App:
         return {"league": valued["league"], "bridge": valued["bridge"]} | valued["rows"][0]
 
     def api_stash_post(self, body: dict) -> dict:
-        """Set a line (units 0 removes it), or clear the stash; answers with the new valuation.
+        """Set a line (units 0 removes it), clear the stash, or answer for lines not recounted; answers with
+        the new valuation.
 
-        `was` is the units the line held before, so the stack check can say what a copy replaced.
+        `was` is the units the line held before, so the stack check can say what a copy replaced. With
+        `recount` ("unchanged" or "remove") and `items`, the lines named that are still not recounted are
+        marked counted with their units kept, or removed; `done` lists them. A line counted again in the
+        meantime, by a copy in game say, is left as it is: the page asked about the count it showed.
         """
         desk = self.desk(body.get("league"))
         was = None
         try:
+            if body.get("recount"):
+                if body["recount"] not in ("unchanged", "remove") or not isinstance(body.get("items"), list):
+                    raise ValueError("recount takes unchanged or remove, and a list of items.")
+                since = wealth.count_round(self.ledger, desk.league)["since"]
+                done = [] if since is None else self.ledger.recount_stash(
+                    desk.league, [str(i) for i in body["items"]], since, remove=body["recount"] == "remove")
+                return self.api_stash({"league": desk.league}) | {"was": None, "done": done}
             if body.get("clear"):
                 self.ledger.clear_stash(desk.league)
             else:
@@ -1314,6 +1332,7 @@ GET_ROUTES = {
     "/api/arbitrage": "api_arbitrage", "/api/baskets": "api_baskets", "/api/league": "api_league", "/api/curve": "api_curve",
     "/api/cross_league": "api_cross_league",
     "/api/ledger": "api_ledger", "/api/stash": "api_stash", "/api/stash_plan": "api_stash_plan", "/api/worth": "api_worth",
+    "/api/stash_round": "api_stash_round",
     "/api/snapshots": "api_snapshots", "/api/snapshot_diff": "api_snapshot_diff",
     "/api/names": "api_names",
     "/api/readings": "api_readings", "/api/rehearsal": "api_rehearsal", "/api/ratio": "api_ratio",

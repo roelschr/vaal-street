@@ -1,6 +1,8 @@
 // A small canvas line chart: several series on one y axis, optional volume bars, hover readout.
-// series: [{label, color, x:[], y:[], width, dash, dots, emphasize}]   bars: {x:[], y:[], color}
+// series: [{label, color, x:[], y:[], width, dash, dots, radius (of a dot), signs: {up, down}, emphasize}]   bars: {x:[], y:[], color}
 // band: {label, x:[], lo:[], hi:[], color}, a faint shaded range drawn under the lines (breaks where either side is missing)
+// zero: keep zero on the axis and draw its line, for a chart of gains and losses. A series with `signs`
+// colours each segment by the sign of the value it starts from: a gain in `up`, a loss in `down`.
 // Colours come from the CSS tokens in style.css, so the charts follow the page's palette.
 export const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
@@ -13,7 +15,7 @@ function niceTicks(lo, hi, count) {
   return out;
 }
 
-export function drawChart(host, { series, bars, band, xType = 'time', yFormat = String, tickFormat, xFormat, log = false, height }) {
+export function drawChart(host, { series, bars, band, xType = 'time', yFormat = String, tickFormat, xFormat, log = false, height, zero = false }) {
   host.classList.add('chart');
   if (height) host.style.height = height + 'px';
   host.innerHTML = '<canvas></canvas><div class="tip"></div>';
@@ -28,6 +30,7 @@ export function drawChart(host, { series, bars, band, xType = 'time', yFormat = 
   const tf = v => (log ? Math.log(v) : v);
   let x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys.map(tf)), y1 = Math.max(...ys.map(tf));
   if (x0 === x1) x1 = x0 + 1;
+  if (zero && !log) { y0 = Math.min(y0, 0); y1 = Math.max(y1, 0); }
   const margin = (y1 - y0 || Math.abs(y1) * 0.1 || 1) * 0.08; y0 -= margin; y1 += margin;
   const barMax = bars ? Math.max(...bars.y.map(v => v || 0), 1e-9) : 0;
   let W = 0, H = 0, hover = null;
@@ -53,6 +56,9 @@ export function drawChart(host, { series, bars, band, xType = 'time', yFormat = 
       const y = py(v); if (y < pad.t - 1 || y > H - pad.b + 1) continue;
       ctx.strokeStyle = grid; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(pad.l, y + .5); ctx.lineTo(W - pad.r, y + .5); ctx.stroke();
       ctx.fillStyle = dim; ctx.textAlign = 'left'; ctx.fillText((tickFormat || yFormat)(v), W - pad.r + 6, y);
+    }
+    if (zero && !log) {
+      ctx.strokeStyle = css('--line2'); ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(pad.l, py(0) + .5); ctx.lineTo(W - pad.r, py(0) + .5); ctx.stroke();
     }
     ctx.textAlign = 'center'; ctx.fillStyle = dim;
     const nx = Math.max(2, Math.floor((W - pad.l - pad.r) / 110));
@@ -81,7 +87,15 @@ export function drawChart(host, { series, bars, band, xType = 'time', yFormat = 
       ctx.strokeStyle = ctx.fillStyle = s.color; ctx.lineWidth = s.width || 1.5; ctx.setLineDash(s.dash || []);
       ctx.globalAlpha = s.alpha ?? 1;
       if (s.dots) {
-        s.x.forEach((x, i) => { const v = s.y[i]; if (v != null && (!log || v > 0)) { ctx.beginPath(); ctx.arc(px(x), py(v), 1.6, 0, 7); ctx.fill(); } });
+        s.x.forEach((x, i) => { const v = s.y[i]; if (v != null && (!log || v > 0)) { ctx.beginPath(); ctx.arc(px(x), py(v), s.radius || 1.6, 0, 7); ctx.fill(); } });
+      } else if (s.signs) {
+        // Each segment on its own, in the colour of its sign.
+        for (let i = 0; i + 1 < s.x.length; i++) {
+          const a = s.y[i], b = s.y[i + 1];
+          if (a == null || b == null) continue;
+          ctx.strokeStyle = a > 0 ? s.signs.up : a < 0 ? s.signs.down : s.color;
+          ctx.beginPath(); ctx.moveTo(px(s.x[i]), py(a)); ctx.lineTo(px(s.x[i + 1]), py(b)); ctx.stroke();
+        }
       } else {
         ctx.beginPath(); let pen = false;
         s.x.forEach((x, i) => {
