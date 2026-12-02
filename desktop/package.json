@@ -1,6 +1,6 @@
 {
-  "name": "vaal-street-desktop",
-  "version": "2.2.0",
+  "name": "vaal-street-desktop-dev",
+  "version": "2.3.0-dev.1",
   "description": "Vaal Street as one Windows app: the desk, its hideout window and the screen check",
   "private": true,
   "license": "MIT",
@@ -15,8 +15,8 @@
     "electron-builder": "^26.18.0"
   },
   "build": {
-    "appId": "io.github.roelschr.vaalstreet",
-    "productName": "Vaal Street",
+    "appId": "io.github.roelschr.vaalstreet.dev",
+    "productName": "Vaal Street Dev",
     "directories": {
       "output": "dist"
     },
@@ -36,7 +36,7 @@
       "target": [
         "nsis"
       ],
-      "artifactName": "VaalStreet-Setup-${version}.${ext}"
+      "artifactName": "VaalStreetDev-Setup-${version}.${ext}"
     },
     "nsis": {
       "oneClick": true,

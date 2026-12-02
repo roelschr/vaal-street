@@ -13,6 +13,7 @@
 const { app, BrowserWindow, Menu, dialog, shell } = require('electron');
 const { spawn } = require('node:child_process');
 const net = require('node:net');
+const os = require('node:os');
 const path = require('node:path');
 
 const READY = 'VAAL-DESK-READY';
@@ -73,7 +74,9 @@ async function startDesk() {
     // PYTHONUNBUFFERED: the ready line must arrive when it is printed, not when a buffer fills.
     const child = spawn(command, args, {
       cwd, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
-      env: { ...process.env, PYTHONUNBUFFERED: '1', PYTHONIOENCODING: 'utf-8' },
+      // Preview build only: its own data folder, so it never opens the released app's ledger. A value
+      // already in the environment wins, as the smoke check's does.
+      env: { VAAL_DATA_DIR: path.join(os.homedir(), '.vaalstreet-dev'), ...process.env, PYTHONUNBUFFERED: '1', PYTHONIOENCODING: 'utf-8' },
     });
     const started = { child, url: null, dataDir: null };
     let pending = '';
