@@ -20,7 +20,6 @@ from __future__ import annotations
 from pathlib import Path
 
 import duckdb
-import pyarrow as pa
 
 from vaalstreet import items
 from vaalstreet.ingest import ANCHORS, LEGS_SQL
@@ -79,13 +78,14 @@ def connect(root: Path | None = None, realm: str = "poe1", *, until: int | None 
 
     meta = items.load(root, realm)
     ref, _bridge = ANCHORS[realm]
-    rows = [
-        {"item": item_id, "name": e["name"], "category": e["category"], "stack": e.get("stack")}
-        for item_id, e in meta.items()
-    ]
-    schema = pa.schema([("item", pa.string()), ("name", pa.string()), ("category", pa.string()), ("stack", pa.int64())])
-    known = pa.Table.from_pylist(rows, schema=schema)  # noqa: F841 (read by DuckDB)
-    con.execute("CREATE TABLE known_items AS SELECT * FROM known")
+    # One list per column, unnested side by side: DuckDB zips them into rows in one statement, so the
+    # few thousand items of the export need no other library to become a table.
+    con.execute(
+        "CREATE TABLE known_items AS SELECT unnest(?::VARCHAR[]) AS item, unnest(?::VARCHAR[]) AS name, "
+        "unnest(?::VARCHAR[]) AS category, unnest(?::BIGINT[]) AS stack",
+        [list(meta), [e["name"] for e in meta.values()], [e["category"] for e in meta.values()],
+         [e.get("stack") for e in meta.values()]],
+    )
 
     # The items table is cut too, so a bounded connection does not even name items first traded later.
     bound = "" if until is None else f" AND hour <= to_timestamp({int(until)})"
@@ -123,10 +123,10 @@ def _add_families(con: duckdb.DuckDBPyConnection) -> None:
     ).fetchall()
     end = max((r[2] for r in rows), default=0)
     found = classify([{"league": r[0], "first_hour": r[1], "last_hour": r[2]} for r in rows], end)
-    found_families = pa.Table.from_pylist(  # noqa: F841 (read by DuckDB)
-        [{"league": k, "family": f, "base": b} for k, (f, b) in found.items()],
-        schema=pa.schema([("league", pa.string()), ("family", pa.string()), ("base", pa.string())]),
-    )
     con.execute("ALTER TABLE leagues ADD COLUMN family VARCHAR")
     con.execute("ALTER TABLE leagues ADD COLUMN base VARCHAR")
-    con.execute("UPDATE leagues SET family = t.family, base = t.base FROM found_families t WHERE leagues.league = t.league")
+    con.execute(
+        "UPDATE leagues SET family = t.family, base = t.base FROM (SELECT unnest(?::VARCHAR[]) AS league, "
+        "unnest(?::VARCHAR[]) AS family, unnest(?::VARCHAR[]) AS base) t WHERE leagues.league = t.league",
+        [list(found), [f for f, _ in found.values()], [b for _, b in found.values()]],
+    )

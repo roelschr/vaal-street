@@ -1,5 +1,5 @@
 """Check a built `vaal-desk` program before it is packed into the app: it must start, serve the page,
-start the screen check, and stop when its input closes.
+price the archive's items, start the screen check, and stop when its input closes.
 
     python desktop/smoke.py <path to vaal-desk> [--screen]
 
@@ -66,6 +66,10 @@ def main() -> None:
             assert "<title>Vaal Street" in page, "the page is not in the build"
             names = urllib.request.urlopen(url + "/api/names", timeout=60).read().decode()
             assert "Test Orb" in names, "the desk does not answer from the archive"
+            # The prices of a league, which DuckDB hands to numpy as arrays: every model reads through
+            # this, and only the built program shows whether DuckDB finds numpy inside it.
+            desk = json.loads(urllib.request.urlopen(url + "/api/desk", timeout=120).read())
+            assert any(row.get("price") for row in desk["market"]), "the desk has no prices from the archive"
             if want_screen:
                 wait_for("Press Ctrl+C here to stop.", 180, bad="screen check is off")
                 # The desk must hear that it listens: one that stops saying so is shown as not working.
@@ -80,7 +84,7 @@ def main() -> None:
         finally:
             if child.poll() is None:
                 child.kill()
-    print("OK: it starts, serves the page, " + ("starts the screen check, " if want_screen else "") + "and stops.")
+    print("OK: it starts, serves the page, prices the archive, " + ("starts the screen check, " if want_screen else "") + "and stops.")
 
 
 if __name__ == "__main__":
