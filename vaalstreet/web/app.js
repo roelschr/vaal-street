@@ -1309,6 +1309,18 @@ const lineCount = n => `${n} line${n === 1 ? '' : 's'}`;
 const staleList = (stale, max = 40) => stale.slice(0, max).map(r => `${esc(r.name)} <span class="dim">(${itemCount(r.units)})</span>`).join(', ') + (stale.length > max ? ` and ${stale.length - max} more` : '');
 const STASH_EMPTY = `<p class="note" style="margin:0"><b>Your stash list is empty.</b> Open the hideout window, hover a stack in game and press Ctrl+C; or paste a list; or type a line below.</p>`;
 
+// An answer for lines not recounted, from the Stash page or the hideout window: "unchanged" counts
+// them at the units they hold, "remove" takes them off the list. The server acts only on lines still
+// not recounted, so a stack copied in game a moment before is never undone; `done` says which it
+// acted on.
+async function recountStash(how, items, words) {
+  try {
+    const out = await api('/api/stash', { league: state.league, recount: how, items });
+    const missed = items.length - out.done.length;
+    toast(`${words(out.done.length)}${missed ? ` ${lineCount(missed)} counted again in the meantime ${missed === 1 ? 'was' : 'were'} left as ${missed === 1 ? 'it was' : 'they were'}.` : ''}`);
+  } catch (err) { toast(err.message, true); }
+}
+
 async function viewStash(main) {
   if (!state.summary) await loadDesk();
   let [d, snaps] = await Promise.all([api(withLeague('/api/stash')), api(withLeague('/api/snapshots'))]);
@@ -1440,16 +1452,7 @@ async function viewStash(main) {
     try { d = await api(withLeague('/api/stash')); state.bridge = d.bridge; drawAll(); }
     catch (err) { toast(err.message, true); } finally { looking = false; }
   };
-  // Answers for lines not recounted. The server acts only on lines still not recounted, so a stack
-  // copied in game a moment before is never undone; `done` says which it acted on.
-  const recount = async (how, items, words) => {
-    try {
-      const out = await api('/api/stash', { league: state.league, recount: how, items });
-      const missed = items.length - out.done.length;
-      toast(`${words(out.done.length)}${missed ? ` ${lineCount(missed)} counted again in the meantime ${missed === 1 ? 'was' : 'were'} left as ${missed === 1 ? 'it was' : 'they were'}.` : ''}`);
-    } catch (err) { toast(err.message, true); }
-    await refresh();
-  };
+  const recount = async (how, items, words) => { await recountStash(how, items, words); await refresh(); };
   const set = async (item, units) => { try { await api('/api/stash', { league: state.league, item, units }); } catch (err) { return toast(err.message, true); } await refresh(); return true; };
 
   setForm.onsubmit = async e => {
@@ -1674,19 +1677,32 @@ async function snapshotChanges(out, a, b, signed, inUnit) {
 }
 
 // The hideout window's stash count: the tally, the next lines to count and "Take a snapshot". While
-// lines are not recounted it says how many and points to the Stash page, where you decide what to do
-// with them; it never decides for you. It looks every three seconds, so a Ctrl+C in game shows at once.
+// lines are not recounted it says how many and offers the Stash page's two answers for the rest of
+// them, so a count is finished in the window that sits over the game: "The rest are unchanged", and
+// "Remove the rest…", which names the lines and asks first. It never decides for you. It looks every
+// three seconds, so a Ctrl+C in game shows at once.
 function stashCountPanel() {
-  const p = panel('Stash count', '', '<span class="muted small" data-sum></span>', '<p>How many lines of your stash list you counted since your last snapshot, and the next ones still to count. A Ctrl+C over a stack in game shows here within a few seconds. Once every line is counted, take a snapshot here; while lines are left, decide on the Stash page what to do with them.</p>');
+  const p = panel('Stash count', '', '<span class="muted small" data-sum></span>', '<p>How many lines of your stash list you counted since your last snapshot, and the next ones still to count. A Ctrl+C over a stack in game shows here within a few seconds.</p><p>For the lines you did not copy: <b>The rest are unchanged</b> counts them at the units they hold, and <b>Remove the rest…</b> takes them off the list (for what you sold or used up) after showing you which. Once every line is counted, take a snapshot here.</p>');
   const body = document.createElement('div'); body.className = 'body small'; p.append(body);
-  let key = null, busy = false;
+  // `last` is the count as drawn; `asking` is the question before lines are removed.
+  let key = null, busy = false, last = null, asking = false;
   const draw = r => {
+    last = r;
     $('[data-sum]', p).textContent = r.lines ? `${r.counted} of ${r.lines} counted` : '';
     const n = r.not_recounted, done = r.lines ? Math.round(r.counted / r.lines * 100) : 0;
+    if (!n) asking = false;  // a copy in game counted the last of them in the meantime
     if (!r.lines) { body.innerHTML = '<p class="muted" style="margin:0">Your stash list is empty. Hover a stack in game and press Ctrl+C.</p>'; return; }
+    if (asking) {
+      // Every line it would remove, by name, as the Stash page asks. Drawn again when the count changes.
+      body.innerHTML = `<p style="margin:0 0 6px"><b>Remove these ${lineCount(n)} from your stash list?</b> <span class="muted">For what you sold or used up. A line counted again in the meantime is kept.</span></p>
+        <p style="margin:0 0 8px">${staleList(r.stale)}</p>
+        <div class="bar" style="margin:0"><button type="button" class="btn primary small" data-confirm-remove>Remove ${lineCount(n)}</button><button type="button" class="btn ghost small" data-back>Cancel</button></div>`;
+      return;
+    }
     const meter = r.since == null ? '' : `<div class="tallybar" title="${done}% counted since your last snapshot"><i style="width:${done}%"></i></div>`;
     const next = n ? `<div style="margin-top:6px"><span class="gold">${n} not recounted.</span> <span class="muted">Next:</span> ${staleList(r.stale, 5)}</div>
-        <p class="muted" style="margin:6px 0 0">Copy them in game, or decide on the Stash page.</p>` : '';
+        <p class="muted" style="margin:6px 0 0">Copy them in game, or answer for the rest:</p>
+        <div class="bar" style="margin:6px 0 0"><button type="button" class="btn small" data-rest="unchanged" title="Mark every line not recounted as counted, at the units it holds">The rest are unchanged</button><button type="button" class="btn ghost small" data-rest="remove" title="Remove every line not recounted from the list: for what you sold or used up. You see them first">Remove the rest…</button></div>` : '';
     const head = r.since == null ? `<b>No snapshot yet:</b> ${lineCount(r.lines)}, all counted.` : n ? `<b>Counted ${r.counted} of ${lineCount(r.lines)}</b> since your last snapshot.` : `<b>Every line is counted</b> <span class="muted">(${lineCount(r.lines)}).</span>`;
     body.innerHTML = `<div>${head}</div>${meter}${next}
       ${r.paused ? '<p class="muted" style="margin:6px 0 0">Snapshots pause while you practise.</p>' : n ? '' : '<div class="bar" style="margin:8px 0 0"><button type="button" class="btn small" data-snap>Take a snapshot</button></div>'}`;
@@ -1697,9 +1713,20 @@ function stashCountPanel() {
     finally { busy = false; }
   };
   body.addEventListener('click', async e => {
-    const b = e.target.closest('[data-snap]'); if (!b) return;
-    b.disabled = true;
-    try { await api('/api/snapshot', { league: state.league }); toast('Snapshot taken.'); } catch (err) { toast(err.message, true); }
+    const b = e.target.closest('button'); if (!b || b.disabled) return;
+    const rest = () => (last?.stale || []).map(x => x.id);
+    if (b.dataset.snap != null) {
+      b.disabled = true;
+      try { await api('/api/snapshot', { league: state.league }); toast('Snapshot taken.'); } catch (err) { toast(err.message, true); }
+    } else if (b.dataset.rest === 'unchanged') {
+      b.disabled = true;
+      await recountStash('unchanged', rest(), n => `${lineCount(n)} counted as unchanged.`);
+    } else if (b.dataset.rest === 'remove') { asking = true; return draw(last); }
+    else if (b.dataset.back != null) { asking = false; return draw(last); }
+    else if (b.dataset.confirmRemove != null) {
+      b.disabled = true; asking = false;
+      await recountStash('remove', rest(), n => `Removed ${lineCount(n)}.`);
+    } else return;
     load(true).catch(() => {});
   });
   load(true).catch(err => { body.innerHTML = `<div class="down">${esc(err.message)}</div>`; });
@@ -1767,8 +1794,9 @@ function findItem(text) {
 // What you can record about an order, wherever it is listed: the Ledger's Orders table, the Desk page
 // and the hideout window. Advice that says "collect" or "re-price" is acted on where it is read, not a
 // page away. `d` is the ledger's answer (its orders and what you hold). Every button records what you
-// did in game; nothing is sent to the game.
-function orderActions(d) {
+// did in game; nothing is sent to the game. `look` is the buttons' class: quiet text in a table row,
+// and drawn as buttons in the hideout window, where they are what the panel is for.
+function orderActions(d, look = 'btn ghost') {
   // `b` is the button that asked: it is off until the page is drawn again, so a double click in the
   // small hideout window records once.
   const post = async (path, body, b) => {
@@ -1792,7 +1820,7 @@ function orderActions(d) {
     const s = r.side === 'buy' && r.filled > 0 ? sellAfter(r) : null;
     if (!s || !(s.units > 0)) return '';
     const lead = `The plan sells what this order bought at ${s.item_units} for ${s.currency_units} ${s.currency}. You hold ${itemCount(s.free)} that no sell order offers yet.`;
-    return `<button class="btn ghost" data-post="${esc(JSON.stringify({ ...s, lead }))}" title="Posted the plan's sell order for what this order bought? Record it without typing it">Sell order posted…</button>`;
+    return `<button class="${look}" data-post="${esc(JSON.stringify({ ...s, lead }))}" title="Posted the plan's sell order for what this order bought? Record it without typing it">Sell order posted…</button>`;
   };
   // A re-posted order's past: the ratios it replaced, and the Gold every posting of it cost, since none is refunded.
   const repostLine = r => {
@@ -1818,13 +1846,13 @@ function orderActions(d) {
     const ask = { item: r.item, name: r.name, side: r.side, market: r.market, currency, currency_units: r.suggest.currency_units, item_units: r.suggest.item_units, units: left, editable: true,
       title: 'Order you re-posted', extra: { repost: r.id },
       lead: `Recording this marks your order at ${ratioWords(r.side, r.item_units, r.currency_units, currency)} as cancelled, and records the new one in its place. Change the ratio if you posted another one.` };
-    return `<button class="btn ghost" data-post="${esc(JSON.stringify(ask))}" title="Cancelled this order in game and posted it again? Record both in one step">Re-posted…</button>`;
+    return `<button class="${look}" data-post="${esc(JSON.stringify(ask))}" title="Cancelled this order in game and posted it again? Record both in one step">Re-posted…</button>`;
   };
-  const delButton = r => `<button class="btn ghost" data-delorder="${r.id}" title="Delete this order from the ledger, for one recorded by mistake. Its fills stay as trades">✕</button>`;
+  const delButton = r => `<button class="${look}" data-delorder="${r.id}" title="Delete this order from the ledger, for one recorded by mistake. Its fills stay as trades">✕</button>`;
   // The buttons of one order. `full` adds ✕, which deletes an order recorded by mistake: the Ledger's own.
   const buttons = (r, full = true) => `<div class="acts">${r.status === 'filled'
-    ? `<button class="btn ghost" data-close="${r.id}" title="You took the proceeds from the exchange">Collected</button>`
-    : `<button class="btn ghost" data-fill="${r.id}" data-left="${r.proposed_fill > 0 ? r.proposed_fill : r.units - r.filled}" title="Record a fill; the matching trade is added">Filled…</button>${repostButton(r)}<button class="btn ghost" data-cancel="${r.id}" title="You cancelled it in game">Cancel</button>`}${sellButton(r)}${full ? delButton(r) : ''}</div>`;
+    ? `<button class="${look}" data-close="${r.id}" title="You took the proceeds from the exchange">Collected</button>`
+    : `<button class="${look}" data-fill="${r.id}" data-left="${r.proposed_fill > 0 ? r.proposed_fill : r.units - r.filled}" title="Record a fill; the matching trade is added">Filled…</button>${repostButton(r)}<button class="${look}" data-cancel="${r.id}" title="You cancelled it in game">Cancel</button>`}${sellButton(r)}${full ? delButton(r) : ''}</div>`;
   const onClick = async e => {
     const b = e.target.closest('button'); if (!b || b.dataset.why) return;
     if (b.dataset.close) post('/api/order', { id: +b.dataset.close, status: 'closed' }, b);
@@ -2509,7 +2537,7 @@ async function viewHideout(main) {
   // Orders: the ones that need something from you first; the rest are counted, not listed.
   const orders = led.orders || [], act = needsYou(orders), fine = orders.length - act.length;
   const op = panel('Your orders', '', `<span class="muted small">${orders.length ? `${act.length} to act on · ${fine} fine` : 'none recorded'}</span>`, '<p>The orders you recorded that need something from you: re-price, cancel or collect, or check in game because the desk thinks more of it has filled. Click the advice for its reason. The buttons record what you did in game (a fill, a re-price, a cancel, or that you collected); nothing is sent to the game. The orders that are fine are only counted.</p>');
-  const acts = orderActions(led);
+  const acts = orderActions(led, 'btn small');
   op.insertAdjacentHTML('beforeend', `<div class="body small hoorders">${act.map(r => `<div class="hoo"><div><b>${esc(r.name)}</b> <span class="muted">${r.side === 'buy' ? 'buying' : 'selling'} ${esc(ratioWords(r.side, r.item_units, r.currency_units, r.market === 'divine' ? 'Divine' : 'Chaos'))} · ${itemCount(r.filled)} of ${itemCount(r.units)} filled</span></div>
       <div>${adviceWord(r)}${r.suggest ? ` <span class="muted">→ ${ratioWords(r.side, r.suggest.item_units, r.suggest.currency_units, curWord(r.market === 'divine' ? 'Divine' : 'Chaos'))}</span>` : ''}</div>
       <div class="muted why" hidden>${esc(adviceWhy(r))}</div>${acts.proposedLine(r)}${acts.buttons(r, false)}</div>`).join('')
