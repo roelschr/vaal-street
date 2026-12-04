@@ -442,8 +442,7 @@ def _stash(args: argparse.Namespace) -> None:
     _table(out["rows"], [("name", "Item", ""), ("units", "Units", ",.6g"), ("counted_text", "Counted", ""),
                          ("value", "Value", amount), ("low", "Low", amount), ("high", "High", amount),
                          # PoE 1 lists its Chaos market first; PoE 2 its Exalted one, the everyday currency.
-                         *((f"{m.key}_price", f"{m.word} mkt", ",.4g")
-                           for m in sorted(game.markets, key=lambda m: (m.key != game.base, m.key == game.store))),
+                         *((f"{m.key}_price", f"{m.word} mkt", ",.4g") for m in game.order),
                          ("best_text", "Pays more", ""),
                          ("hours", "Hours of volume", ",.1f"), ("thin_text", "", "")], 200)
     t = out["total"]
@@ -851,13 +850,12 @@ def _report(args: argparse.Namespace) -> None:
 
     from vaalstreet import report
 
-    if _game(args).realm != DEFAULT:
-        sys.exit("The report page is written for Path of Exile 1 only for now.")
-    con = connect()
+    realm = _game(args).realm
+    con = connect(realm=realm)
     league = _league(con, args)
     con.close()
     try:
-        report.write(None, Path(args.out), league, args.day, all_days=args.all_days)
+        report.write(None, Path(args.out), league, args.day, all_days=args.all_days, realm=realm)
     except (LookupError, ValueError) as e:
         sys.exit(str(e))
     print("Nothing was uploaded. The folder is yours to publish wherever you like, or to keep.", file=sys.stderr)

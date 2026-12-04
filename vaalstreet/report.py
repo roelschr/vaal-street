@@ -15,6 +15,13 @@ League ends, families, precedents, fair value and the playbook then see the
 archive exactly as it stood that evening, and the page for day d is the same
 byte for byte whenever it is written. The page carries no clock time for the
 same reason: only the last hour of data it used.
+
+Both games get the same page. Its amounts are in the currency the game counts in
+(`games.py`): Chaos Orbs for Path of Exile, Divine Orbs for Path of Exile 2, whose
+page also says so in its heading and lists an item's three markets. The Divine's
+own section prices it in the everyday currency, Chaos or Exalted. A PoE 2 page is
+named after its game ("poe2-<league>-day-<d>.html"), so that the two games'
+Standard leagues can share a folder; PoE 1's names stay as they were.
 """
 
 from __future__ import annotations
@@ -28,6 +35,8 @@ from pathlib import Path
 
 from vaalstreet.db import connect
 from vaalstreet.desk import Desk
+from vaalstreet.games import DEFAULT, Game
+from vaalstreet.games import game as game_of
 from vaalstreet.leagues import LeagueBook, gap_size
 
 HOUR = 3600
@@ -45,8 +54,10 @@ PLAYBOOK_AGREE = 0.75  # a playbook row is shown when at least this share of pas
 
 
 # ------------------------------------------------------------------ data
-def slug(league: str) -> str:
-    return re.sub(r"[^A-Za-z0-9]+", "-", league).strip("-").lower() or "league"
+def slug(league: str, realm: str = DEFAULT) -> str:
+    """The start of a page's file name: the league, and before it the game when it is not PoE 1."""
+    name = re.sub(r"[^A-Za-z0-9]+", "-", league).strip("-").lower() or "league"
+    return name if realm == DEFAULT else f"{realm}-{name}"
 
 
 def league_days(root: Path | None, league: str, realm: str = "poe1") -> tuple[int, int]:
@@ -178,13 +189,17 @@ def _e(x) -> str:
 
 
 def chaos(x) -> str:
+    """An amount in the currency the game counts in. The name is from when that was always Chaos."""
     if x is None or not math.isfinite(x):
         return "–"
     if abs(x) >= 100:
         return f"{x:,.0f}"
     if abs(x) >= 10:
         return f"{x:.1f}"
-    return f"{x:.3g}"
+    text = f"{x:.3g}"
+    # A cheap PoE 2 item costs a few hundred-thousandths of a Divine, which three digits alone would
+    # write as "4.56e-05".
+    return f"{x:.{2 - math.floor(math.log10(abs(x)))}f}" if "e" in text else text
 
 
 def pct(x, signed: bool = True) -> str:
@@ -267,88 +282,113 @@ footer{color:var(--muted);font-size:13px;margin-top:28px}footer p{margin:6px 0}
 
 def render(data: dict) -> str:
     league, day = data["league"], data["day"]
+    game = game_of(data["realm"])
+    ref, base, store = game.ref, game.market(game.base), game.market(game.store)
     s = data["summary"]
+    # PoE 1's page does not name its game, as it never did; the other game's does.
+    of = "the" if game.realm == DEFAULT else f"{game.name}'s"
     parts = [
         f'<header><h1>{_e(league)}, league day {day}</h1>',
-        f'<p>The state of the Currency Exchange economy, from GGG\'s public hourly data up to {_hour(data["as_of"])}. '
-        "Prices are in Chaos Orbs unless a column says otherwise.</p>",
+        f'<p>The state of {of} Currency Exchange economy, from GGG\'s public hourly data up to {_hour(data["as_of"])}. '
+        f"Prices are in {ref.name}s unless a column says otherwise.</p>",
     ]
     if data["truncated"]:
         parts.append('<p>This league was already running when the archive begins, so its days are counted from '
                      "the first hour on disk, not from launch, and it is not compared with past leagues.</p>")
     parts.append('<div class="stats">'
-                 f'<div class="stat"><b>{chaos(s["bridge"])}</b><span>Divine Orb, in Chaos</span></div>'
+                 f'<div class="stat"><b>{chaos(s["bridge"])}</b><span>{store.name}, in {base.word}</span></div>'
                  f'<div class="stat"><b class="{_tone(s["bridge_change_24h"])}">{pct(s["bridge_change_24h"])}</b>'
-                 "<span>Divine, last 24 hours</span></div>"
-                 f'<div class="stat"><b>{chaos(s["value_24h"])}</b><span>Chaos traded, last 24 hours</span></div>'
+                 f"<span>{store.word}, last 24 hours</span></div>"
+                 f'<div class="stat"><b>{chaos(s["value_24h"])}</b><span>{ref.plural} traded, last 24 hours</span></div>'
                  f'<div class="stat"><b>{s["items"]:,}</b><span>items traded, last 24 hours</span></div>'
                  "</div></header>")
     for section in (_render_divine, _render_movers, _render_traded, _render_playbook, _render_standing,
                     _render_meta, _render_gaps):
-        html_ = section(data)
+        html_ = section(data, game)
         if html_:
             parts.append(html_)
     parts.append(_footer())
-    title = f"{_e(league)} day {day} — Vaal Street league report"
+    title = f"{_e(league)} day {day} — Vaal Street league report" + ("" if game.realm == DEFAULT else f", {game.name}")
     return ("<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">"
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
             f"<title>{title}</title><style>{CSS}</style></head><body><main>"
             + "\n".join(parts) + "</main></body></html>\n")
 
 
-def _render_divine(data: dict) -> str:
+def _render_divine(data: dict, game: Game) -> str:
+    base, store = game.market(game.base), game.market(game.store)
     d = data["divine"]
     if not d:
         return ""
     body = []
     if len(d["own"]) >= 2:
-        body.append(f'<p>Divine price by league day so far: {spark([p for _, p in d["own"]], 240, 40)}</p>')
+        body.append(f'<p>{store.word} price by league day so far: {spark([p for _, p in d["own"]], 240, 40)}</p>')
     if d["past"]:
         rows = [[_td(_e(r["league"])), _td(chaos(r["price"])), _td(pct(r["change"]), _tone(r["change"]))]
                 for r in d["past"]]
         rows.insert(0, [_td(f"<b>{_e(data['league'])}</b> (this league)"), _td(chaos(d["today"])),
                         _td(pct(d["today_change"]), _tone(d["today_change"]))])
-        body.append(_table(["League", f"Average Divine price on day {data['day']}", "Move from the day before"],
+        body.append(_table(["League", f"Average {store.word} price on day {data['day']}", "Move from the day before"],
                            rows))
     if d["advice"]:
         body.append(f'<p class="muted">{_e(d["advice"])}</p>')
-    intro = (f"One Divine Orb costs {chaos(d['price'])} Chaos, {pct(d['change'])} over the last 24 hours."
+    intro = (f"One {store.name} costs {chaos(d['price'])} {base.word}, {pct(d['change'])} over the last 24 hours."
              + (" Past leagues on the same league day:" if d["past"] else ""))
-    return _section("The Divine Orb", intro, "".join(body))
+    return _section(f"The {store.name}", intro, "".join(body))
 
 
-def _market_rows(rows: list[dict]) -> list[list[str]]:
+def _market_rows(rows: list[dict], game: Game) -> list[list[str]]:
     return [[_td(_e(r["name"])), _td(chaos(r["price"])), _td(pct(r["change_24h"]), _tone(r["change_24h"])),
-             _td(chaos(r["chaos"])), _td(chaos(r["divine"])), _td(chaos(r["value_24h"])), _td(spark(r["spark"]))]
+             *(_td(chaos(r[m.key])) for m in game.order), _td(chaos(r["value_24h"])), _td(spark(r["spark"]))]
             for r in rows]
 
 
-MARKET_HEAD = ["Item", "Fair value", "24 hours", "Chaos market", "Divine market, in Chaos", "Chaos traded, 24 h",
-               "Last 3 days"]
+def _market_head(game: Game) -> list[str]:
+    """A column for each of an item's markets, the everyday one first, each in the currency the page counts in."""
+    ref = game.ref
+    return ["Item", "Fair value", "24 hours",
+            *(f"{m.word} market" if m is ref else f"{m.word} market, in {ref.plural}" for m in game.order),
+            f"{ref.plural} traded, 24 h", "Last 3 days"]
 
 
-def _render_movers(data: dict) -> str:
+def _markets_apart(game: Game) -> str:
+    """One sentence on an item's markets being prices of their own, and which is dearer."""
+    words = [m.word for m in game.order]
+    store = game.market(game.store).word
+    if len(words) == 2:
+        return (f"An item's {words[0]} market and {words[1]} market are separate prices; the {store} market is "
+                "usually a few percent dearer.")
+    return (f"An item's {', '.join(words[:-1])} and {words[-1]} markets are separate prices; the {store} market is "
+            "usually the dearest, and for a cheap item by a lot.")
+
+
+def _render_movers(data: dict, game: Game) -> str:
     if not data["risers"] and not data["fallers"]:
         return ""
+    head = _market_head(game)
     body = ""
     if data["risers"]:
-        body += "<h3>Up</h3>" + _table(MARKET_HEAD, _market_rows(data["risers"]))
+        body += "<h3>Up</h3>" + _table(head, _market_rows(data["risers"], game))
     if data["fallers"]:
-        body += "<h3>Down</h3>" + _table(MARKET_HEAD, _market_rows(data["fallers"]))
+        body += "<h3>Down</h3>" + _table(head, _market_rows(data["fallers"], game))
     intro = (f"The biggest price moves of the last 24 hours, of at least {MOVER_MIN:.0%}, among the {MOVER_POOL} most traded items. Fair value is "
-             "the desk's estimate of what an item is worth, smoothed over the noise of single trades. An item's "
-             "Chaos market and Divine market are separate prices; the Divine market is usually a few percent dearer.")
+             "the desk's estimate of what an item is worth, smoothed over the noise of single trades. "
+             + _markets_apart(game))
     return _section("Biggest movers", intro, body)
 
 
-def _render_traded(data: dict) -> str:
+def _render_traded(data: dict, game: Game) -> str:
     if not data["traded"]:
         return ""
-    return _section("Most traded", "Where the Chaos went over the last 24 hours, apart from the Divine Orb itself.",
-                    _table(MARKET_HEAD, _market_rows(data["traded"])))
+    # PoE 1 counts in Chaos and leaves the Divine to its own section. PoE 2 counts in Divines, so the
+    # Divine is no row at all, and the Exalted and the Chaos Orb are items like any other.
+    intro = (f"Where the {game.ref.plural} went over the last 24 hours" + (
+        f", apart from the {game.market(game.store).name} itself." if game.ref.key != game.store
+        else f": what traded most, counted in {game.ref.plural}."))
+    return _section("Most traded", intro, _table(_market_head(game), _market_rows(data["traded"], game)))
 
 
-def _render_playbook(data: dict) -> str:
+def _render_playbook(data: dict, game: Game) -> str:
     pb = data["playbook"]
     if not pb["up"] and not pb["down"]:
         return ""
@@ -372,7 +412,7 @@ def _render_playbook(data: dict) -> str:
     return _section("What past leagues did next", intro, body)
 
 
-def _render_standing(data: dict) -> str:
+def _render_standing(data: dict, game: Game) -> str:
     st = data["standing"]
     if not st["cheap"] and not st["dear"]:
         return ""
@@ -392,7 +432,7 @@ def _render_standing(data: dict) -> str:
     return _section("Cheap or dear against past leagues", intro, body)
 
 
-def _render_meta(data: dict) -> str:
+def _render_meta(data: dict, game: Game) -> str:
     if not data["meta"]:
         return ""
     rows = [[_td(_e(r["name"])), _td(f'{r["growth"]:.1f}×'), _td(f'{r["past_high"]:.1f}×'), _td(f'{r["n"]}')]
@@ -403,12 +443,12 @@ def _render_meta(data: dict) -> str:
                                                   "Leagues compared"], rows))
 
 
-def _render_gaps(data: dict) -> str:
+def _render_gaps(data: dict, game: Game) -> str:
     if not data["gaps"]:
         return ""
     body = ""
     for other, items in data["gaps"].items():
-        rows = [[_td(_e(r["name"])), _td("Chaos market" if r["market"] == "chaos" else "Divine market"),
+        rows = [[_td(_e(r["name"])), _td(f"{game.market(r['market']).word} market"),
                  _td(pct(r["gap"]), _tone(r["gap"])), _td(f'{r["days"]}')] for r in items]
         body += f"<h3>{_e(other)}</h3>" + _table(["Item", "Market", "Price there, against here", "Days"], rows)
     intro = ("Prices that sat steadily higher or lower in this league's Hardcore and Standard markets over the last "
@@ -442,7 +482,7 @@ def write(root: Path | None, out: Path, league: str, day: int | None = None, *, 
     days = range(last_day + 1) if all_days else [last_day if day is None else day]
     written = []
     for d in days:
-        target = out / f"{slug(league)}-day-{d}.html"
+        target = out / f"{slug(league, realm)}-day-{d}.html"
         target.write_text(render(build(root, league, d, realm)), encoding="utf-8")
         written.append(target)
         if log:

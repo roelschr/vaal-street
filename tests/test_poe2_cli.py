@@ -79,8 +79,6 @@ def test_league_commands_read_poe2s_leagues(root, capsys):
     assert "Dusk" in out and "Divine (ex)" in out
     cli.main(["playbook", "--game", "poe2", "--league", DAWN])
     assert "prices in divine" in capsys.readouterr().out
-    with pytest.raises(SystemExit, match="Path of Exile 1 only"):
-        cli.main(["report", "--game", "poe2", "--league", DAWN])
 
 
 def test_fees_name_the_game_in_what_to_run(root):
