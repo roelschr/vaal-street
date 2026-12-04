@@ -34,7 +34,7 @@ from typing import Protocol
 import numpy as np
 
 from vaalstreet import pricing
-from vaalstreet.panel import Panel, ffill, rolling_weighted_quantile
+from vaalstreet.panel import Panel, ffill, rolling_weighted_quantiles
 
 LEG_KEYS = ("r", "b")
 
@@ -199,12 +199,23 @@ class Simulation:
         """Causal, volume-weighted rolling quantile of log(leg VWAP / prior fair): [T, N].
 
         The level below which `reach` of the leg's units traded over the trailing window."""
-        key = (leg, reach)
-        if key not in self._swing:
-            # Never more than ~1.5x from that market's own fair value: beyond that the print was an empty book.
-            dev = pricing.leg_deviation(self.panel[f"{leg}_price"], self.fair, self.leg_fair(leg))
-            self._swing[key] = rolling_weighted_quantile(dev, self.panel[f"{leg}_volume"], window, reach, min_count=12)
-        return self._swing[key]
+        if (leg, reach) not in self._swing:
+            self.fit_swings(leg, (reach,), window)
+        return self._swing[(leg, reach)]
+
+    def fit_swings(self, leg: str, reaches, window: int = 48) -> None:
+        """Work out `swing` for several values of `reach` in one go.
+
+        Each level is a quantile of the same trailing windows, and sorting those windows is nearly all
+        of the work, so a caller that knows every level it will ask for names them here. The answers
+        are the ones `swing` gives one at a time."""
+        reaches = [reach for reach in dict.fromkeys(reaches) if (leg, reach) not in self._swing]
+        if not reaches:
+            return
+        # Never more than ~1.5x from that market's own fair value: beyond that the print was an empty book.
+        dev = pricing.leg_deviation(self.panel[f"{leg}_price"], self.fair, self.leg_fair(leg))
+        levels = rolling_weighted_quantiles(dev, self.panel[f"{leg}_volume"], window, reaches, min_count=12)
+        self._swing.update({(leg, reach): level for reach, level in zip(reaches, levels)})
 
     def leg_fair(self, leg: str) -> np.ndarray:
         """[T, N] one market's own causal fair value (the same model as the item's, on that market's prints)."""

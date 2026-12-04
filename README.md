@@ -15,7 +15,7 @@ pip install -e .
 python -m vaalstreet serve
 ```
 
-Open **http://localhost:3000**. On first launch the desk downloads the last two weeks of exchange hours (a couple of minutes) and then keeps itself current, one new hour every hour. A short tour walks you through the pages on your first visit; press `?` or click "tour of the desk" at the bottom of the menu to see it again.
+Open **http://localhost:3000**. On first launch the desk downloads the last two weeks of exchange hours (a couple of minutes) and then keeps itself current, one new hour every hour. A new hour's prices, flip plans, round trips and league figures are worked out in the background before any page is told about it, so pages go on showing the last hour and then change to the new one in one step, without a wait. A short tour walks you through the pages on your first visit; press `?` or click "tour of the desk" at the bottom of the menu to see it again.
 
 To compare leagues you need more history. Either press **Download full history** on the League start page, or run:
 
@@ -357,6 +357,7 @@ vaalstreet/report.py    league report pages, one per league day
 vaalstreet/ninja.py     poe.ninja client and card-reward prices
 vaalstreet/fees.py      Gold fee per item, fetched from poedb.tw once per league
 vaalstreet/rehearsal.py replaying a past league hour by hour, with its own practice ledger
+vaalstreet/once.py      a slow answer is worked out once, however many pages ask for it at the same moment
 ```
 
 Run the tests with `pip install -e .[dev] && pytest`. They build a small synthetic exchange archive with known structure and check every layer against it; none touch the network.
