@@ -359,6 +359,8 @@ def stash_plan(desk: Desk, holdings: dict[str, float], reach: float = DEFAULT_RE
                                    "why": f"The {game.market(market).word} market does not trade steadily."}
                 continue
             markets[market] = _sell_in(desk, i, market, units, reach, float(levels[market][i]), float(share))
+            if game.two_prices:  # what sellers got and buyers paid there, for the page to say (`Desk.traded`)
+                markets[market]["traded"] = desk.traded(market, i)
         row.update({m.key: markets.get(m.key) for m in game.markets})
         able = [m for m in markets.values() if "order" in m]
         if not able:

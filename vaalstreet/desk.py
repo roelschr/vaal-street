@@ -107,6 +107,10 @@ class Leg:
     bid_value: np.ndarray  # [N] reference-currency value bidding for the item (latest known)
     sd: np.ndarray | None = None  # [N] latest sd of log(this leg's fair value): how sure its own price is
     value_24h: np.ndarray | None = None  # [N] reference-currency value traded here over the trailing day
+    # [N] where the low and the high end of the market's trades stood lately, in the market's own
+    # currency, as the game states a ratio: an Exalted market's in Exalted (`_lately`).
+    low_own: np.ndarray | None = None
+    high_own: np.ndarray | None = None
 
 
 # A swap rate this many times off what the two items' own prices imply is joke trades in a thin
@@ -117,6 +121,42 @@ OUT_OF_LINE = 3.0
 
 def _out_of_line(ratio: float) -> bool:
     return not (1 / OUT_OF_LINE <= ratio <= OUT_OF_LINE)
+
+
+# A market's lowest and highest traded price are said only where it traded in at least this many
+# hours of the trailing day: a median of fewer says little.
+TRADED_HOURS = 6
+# The latest hour's figure is said as it is when it lies within this factor of the day's median.
+LATELY_WITHIN = 2.0
+
+
+def _lately(extreme: np.ndarray) -> np.ndarray:
+    """[N] where one end of a market's trades stood lately, from [W, N] of each hour's published
+    lowest (or highest) executed price over the trailing day; NaN with fewer than `TRADED_HOURS`.
+
+    The published extremes hold joke trades, so the desk never reads one hour's on its own: the
+    day's median is the robust figure. But a market moves within a day, and a player compares this
+    figure with the ratio the game shows now, so the latest hour's is taken when it lies within
+    `LATELY_WITHIN` of that median, and the median itself when it does not: a joke, or an hour in
+    which only the other side traded and both ends were its price."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", category=RuntimeWarning)
+        median = np.nanmedian(extreme, axis=0)
+    last = ffill(extreme)[-1]
+    with np.errstate(invalid="ignore"):
+        near = (last >= median / LATELY_WITHIN) & (last <= median * LATELY_WITHIN)
+    out = np.where(near, last, median)
+    return np.where(np.sum(np.isfinite(extreme), axis=0) >= TRADED_HOURS, out, np.nan)
+
+
+def _each(price: float, market) -> str:
+    """A price per item in a market's own currency, as a player reads a ratio: "7.4 Exalted",
+    "1 Divine for 14"."""
+    if price >= 0.95:  # 0.96 Chaos each is not "1 Chaos for 1"
+        text = f"{price:,.0f}" if price >= 20 else f"{price:.2g}" if price < 10 else f"{price:.3g}"
+        return f"{text} {market.word if text == '1' else market.plural}"
+    per = 1 / price
+    return f"1 {market.word} for {per:,.0f}" if per >= 20 else f"1 {market.word} for {per:.2g}"
 
 
 def _key_part(value: Any) -> Any:
@@ -554,7 +594,9 @@ def session_plan(plans: list[dict], bankroll: float, gold_budget: float | None =
                       "lot_share": _num(r["lot_cost"] / bankroll, 3) if r["lot_cost"] > quarter else None,
                       # Last week's replay of this rule, scaled to the stake: in Chaos, and against Divines.
                       "replayed_per_hour": _num(replayed_rate(r["replay"], stake, against_divine=False), 4),
-                      "replayed_vs_divine_per_hour": _num(replayed_rate(r["replay"], stake), 4)})
+                      "replayed_vs_divine_per_hour": _num(replayed_rate(r["replay"], stake), 4),
+                      # What the plan says about a market with two prices goes with it (`Desk.two_prices`).
+                      **({k: r[k] for k in ("buy_market", "sell_market", "traded", "two_prices")} if "traded" in r else {})})
     return {
         "bankroll": bankroll, "gold_budget": gold_budget, "flips": picks,
         "expected_per_hour": sum(p["est"] for p in picks), "deployed": bankroll - left,
@@ -630,13 +672,20 @@ class Desk:
         fv = pricing.fair_value(panel["price"], panel["value"])
         # A print is compared with the fair value known *before* it, so a leg cannot explain itself.
         legs = {}
-        for key, label in ((m.leg, m.word) for m in game.markets):
+        for market in game.markets:
+            key, label = market.leg, market.word
             price, lo, hi, vol = panel[f"{key}_price"], panel[f"{key}_lo"], panel[f"{key}_hi"], panel[f"{key}_volume"]
             leg_fv = pricing.fair_value(price, vol * price)
             dev = pricing.leg_deviation(price, fv.fair, leg_fv.fair)[-SWING_WINDOW:]
+            # The same two figures in the market's own currency. `prices` holds every market in the
+            # reference currency, converted at its hour's rate, so each hour is turned back at that
+            # same rate. Turning a day's median back at today's rate would add a day of the rate's own
+            # movement to a figure a player compares with the ratio the game shows.
+            own = panel.rates[key][:, None]
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore", category=RuntimeWarning)
                 low, high = np.nanmedian(lo[-DAY:], axis=0), np.nanmedian(hi[-DAY:], axis=0)
+            low_own, high_own = _lately((lo / own)[-DAY:]), _lately((hi / own)[-DAY:])
             legs[key] = Leg(
                 label, leg_fv.fair, dev,
                 np.nan_to_num(vol[-SWING_WINDOW:]),
@@ -645,6 +694,7 @@ class Desk:
                 ffill(_geo(panel[f"{key}_stock_lo"], panel[f"{key}_stock_hi"]), limit=6)[-1],
                 ffill(_geo(panel[f"{key}_bid_lo"], panel[f"{key}_bid_hi"]), limit=6)[-1],
                 sd=leg_fv.sd[-1], value_24h=np.nansum((vol * price)[-DAY:], axis=0),
+                low_own=low_own, high_own=high_own,
             )
         premiums = {
             game.cross_kind(buy, sell): pricing.leg_premium(panel[f"{game.market(buy).leg}_price"][-DAY:],
@@ -875,6 +925,48 @@ class Desk:
         dev = weighted_quantile(leg.dev.T, leg.weight.T, reach if side == "buy" else 1 - reach)
         return dev, self.fv.fair[-1] * np.exp(dev)
 
+    def traded(self, market: str, i: int) -> dict | None:
+        """Where the two ends of one market's trades of item `i` stood lately, in the market's own
+        currency: the hour's lowest executed price, which is what sellers got, and its highest, which
+        is what buyers paid (`_lately`). None where the market traded in too few hours to say.
+
+        These are the published extremes behind a trailing median, which is how the desk may use
+        them: to describe a market and to warn about one. They set no order level."""
+        leg = self.leg_of(market)
+        low, high = float(leg.low_own[i]), float(leg.high_own[i])
+        if not (math.isfinite(low) and math.isfinite(high) and low > 0):
+            return None
+        apart = self.game.two_prices
+        return {"low": _num(low, 4), "high": _num(high, 4), "two_prices": bool(apart and high >= apart * low)}
+
+    def says_two_prices(self, market: str, i: int) -> str | None:
+        """One sentence naming both prices of item `i` in a market that trades at two, else None.
+        Flip plans say it, and so does the advice on an order you recorded there (`App._advise`)."""
+        span = self.traded(market, i)
+        if not (span and span["two_prices"]):
+            return None
+        m = self.game.market(market)
+        return (f"The {m.word} market has two prices here: lately sellers got about "
+                f"{_each(span['low'], m)} each and buyers paid about {_each(span['high'], m)}.")
+
+    def two_prices(self, plan: dict) -> dict:
+        """What each market of a plan traded at, and a sentence when one of them trades at two prices.
+
+        An order rests until someone takes it, so a market has a price sellers get (the best buy
+        order) and a price buyers pay (the best sell order). Where the two are close, the hour's
+        average is a price. Where they are far apart, as in many of PoE 2's thinner markets, the
+        hour's average is whichever side traded more that hour, or a mix of both: a price nobody
+        traded at. A plan's orders are read off hourly averages, so in such a market they can sit far
+        from both prices, on either side of them, and from what the game shows. The plan stays on the
+        board and says so, with both prices."""
+        i = self.panel._by_id[plan["id"]]
+        spans = {market: self.traded(market, i) for market in dict.fromkeys((plan["buy_market"], plan["sell_market"]))}
+        said = [sentence for market in spans if (sentence := self.says_two_prices(market, i))]
+        if said:
+            said.append("This plan's orders are read off hourly averages, which mix the two, "
+                        "so they can be far from both and from the ratio the game shows.")
+        return {"traded": spans, "two_prices": " ".join(said) or None}
+
     def _fit(self, plan: dict, bankroll: float, min_margin: float) -> dict | None:
         """Re-cut a plan's orders to whole numbers a purse of `bankroll` can actually post.
 
@@ -1039,6 +1131,8 @@ class Desk:
                 plan["warning"] = (f"The {high.name} market pays {gap:.0f}x the {low.name} market here; it fills rarely."
                                    if math.isfinite(gap) and gap > OUT_OF_LINE else None)
             plan["slow"] = self._slow(plan)
+            if self.game.two_prices:
+                plan |= self.two_prices(plan)
             del plan["level_profit"]  # chose the patience level; the posted orders' profit is the one shown
             plan["profit_per_hour"] = _num(plan["profit_per_hour"], 4)
             plan["flow_value"] = _num((plan["units_per_hour"] or 0) * (plan["buy"] or 0), 4)
