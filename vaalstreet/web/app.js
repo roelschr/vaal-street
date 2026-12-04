@@ -729,7 +729,10 @@ function replayCell(rp, sales = true) {
   const sold = rp.realized != null && rp.return != null && Math.abs(rp.realized - rp.return) > 0.005 ? `, ${signed0(rp.realized)} already sold` : '';
   const rate = plain(replayRate(rp));
   const detail = `${signed0(rp.return)} in ${R}${rate ? ` (${rate})` : ''}${sold}.${game.vsStore ? ` Holding ${S} made ${signed0(rp.divines)}.` : ''}${sales ? ` ${rp.sales} sale${rp.sales === 1 ? '' : 's'}.` : ''}`;
-  return `<span title="${esc(detail)}">${vs || pct(rp.return, 0)}<div class="muted small">${vs ? `${pct(rp.return, 0)} in ${R}` : game.vsStore ? `${S} ${pct(rp.divines, 0)}` : `in ${R}`}</div></span>`;
+  // Where amounts are counted in Divines the return stands alone: a line under it could only repeat the
+  // currency, which the column's title says, and with three markets the table has no room to spare.
+  const under = vs ? `${pct(rp.return, 0)} in ${R}` : game.vsStore ? `${S} ${pct(rp.divines, 0)}` : '';
+  return `<span title="${esc(detail)}">${vs || pct(rp.return, 0)}${under ? `<div class="muted small">${under}</div>` : ''}</span>`;
 }
 // The stake every replay is measured on: "1,000 Chaos", "5 Divine".
 const replayStake = () => sized(1000).toLocaleString('en-US');
@@ -1414,7 +1417,7 @@ function sellPlan() {
     inner.append(table([
       { h: 'Item', l: 1, f: r => itemCell(r), s: r => r.name },
       { h: 'Units', f: r => itemCount(r.units), s: r => r.units },
-      { h: 'Sell in', l: 1, f: r => r.best ? marketTag(r.best) : `<span class="dim">${esc(r.why)}</span>`, s: r => r.best },
+      { h: 'Sell in', l: 1, f: r => r.best ? marketTag(r.best) : `<div class="wrapcell dim">${esc(r.why)}</div>`, s: r => r.best },  // a reason is a sentence for each market: it wraps
       { h: 'Order', l: 1, f: r => { const m = best(r); return sale(m) + (m && m.off_level < -0.02 ? `<div class="muted small" title="${esc(`The nearest your ${itemCount(r.units)} can state. With so few items, whole numbers cannot state the plan's price exactly. The order asks a little less, never more: an order above the price would not sell at the pace shown`)}">asks ${plainPct(-m.off_level)} under the plan’s price</div>` : ''); }, title: 'The sell order to post: how many items for how much' },
       { h: 'Post', f: r => { const m = best(r); return !m ? '' : `${itemCount(m.units)}${m.left ? `<div class="muted small">${itemCount(m.left)} left over</div>` : ''}`; }, s: r => best(r)?.units, title: 'Units in whole lots of the order; what does not make a whole lot is left over' },
       { h: 'Brings in', f: r => money(best(r)?.value), s: r => best(r)?.value },
