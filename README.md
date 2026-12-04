@@ -227,6 +227,8 @@ The desk reads Path of Exile 2's exchange in the same format, and one code path 
 
 **Counted in Divines.** Every PoE 2 price, value and ledger entry is in Divines, because nothing else there holds still. In Forbidden Rites a Divine cost about 84 Exalted over the first two days, 148 over days 2 to 4, 279 over days 5 to 9 and 445 from day 10 on; a Chaos Orb went from 3.6 Exalted to 51 over the same days. A price in the Exalted or the Chaos market is turned into Divines at that same hour's direct rate between its currency and the Divine. The Exalted is the everyday currency all the same, so the top bar shows amounts in Exalted or in Divines, as it shows Chaos or Divines in PoE 1. An Exalted amount is today's: 100 Exalted last week were worth more than 100 Exalted now, which is why the ledger does not count in them.
 
+A league's first hours are the weak spot of counting in Divines. Almost everything trades for Exalted then, and the Divine's own price comes from one thin market. In both league starts measured, that market traded from the first or the second hour, and from then on the desk priced nearly every item that traded; an hour without a Divine price has no prices at all, and an hour whose Divine price is off moves every price with it.
+
 **Which market is dearer.** As in PoE 1, an item costs more in the market of a bigger coin, but in PoE 2 by far more, because a Divine is hundreds of Exalted. A player who wants a few cheap items and holds Divines pays one for them rather than break it. Measured item by item over the first week of Runes of Aldur (360 items) and of Forbidden Rites (385 items), on items whose two markets both traded in at least 24 hours:
 
 | | Runes of Aldur | Forbidden Rites |
