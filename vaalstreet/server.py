@@ -195,7 +195,7 @@ class App:
         if realm == self._active:
             return self.api_game()
         if self.rehearsal:
-            raise ApiError("End the rehearsal before you switch games.", 409)
+            raise ApiError("Stop the practice to change game.", 409)
         release = self.on(realm)
         was, self._thread.live = getattr(self._thread, "live", False), True
         ready = None
@@ -1535,8 +1535,15 @@ class App:
         return {"running": False, "result": result}
 
     # ---------------------------------------------------------------- icons
-    def icon(self, item_id: str) -> bytes | None:
-        art = (items.load(self.root, self.realm).get(item_id) or {}).get("art")
+    def icon(self, item_id: str, realm: str | None = None) -> bytes | None:
+        """An item's picture in the game the address names, PoE 1 when it names none. Not the game the
+        desk shows: a browser keeps a picture for a week under its address, and the two games draw the
+        Chaos Orb and the Divine Orb differently under one item id, so a window that still shows the
+        other game must not be handed this game's orb under its own address."""
+        realm = realm or DEFAULT
+        if realm not in GAMES:
+            return None
+        art = (items.load(self.root, realm).get(item_id) or {}).get("art")
         if not art:
             return None
         path = icons_dir(self.root) / (art.replace("/", "_") + ".png")
@@ -1687,7 +1694,7 @@ def make_handler(app: App):
                 self._send(200, (export.BOM + text).encode("utf-8"), "text/csv; charset=utf-8",
                            headers={"Content-Disposition": f'attachment; filename="{name}"'})
             elif url.path == "/icon":
-                data = app.icon(q.get("id", ""))
+                data = app.icon(q.get("id", ""), q.get("game"))
                 if data:
                     self._send(200, data, "image/png", "max-age=604800")
                 else:

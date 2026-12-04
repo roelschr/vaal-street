@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import shutil
 import sqlite3
+import urllib.error
+import urllib.parse
 
 import pytest
 from conftest import ITEM, NEW, call
@@ -103,7 +105,7 @@ def test_a_request_finishes_on_the_game_it_began_on(both_root, tmp_path):
 def test_no_switch_during_a_rehearsal_and_an_unknown_game_is_refused(both_server):
     assert call(f"{both_server}/api/rehearsal", {"league": NEW, "start_day": 1})[0] == 200
     status, answer = switch(both_server, "poe2")
-    assert status == 409 and answer["error"] == "End the rehearsal before you switch games."
+    assert status == 409 and answer["error"] == "Stop the practice to change game."
     assert call(f"{both_server}/api/status")[1]["game"] == "poe1"
     assert switch(both_server, "poe3")[0] == 400
 
@@ -185,3 +187,29 @@ def test_a_ledger_made_by_an_earlier_version_opens_as_it_is(tmp_path):
         ledger.add_order("Old", "x", "buy", "exalted", 2, 5, 10)
     table = sqlite3.connect(ledger.path).execute("SELECT sql FROM sqlite_master WHERE name = 'orders'").fetchone()[0]
     assert "'exalted'" not in table, "the old table was left as it was"
+
+
+def test_an_icon_is_the_game_its_address_names_not_the_game_shown(both_server, tmp_path, monkeypatch):
+    """Both games have a Chaos Orb under one item id and draw it differently. A picture has no header to
+    name its game and a browser keeps it for a week, so the address names the game; without one it is
+    PoE 1's, whatever the desk shows."""
+    import urllib.request
+
+    from vaalstreet import items, server
+    from vaalstreet.games import CHAOS
+
+    art, load = {"poe1": "Art/One/Chaos", "poe2": "Art/Two/Chaos"}, items.load
+    monkeypatch.setattr(items, "load", lambda root, realm: load(root, realm) | {CHAOS: {"art": art[realm]}})
+    monkeypatch.setattr(server, "icons_dir", lambda root: tmp_path)  # not the shared archive's folder
+    for realm, path in art.items():  # already on disk, so nothing is asked of the network
+        (tmp_path / (path.replace("/", "_") + ".png")).write_bytes(realm.encode())
+
+    def icon(query: str) -> bytes:
+        with urllib.request.urlopen(f"{both_server}/icon?id={urllib.parse.quote(CHAOS, safe='')}{query}") as response:
+            return response.read()
+
+    for shown in ("poe2", "poe1"):
+        switch(both_server, shown)
+        assert icon("") == b"poe1" and icon("&game=poe2") == b"poe2" and icon("&game=poe1") == b"poe1"
+    with pytest.raises(urllib.error.HTTPError):
+        icon("&game=poe3")
