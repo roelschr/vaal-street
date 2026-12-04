@@ -23,7 +23,31 @@ SOURCES = {
     "poe2": "https://repoe-fork.github.io/poe2/base_items.min.json",
 }
 VERSION = 4  # bump when `build` learns something new; older files on disk are then refreshed
-ICON_URL = "https://web.poecdn.com/image/{art}.png"
+# Where an item's picture is asked for, by its art path. PoE 1's come from GGG's own picture address.
+# That address has only the art PoE 1 also has: of 16 much-traded PoE 2 items tried in December 2026
+# it had 4, and it draws the orbs the two games share as PoE 1 does. So PoE 2's come from poe2db's
+# image host, which keeps PoE 2's art under the same art paths (6 of 6 tried, the Exalted Orb among
+# them). GGG's trade site names pictures too, but GGG's developer rules forbid every endpoint outside
+# its documented API, and none of the documented ones gives pictures, so the desk does not ask it.
+# poe2db states no rule about its pictures either way (read 2026-12-04: its robots.txt keeps
+# crawlers from two kinds of wiki page only, and the image host sends each picture with a
+# year-long, immutable cache header). The desk asks for a picture once, when a page first shows the
+# item, and keeps it in the data directory (`App.icon` in server.py holds the rules).
+ICON_URLS = {
+    "poe1": "https://web.poecdn.com/image/{art}.png",
+    "poe2": "https://cdn.poe2db.tw/image/{art}.webp",
+}
+
+
+def picture_type(data: bytes) -> str | None:
+    """The content type of a picture, read off its first bytes; None for anything that is not a PNG or
+    a WebP. An address in trouble may answer a request for a picture with a page of text and call it
+    a success, and that must be neither kept as a picture nor handed to the page as one."""
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return None
 
 _TAG_CATEGORIES = [
     ("essence", "Essences"),
