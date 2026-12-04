@@ -1424,7 +1424,8 @@ function sellPlan() {
         <label class="f" title="Lines worth less than this at fair value are left out of the plan; the plan says how many and what they are worth">Skip lines worth less than (${game.ref.letter})<input type="number" id="spm" min="0" step="any" value="${esc(min)}" style="width:110px"></label>
         ${about('How to sell it', `<p>Each order asks a price that ${Math.round(d.reach * 100)}% of the last two days’ volume in that market traded at or above, the same levels the flip plans sell at, as a whole-number ratio that the units you hold can fill. Asking less sells faster.</p>
           <p>The time assumes you get your share of the trade at that price (${esc(plainPct(state.share))}, the share set on the Flips page). “Thin market” means that share would not sell it all within the two days the price was read from.</p>
-          <p>With few items, whole numbers cannot always state the price: the order then asks a little less, never more, and says by how much. “Posted…” records the sell order in your Ledger.</p>`)}</div>
+          <p>With few items, whole numbers cannot always state the price: the order then asks a little less, never more, and says by how much. “Posted…” records the sell order in your Ledger.</p>
+          ${poe1() ? '' : '<p>A line marked <b>two prices</b> has a market in which buyers pay at least twice what sellers get. An order there is read off hourly averages, which mix the two, so it can ask far less than buyers pay, and that market can lose to another one for that reason alone. Hover the mark for both prices, and compare with the game.</p>'}`)}</div>
       <div class="kpis" style="margin-bottom:10px">
         <div class="kpi" title="Each planned line sold whole lots at its order, in the market that brings in more"><span>The plan brings in</span><b>${money(t.plan)}</b></div>
         <div class="kpi" title="The planned lines at fair value"><span>Those lines at fair value</span><b>${money(t.planned_worth)}</b></div>
@@ -1439,11 +1440,11 @@ function sellPlan() {
       const m = r.other ? r[r.other] : game.markets.map(k => r[k.key]).find(x => x && x.market !== r.best);
       if (!m) return '';
       if (!m.order) return `${marketTag(m.market)} <span class="dim">${esc(m.why)}</span>`;
-      return `${marketTag(m.market)} ${sale(m)}: ${money(m.value)} in ${takes(m)}${m.left ? ` <span class="dim">· ${itemCount(m.left)} left over</span>` : ''}`;
+      return `${marketTag(m.market)} ${sale(m)}: ${money(m.value)} in ${takes(m)}${m.left ? ` <span class="dim">· ${itemCount(m.left)} left over</span>` : ''}${tradedLines(asPlan(m), 'sell')}`;
     };
     const best = r => r.best ? r[r.best] : null;
     inner.append(table([
-      { h: 'Item', l: 1, f: r => itemCell(r), s: r => r.name },
+      { h: 'Item', l: 1, f: r => itemCell(r, r.two_prices ? `<span class="gold" title="${esc(r.two_prices)}">⚠ two prices</span>` : ''), s: r => r.name },
       { h: 'Units', f: r => itemCount(r.units), s: r => r.units },
       { h: 'Sell in', l: 1, f: r => r.best ? marketTag(r.best) : `<div class="wrapcell dim">${esc(r.why)}</div>`, s: r => r.best },  // a reason is a sentence for each market: it wraps
       { h: 'Order', l: 1, f: r => { const m = best(r); return sale(m) + (m?.order ? tradedLines(asPlan(m), 'sell') : '') + (m && m.off_level < -0.02 ? `<div class="muted small" title="${esc(`The nearest your ${itemCount(r.units)} can state. With so few items, whole numbers cannot state the plan's price exactly. The order asks a little less, never more: an order above the price would not sell at the pace shown`)}">asks ${plainPct(-m.off_level)} under the plan’s price</div>` : ''); }, title: 'The sell order to post: how many items for how much' },
