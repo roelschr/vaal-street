@@ -473,3 +473,27 @@ def test_an_order_is_judged_against_the_plan_it_was_posted_from(tmp_path):
     # The best plan alone, as before this rule: the second plan's own order is told to cancel.
     alone = {o["id"]: o for o in ledger.advise_orders("L", prices, {"orb": {"sell": {"divine": first}}}, bridge)}
     assert alone[at_second]["advice"] == "cancel"
+
+
+def test_a_finished_order_keeps_its_status(tmp_path):
+    """A window a few seconds behind may still show an order's buttons after another window finished
+    it. A cancelled or collected order stays as it was recorded, and a filled order is not cancelled."""
+    ledger = Ledger(tmp_path)
+    collected = ledger.add_order("L", "orb", "buy", "chaos", 9, 1, 4)
+    ledger.fill_order(collected, 4)
+    with pytest.raises(ValueError, match="filled: there is nothing left to cancel"):
+        ledger.set_order_status(collected, "cancelled")
+    assert ledger.order(collected)["status"] == "filled"
+    ledger.set_order_status(collected, "closed")
+    for status in ("cancelled", "closed"):
+        with pytest.raises(ValueError, match="collected already"):
+            ledger.set_order_status(collected, status)
+    assert ledger.order(collected)["status"] == "closed"
+
+    gone = ledger.add_order("L", "orb", "sell", "chaos", 12, 1, 4)
+    ledger.fill_order(gone, 1)  # a part-filled order can still be cancelled: the rest comes off the exchange
+    ledger.set_order_status(gone, "cancelled")
+    for status in ("cancelled", "closed"):
+        with pytest.raises(ValueError, match="cancelled already"):
+            ledger.set_order_status(gone, status)
+    assert ledger.order(gone)["status"] == "cancelled" and len(ledger.trades("L")) == 2

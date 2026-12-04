@@ -146,3 +146,30 @@ def test_the_round_over_the_api(server):
     assert status == 200 and out["done"] == [CARD] and out["round"]["not_recounted"] == 0
     assert {r["id"]: r["units"] for r in out["rows"]} == {ITEM: 10, CARD: 2}
     assert call(f"{server}/api/stash", {"league": NEW, "recount": "maybe", "items": []})[0] == 400
+
+
+def test_an_answer_for_the_rest_is_refused_when_the_round_has_moved(server):
+    """A window answers for "the rest" as it showed them. A snapshot taken in another window in the
+    meantime begins another round, in which every line waits again: the old answer is not for it."""
+    call(f"{server}/api/stash", {"league": NEW, "item": ITEM, "units": 10})
+    call(f"{server}/api/stash", {"league": NEW, "item": CARD, "units": 2})
+    call(f"{server}/api/snapshot", {"league": NEW})
+    call(f"{server}/api/stash", {"league": NEW, "item": ITEM, "units": 10})  # counted again: one line is left
+    shown = call(f"{server}/api/stash_round?league={NEW}")[1]
+    assert [r["id"] for r in shown["stale"]] == [CARD] and shown["snapshot"] is not None
+    # Elsewhere: the rest is kept as it is and a snapshot is taken. Both lines wait to be counted now.
+    assert call(f"{server}/api/snapshot", {"league": NEW, "left": "keep"})[0] == 200
+    now = call(f"{server}/api/stash_round?league={NEW}")[1]
+    assert now["not_recounted"] == 2 and now["snapshot"] != shown["snapshot"]
+    for how in ("remove", "unchanged"):
+        status, out = call(f"{server}/api/stash", {"league": NEW, "recount": how, "items": [CARD],
+                                                   "snapshot": shown["snapshot"]})
+        assert status == 409 and "snapshot was taken" in out["error"]
+    after = call(f"{server}/api/stash_round?league={NEW}")[1]
+    assert after["key"] == now["key"] and after["not_recounted"] == 2, "a refused answer changes nothing"
+    # The same answer for the round the window now shows is taken, and one without a round as before.
+    status, out = call(f"{server}/api/stash", {"league": NEW, "recount": "unchanged", "items": [CARD],
+                                               "snapshot": now["snapshot"]})
+    assert status == 200 and out["done"] == [CARD]
+    status, out = call(f"{server}/api/stash", {"league": NEW, "recount": "remove", "items": [ITEM]})
+    assert status == 200 and out["done"] == [ITEM] and [r["id"] for r in out["rows"]] == [CARD]

@@ -1117,7 +1117,13 @@ class App:
             if body.get("recount"):
                 if body["recount"] not in ("unchanged", "remove") or not isinstance(body.get("items"), list):
                     raise ValueError("recount takes unchanged or remove, and a list of items.")
-                since = wealth.count_round(self.ledger, desk.league)["since"]
+                state = wealth.count_round(self.ledger, desk.league)
+                # "The rest" is the list a window showed. A snapshot taken or deleted since then began
+                # another round, in which other lines wait to be counted, so that answer is not for it.
+                if "snapshot" in body and body["snapshot"] != state["snapshot"]:
+                    raise ApiError("A snapshot was taken or deleted since this window last looked. "
+                                   "Check the list again.", 409)
+                since = state["since"]
                 done = [] if since is None else self.ledger.recount_stash(
                     desk.league, [str(i) for i in body["items"]], since, remove=body["recount"] == "remove")
                 return self.api_stash({"league": desk.league}) | {"was": None, "done": done}
