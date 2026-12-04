@@ -157,13 +157,14 @@ class Costs:
     is a fixed number per item, whatever its price: 35 Gold for a Stacked Deck, 15 for a Chaos Orb,
     250 for a Divine Orb. So:
     - buying 13 Stacked Decks with Chaos costs 13 x 35 = 455 Gold (seen in game, as was one
-      Eldritch Exalted Orb for 525);
+      Eldritch Exalted Orb for 525, and in PoE 2 24 Orbs of Augmentation, 20 Gold each there,
+      bought with Exalted Orbs for 480);
     - selling an item for Chaos is an order that wants Chaos: 15 Gold for every Chaos it asks for.
       Selling for Divines costs 250 for every Divine asked for, which per Chaos of proceeds is far
-      less. This is the rule applied: both orders seen in game were buys. It is assumed until a
+      less. This is the rule applied: every order seen in game was a buy. It is assumed until a
       sell order's Gold is recorded (the ledger then learns the currency's fee from it);
     - a swap of one item for another costs the fee of the item received. Assumed in the same way.
-    Nobody published this rule; it is read off those two orders and what players report. One function,
+    Nobody published this rule; it is read off those three orders and what players report. One function,
     `order`, holds it, so a correction lands in one place.
 
     The fee of a thing comes, in this order, from: your own records (`fees`: item id ->
