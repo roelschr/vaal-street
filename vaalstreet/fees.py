@@ -20,9 +20,10 @@ kept next to the table read from it, so a fix to the reader (`VERSION`) reaches 
 install without asking poedb again.
 
 Rules we follow:
-- One page, and nothing else on the site. poedb's robots.txt (read 2026-11-26) keeps crawlers
-  out of only its edit and edit-history paths. Its privacy page and its disclaimer say nothing
-  about automated readers, for or against, and it offers no API.
+- One page, and no other page of the site. (PoE 2's item pictures come from poe2db's image host,
+  which is another address with rules of its own: see `items.ICON_URLS`.) poedb's robots.txt
+  (read 2026-11-26) keeps crawlers out of only its edit and edit-history paths. Its privacy page
+  and its disclaimer say nothing about automated readers, for or against, and it offers no API.
 - poedb's footer puts its content under CC BY-NC-SA 3.0 (non-commercial, share alike, credit
   required). This project is MIT, so the table is never part of it: it is fetched at run time
   into the user's data directory, like GGG's icons, and never committed, bundled, or written into

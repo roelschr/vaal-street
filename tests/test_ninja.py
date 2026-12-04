@@ -216,7 +216,7 @@ def test_every_outbound_request_names_the_project(tmp_path, fake, monkeypatch):
         items.download(tmp_path, "poe1")
     from vaalstreet.server import App
 
-    monkeypatch.setattr(items, "ICON_URL", fake.url + "/image/{art}.png")
+    monkeypatch.setitem(items.ICON_URLS, "poe1", fake.url + "/image/{art}.png")
     monkeypatch.setattr(items, "load", lambda root, realm: {"x": {"art": "Art/x"}})
     app = App(tmp_path, sync=False)
     assert app.icon("x") is None

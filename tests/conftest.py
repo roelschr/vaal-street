@@ -10,6 +10,7 @@ import threading
 import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
+from pathlib import Path
 
 import pytest
 
@@ -178,6 +179,17 @@ def build_archive(root, hours, scrap: bool = False, divine_slope: float = 0.25):
     items.load.cache_clear()
     ingest(root, log=None)
     return root
+
+
+@pytest.fixture(autouse=True)
+def no_real_picture_address(monkeypatch):
+    """Point both games' picture addresses at a local port nothing listens on, for every test.
+
+    The shared archives name no art, so no test asks for a picture unless it gives an item one; a
+    test that does sets an address of its own (tests/test_icons.py). This makes sure that a test which
+    forgets to can never ask GGG or poe2db."""
+    monkeypatch.setattr(items, "ICON_URLS", {realm: "http://127.0.0.1:9/image/{art}" + Path(url).suffix
+                                             for realm, url in items.ICON_URLS.items()})
 
 
 @pytest.fixture(scope="session", autouse=True)
