@@ -130,8 +130,8 @@ class App:
         book built for the new hour take their place in the same step."""
         con, desks, book = ready or (None, {}, None)
         with self._lock:
-            if self._con is not None:
-                self._con.close()
+            # The old connection is dropped, not closed: a request may still be reading from it, or
+            # from the book built on it. It closes itself when the last of them lets go.
             self._con, self._desks, self._book = con, dict(desks), book
             self._generation += 1
             if self.rehearsal:
