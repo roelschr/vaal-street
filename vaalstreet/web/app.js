@@ -401,27 +401,46 @@ function later(place, promise, draw, waiting) {
   promise.then(v => place.replaceWith(...[draw(v)].flat().filter(Boolean))).catch(err => { place.className = 'empty'; place.textContent = err.message; });
 }
 async function viewDesk(main) {
-  const asked = [api(withLeague('/api/flips', { share: state.share, limit: 40, ...bankQuery() })), api(withLeague('/api/arbitrage', { share: state.share, ...bankQuery() })), api(withLeague('/api/league', { horizon: 7, unit: 'divine' }))];
+  const asked = [api(withLeague('/api/flips', { share: state.share, limit: 40, ...bankQuery() })), api(withLeague('/api/arbitrage', { share: state.share, ...bankQuery() })), api(withLeague('/api/league', { horizon: 7, unit: 'divine' })), api(withLeague('/api/ledger', { share: state.share }))];
   for (const p of asked) p.catch(() => {});  // each failure is shown where its answer would go
   const d = await loadDesk();
   // The four answers usually come together; the others get a moment before the page opens without them.
   await Promise.race([Promise.allSettled(asked), new Promise(done => setTimeout(done, 150))]);
-  const [flipsAsked, setsAsked, leagueAsked] = asked;
+  const [flipsAsked, setsAsked, leagueAsked, ordersAsked] = asked;
   renderTop();
   const s = d.summary, liquid = d.market.filter(r => r.value_24h > 20000 && r.active > 0.8 && r.change_24h != null);
   const movers = [...liquid].sort((x, y) => y.change_24h - x.change_24h);
   main.innerHTML = `${pageHead(`${esc(s.league)} desk`, `<p>What is worth doing this hour, from the exchange’s latest published prices.</p>
       <p>The exchange publishes an hour only after it ends, so the desk is one to two hours behind the game. Check the live ratio in game before you trade.</p>
       <p>Click any row for the item’s chart and flip plans. Star items in Markets to fill the watchlist.</p>`)}
-    <div class="kpis">
-      <div class="kpi"><span>Divine Orb</span><b><i class="ci d big"></i>${fmt(s.bridge)}${CUR.c}</b><i>${pct(s.bridge_change_24h)}</i></div>
-      <div class="kpi"><span>League day</span><b>${s.league_day ?? '–'}</b></div>
-      <div class="kpi"><span>Traded in 24h</span><b>${compactMoney(s.value_24h, s.bridge)}</b></div>
-      <div class="kpi"><span>Items trading</span><b>${s.items}</b></div>
-      <div class="kpi"><span>Latest hour</span><b>${ago(s.as_of + 3600)}</b></div>
-    </div><div class="grid" id="g"></div>`;
+    <div id="mine"></div><div class="grid" id="g"></div>`;
   const g = $('#g', main);
   const place = () => document.createElement('div');
+
+  // Your orders first: what needs you now. The rest of the page is what you could do next. The league,
+  // its day, the Divine price and the age of the latest hour are in the top bar, and not repeated here.
+  ordersAsked.then(led => {
+    const all = led.orders || [], act = needsYou(all), fine = all.length - act.length, mine = $('#mine', main);
+    if (!all.length) return;
+    if (!act.length) {
+      mine.innerHTML = `<p class="muted small" style="margin:0 0 12px">Your ${all.length === 1 ? 'order on the exchange is' : `${all.length} orders on the exchange are`} fine where ${all.length === 1 ? 'it is' : 'they are'}. <a href="#/ledger">Orders →</a></p>`;
+      return;
+    }
+    const acts = orderActions(led);
+    const p = panel(`${act.length} order${act.length === 1 ? ' needs' : 's need'} you`, '', `<span class="muted small">${fine ? `${fine} more ${fine === 1 ? 'is' : 'are'} fine · ` : ''}</span><a href="#/ledger">All orders →</a>`,
+      '<p>The orders you recorded that need something from you now: re-price (with the ratio to post instead), cancel or collect, or check in game because the desk thinks more of it has filled. Click the advice for its reason. The buttons record what you did in game; nothing is sent to the game. The orders that are fine are on the Ledger page.</p>');
+    p.style.marginBottom = '14px';
+    const t = table([
+      { h: 'Item', l: 1, f: r => itemCell({ id: r.item, name: r.name }, `${r.side === 'buy' ? 'buying' : 'selling'} ${ratioWords(r.side, r.item_units, r.currency_units, curWord(r.market === 'divine' ? 'Divine' : 'Chaos'))}`) },
+      { h: 'Filled', f: r => `${fmt(r.filled)} / ${fmt(r.units)}${acts.proposedLine(r)}` },
+      { h: 'Age', f: r => dur(r.age / 3600), title: 'How long this order has stood at its ratio' },
+      { h: 'Advice', l: 1, f: adviceCell },
+      { h: '', f: r => acts.buttons(r, false) },
+    ], act, { onRow: r => openItem(r.item) });
+    adviceRows(t, act);
+    p.addEventListener('click', acts.onClick);
+    p.append(t); mine.append(p);
+  }).catch(err => { $('#mine', main).innerHTML = `<p class="muted small" style="margin:0 0 12px">Your orders: ${esc(err.message)}</p>`; });
 
   const flips = panel(+state.filters.capital > 0 ? `Best flips for ${fmt(+state.filters.capital)}${CUR.c}` : 'Best flips right now', 'c7', '<a href="#/flips">All flips →</a>');
   later(flips.appendChild(place()), flipsAsked, f => table([
@@ -469,6 +488,23 @@ async function viewDesk(main) {
   }, err => g.insertAdjacentHTML('beforeend', `<div class="empty c12">Past leagues: ${esc(err.message)}</div>`));
 }
 
+// A page's search box: the table follows what is typed, once a frame. Escape and the box's own ✕ empty
+// a search box without an "input" event (the browser says "search"), so both are listened to; otherwise
+// the box would be empty and the table still filtered.
+function searchBox(box, f, draw) {
+  const drawSoon = soon(draw);
+  box.oninput = box.onsearch = () => { if (f.q !== box.value) { f.q = box.value; drawSoon(); } };
+}
+// Enter in a page's search box opens the first row of its table: type a name, press Enter, read the chart.
+// The table is drawn first, in case the last key is still waiting for its frame.
+function openFirst(e, main, draw) {
+  if (e.key !== 'Enter') return;
+  e.preventDefault(); draw();
+  const first = $('#tbl tbody tr[data-n]', main); if (!first) return;
+  // Out of the box, as after a click on the row: the next Escape closes the item's panel, and does not
+  // empty the search first.
+  e.target.blur(); first.click();
+}
 async function viewMarkets(main) {
   const d = await loadDesk(); renderTop();
   const f = state.filters, cats = [...new Set(d.market.map(r => r.category))].sort();
@@ -512,8 +548,8 @@ async function viewMarkets(main) {
     });
     $('#tbl', main).replaceChildren(t);
   };
-  const drawSoon = soon(draw);
-  $('#q', main).oninput = e => { f.q = e.target.value; drawSoon(); };
+  searchBox($('#q', main), f, draw);
+  $('#q', main).onkeydown = e => openFirst(e, main, draw);
   $('#cat', main).onchange = e => { f.category = e.target.value; draw(); };
   $('#minv', main).onchange = e => { f.minValue = +e.target.value || 0; draw(); };
   $('#wonly', main).onchange = e => { f.watched = e.target.checked; draw(); };
@@ -594,10 +630,14 @@ async function viewFlips(main) {
       <label class="f" title="Hide plans whose margin is below this">Min. margin (%)<input type="number" id="mm" value="${f.minMargin * 100}" min="0" step="1"></label>
       <label class="f" title="Chaos you can put to work. With it, plans are cut to orders you can post, and a session plan is built">My bankroll (c)<input type="number" id="cap" value="${f.capital}" placeholder="e.g. 5000" min="0" step="1000"></label>
       <label class="f" title="Gold is paid when you post an order. With a budget, the session plan picks the plans that earn the most Chaos an hour while posting their orders once stays within it">Gold to spend this session<input type="number" id="gb" value="${f.goldBudget || ''}" placeholder="optional" min="0" step="1000"></label>
-      <label class="f" title="Gold per item, used only where neither your records nor the fee table know an item’s fee. It never stands in for the Chaos or Divines a sale asks for. Leave empty to say “unknown”">Assumed fee (Gold / item)<input type="number" id="fee" value="${st.assumed_gold_fee ?? ''}" placeholder="unknown" min="0" step="any"></label>
-      <label class="f" title="Your guess of how long one order takes you to post. It sets the Minutes and Per hour of your time columns">Minutes per order<input type="number" id="mpo" value="${st.minutes_per_order}" min="0" step="0.5"></label>
       <label class="f">Rank by<select id="rank">${[['profit', 'Est. / hour'], ['gold', 'Chaos per 1,000 Gold'], ['own', 'Per hour of your time']].map(([k, l]) => `<option value="${k}" ${f.rankBy === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
       <label class="f">Search<input type="search" id="q" value="${esc(f.q)}" placeholder="Item name"></label>
+      <details class="fold" id="guess" ${stored('flipGuesses', '') === '1' ? 'open' : ''}>
+        <summary title="Two guesses of yours that the Gold and time columns use. Click to change them">Your guesses: ${st.assumed_gold_fee == null ? 'no assumed fee' : `${fmt(+st.assumed_gold_fee)} Gold an item where the fee is unknown`}, ${mins(+st.minutes_per_order)} an order</summary>
+        <div class="bar" style="margin:6px 0 0">
+        <label class="f" title="Gold per item, used only where neither your records nor the fee table know an item’s fee. It never stands in for the Chaos or Divines a sale asks for. Leave empty to say “unknown”">Assumed fee (Gold / item)<input type="number" id="fee" value="${st.assumed_gold_fee ?? ''}" placeholder="unknown" min="0" step="any"></label>
+        <label class="f" title="Your guess of how long one order takes you to post. It sets the Minutes and Per hour of your time columns">Minutes per order<input type="number" id="mpo" value="${st.minutes_per_order}" min="0" step="0.5"></label>
+        </div></details>
     </div><div id="plan"></div><section class="panel" id="tbl"></section>`;
   const cols = flipCols(d.orders);
   // The search changes the table alone, so only the table is drawn again while you type.
@@ -646,15 +686,16 @@ async function viewFlips(main) {
   $('#gb', main).onchange = e => { f.goldBudget = localStorage.goldBudget = e.target.value; route(); };
   // A ranking chosen here wins over a column you clicked before.
   $('#rank', main).onchange = e => { f.rankBy = localStorage.flipRank = e.target.value; tableChoice.delete('flips'); draw(); };
-  const setting = (key, value) => api('/api/settings', { [key]: value }).then(route, err => toast(err.message, true));
+  const setting = (key, value) => api('/api/settings', { [key]: value }).then(() => route(), err => toast(err.message, true));
+  $('#guess', main).ontoggle = e => store('flipGuesses', e.target.open ? '1' : '');
   $('#fee', main).onchange = e => setting('assumed_gold_fee', e.target.value);
   $('#mpo', main).onchange = e => setting('minutes_per_order', e.target.value || 1);
   $('#share', main).oninput = e => { $('#shareL', main).textContent = plainPct(+e.target.value); };
   $('#share', main).onchange = e => { state.share = +e.target.value; localStorage.share = state.share; route(); };
   $('#mm', main).onchange = e => { f.minMargin = localStorage.flipMinMargin = (+e.target.value || 0) / 100; route(); };
   $('#cap', main).onchange = e => { f.capital = localStorage.bankroll = e.target.value; route(); };
-  const drawSoon = soon(draw);
-  $('#q', main).oninput = e => { f.q = e.target.value; drawSoon(); };
+  searchBox($('#q', main), f, draw);
+  $('#q', main).onkeydown = e => openFirst(e, main, draw);
   draw(); drawPlan();
 }
 
@@ -1696,6 +1737,101 @@ const exportLink = what => `<a href="${esc(withLeague('/api/export', { what }))}
 // The Ledger is for a trading session: one form records an order you posted or a trade you made, then
 // the orders still to deal with (the screen check's record key adds to them, see watchScreen). What is done (cancelled and
 // collected orders, and the trades) waits behind "Show all", which this browser remembers.
+// The item a typed name means: the name itself, the same name in other capitals, or the one item whose
+// name starts with what was typed, or failing that contains it. Between two candidates the desk never
+// guesses: it names them and asks for more of the name.
+function findItem(text) {
+  const rows = state.market || [], low = text.toLowerCase();
+  const exact = rows.find(r => r.name === text) || rows.find(r => r.name.toLowerCase() === low);
+  if (exact) return exact;
+  if (low.length < 3) return { why: 'Pick an item from the list.' };
+  for (const match of [r => r.name.toLowerCase().startsWith(low), r => r.name.toLowerCase().includes(low)]) {
+    const hits = rows.filter(match);
+    if (hits.length === 1) return hits[0];
+    if (hits.length > 1) return { why: `${hits.length} items match “${text}”: ${hits.slice(0, 3).map(r => r.name).join(', ')}${hits.length > 3 ? ', …' : ''}. Type more of the name.` };
+  }
+  return { why: `No item called “${text}” trades in this league. Pick one from the list.` };
+}
+// What you can record about an order, wherever it is listed: the Ledger's Orders table, the Desk page
+// and the hideout window. Advice that says "collect" or "re-price" is acted on where it is read, not a
+// page away. `d` is the ledger's answer (its orders and what you hold). Every button records what you
+// did in game; nothing is sent to the game.
+function orderActions(d) {
+  const post = async (path, body) => { try { await api(path, { league: state.league, ...body }); route(); } catch (err) { toast(err.message, true); } };
+  // The second half of a flip. A buy order knows the sell order its plan pairs it with (`then_sell`).
+  // What can go on offer is what the ledger holds of the item, less what your open sell orders already
+  // offer, in whole multiples of the sell ratio. `extra` is a fill the page has not drawn yet.
+  const sellAfter = (r, extra = 0) => {
+    const s = r.then_sell; if (!s) return null;
+    const held = (d.held[r.item] || 0) + extra;
+    const offered = d.orders.filter(x => x.item === r.item && x.side === 'sell').reduce((n, x) => n + x.units - x.filled, 0);
+    const free = Math.max(0, held - offered), units = Math.floor(free / s.item_units + 1e-9) * s.item_units;
+    return { item: r.item, name: r.name, side: 'sell', market: s.market, currency: s.currency, currency_units: s.currency_units, item_units: s.item_units, units, free };
+  };
+  // Shown on a buy order while you hold items of it that no sell order offers yet.
+  const sellButton = r => {
+    const s = r.side === 'buy' && r.filled > 0 ? sellAfter(r) : null;
+    if (!s || !(s.units > 0)) return '';
+    const lead = `The plan sells what this order bought at ${s.item_units} for ${s.currency_units} ${s.currency}. You hold ${itemCount(s.free)} that no sell order offers yet.`;
+    return `<button class="btn ghost" data-post="${esc(JSON.stringify({ ...s, lead }))}" title="Posted the plan's sell order for what this order bought? Record it without typing it">Sell order posted…</button>`;
+  };
+  // A re-posted order's past: the ratios it replaced, and the Gold every posting of it cost, since none is refunded.
+  const repostLine = r => {
+    if (!r.earlier?.length) return '';
+    const steps = [...r.earlier.map(e => `${e.item_units} for ${e.currency_units}`), `now ${r.item_units} for ${r.currency_units}`].join(' → ');
+    const gold = r.chain_gold == null ? 'not recorded' : `${r.chain_gold_known ? '' : 'at least '}${Math.round(r.chain_gold).toLocaleString('en-US')}${r.chain_gold_known ? ' in all' : ''}`;
+    const why = `Gold is not refunded when you cancel, so every posting of this order paid it again.${r.chain_gold_known ? '' : ' Some postings have no Gold recorded, so the real sum is higher.'}`;
+    const short = r.chain_gold == null ? 'Gold not recorded' : `${r.chain_gold_known ? '' : 'at least '}${Math.round(r.chain_gold).toLocaleString('en-US')} Gold${r.chain_gold_known ? ' in all' : ''}`;
+    return `<div class="muted small">${steps} · <span title="${esc(`Gold on posting: ${gold}. ${why}`)}">${short}</span></div>`;
+  };
+  // The desk cannot see fills, but it can guess them: its share of what traded through the order's
+  // price since it was posted, in whole lots. Only a proposal: "Filled…" starts from it, and you confirm.
+  const proposedLine = r => {
+    if (!(r.proposed_fill > 0)) return '';
+    const why = `About ${itemCount(r.traded_through)} traded at or beyond your price since you posted this order. At ${plainPct(r.fill_share, 1)} of that (the share set on the Flips page), in whole lots of ${r.item_units}, about ${itemCount(r.likely_filled)} would have filled; you recorded ${itemCount(r.filled)}. The desk's prices are one to two hours behind the game, and it cannot see your fills: check the order in game before you record anything.`;
+    return `<div class="muted small" title="${esc(why)}">≈ ${itemCount(r.proposed_fill)} more may have filled</div>`;
+  };
+  // Re-pricing is cancel and post again in game. This records both at once: the old order is marked
+  // cancelled and the new one points back at it. The plan's ratio is filled in, but you may have posted another.
+  const repostButton = r => {
+    if (r.advice !== 're-price' || !r.suggest) return '';
+    const currency = r.market === 'divine' ? 'Divine' : 'Chaos', left = r.units - r.filled;
+    const ask = { item: r.item, name: r.name, side: r.side, market: r.market, currency, currency_units: r.suggest.currency_units, item_units: r.suggest.item_units, units: left, editable: true,
+      title: 'Order you re-posted', extra: { repost: r.id },
+      lead: `Recording this marks your order at ${ratioWords(r.side, r.item_units, r.currency_units, currency)} as cancelled, and records the new one in its place. Change the ratio if you posted another one.` };
+    return `<button class="btn ghost" data-post="${esc(JSON.stringify(ask))}" title="Cancelled this order in game and posted it again? Record both in one step">Re-posted…</button>`;
+  };
+  const delButton = r => `<button class="btn ghost" data-delorder="${r.id}" title="Delete this order from the ledger, for one recorded by mistake. Its fills stay as trades">✕</button>`;
+  // The buttons of one order. `full` adds ✕, which deletes an order recorded by mistake: the Ledger's own.
+  const buttons = (r, full = true) => `<div class="acts">${r.status === 'filled'
+    ? `<button class="btn ghost" data-close="${r.id}" title="You took the proceeds from the exchange">Collected</button>`
+    : `<button class="btn ghost" data-fill="${r.id}" data-left="${r.proposed_fill > 0 ? r.proposed_fill : r.units - r.filled}" title="Record a fill; the matching trade is added">Filled…</button>${repostButton(r)}<button class="btn ghost" data-cancel="${r.id}" title="You cancelled it in game">Cancel</button>`}${sellButton(r)}${full ? delButton(r) : ''}</div>`;
+  const onClick = async e => {
+    const b = e.target.closest('button'); if (!b || b.dataset.why) return;
+    if (b.dataset.close) post('/api/order', { id: +b.dataset.close, status: 'closed' });
+    if (b.dataset.cancel) post('/api/order', { id: +b.dataset.cancel, status: 'cancelled' });
+    if (b.dataset.delorder) post('/api/order', { delete: +b.dataset.delorder });
+    if (b.dataset.fill) {
+      const row = d.orders.find(r => r.id === +b.dataset.fill);
+      const n = await askLine(`Filled: ${row.name}`, 'How many items filled?', b.dataset.left, { number: true, button: 'Record',
+        note: `Your order ${row.side === 'buy' ? 'buying' : 'selling'} at ${ratioWords(row.side, row.item_units, row.currency_units, row.market === 'divine' ? 'Divine' : 'Chaos')}. The matching trade is added to your Ledger.` });
+      if (n != null && !(+n > 0)) toast('Nothing recorded: a fill needs a count above zero.', true);
+      if (+n > 0) api('/api/order', { league: state.league, fill: +b.dataset.fill, units: +n }).then(a => {
+        route();
+        // A buy just filled: offer the plan's sell order for what is now held, ready to record.
+        const s = row?.side === 'buy' && a.trade ? sellAfter(row, +n) : null;
+        if (s && s.units > 0) askPosted({ ...s, lead: `Your buy order filled. The plan sells these at ${s.item_units} for ${s.currency_units} ${s.currency}: post that in game, then record it here. You hold ${itemCount(s.free)} that no sell order offers yet. Close this to decide later; the order keeps a "Sell order posted…" button.` });
+        else if (s) toast(`The plan sells ${row.name} ${s.item_units} at a time, and you hold ${itemCount(s.free)} not yet on offer: not enough for one sell order.`);
+      }, err => toast(err.message, true));
+    }
+  };
+  return { post, buttons, onClick, repostLine, proposedLine, delButton };
+}
+// The orders that need something from you: the ones with advice to act on, and the ones the desk
+// thinks have filled further, which you check in game and record. One rule for the Desk page and the
+// hideout window, so neither calls an order fine that the Ledger marks "may have filled".
+const needsYou = orders => orders.filter(r => r.advice !== 'keep' || r.proposed_fill > 0);
+
 async function viewLedger(main) {
   if (!state.summary) await loadDesk();
   const d = await api(withLeague('/api/ledger', { share: state.share }));
@@ -1834,10 +1970,12 @@ async function viewLedger(main) {
   form.onsubmit = async e => {
     e.preventDefault();
     if (form.dataset.busy) return;  // a second Enter while the first is on its way must not record twice
-    const name = f.what.value.trim();
+    const typed = f.what.value.trim();
     // An edited trade keeps its item without a lookup, so an item that no longer trades can still be corrected.
-    const item = editing && name === editing.name ? editing.item : state.market.find(r => r.name === name)?.id;
-    if (!item) return toast('Pick an item from the list.', true);
+    const found = editing && typed === editing.name ? { id: editing.item, name: typed } : findItem(typed);
+    if (!found.id) return toast(found.why, true);
+    const item = found.id, name = found.name;
+    f.what.value = name;  // what the desk took the typed name for
     const units = +f.units.value, iu = +f.iu.value, cu = +f.cu.value;
     const price = last === 'amounts' && iu > 0 && cu > 0 ? cu / iu : +f.price.value;
     let body, done;
@@ -1855,94 +1993,37 @@ async function viewLedger(main) {
       done = a => toast(`Recorded: ${side === 'buy' ? 'bought' : 'sold'} ${itemCount(units)} ${name} at ${fmt(a.trade.price)} Chaos each${market === 'divine' ? ` (${fmt(price)} Divine each at today's Divine price)` : ''}.`);
     }
     const path = body.path || '/api/trade'; delete body.path;
+    // Enter in a field recorded this: the hands are on the keys, so the next record starts in the item
+    // field of the emptied form. A click on the button leaves the focus alone, and with it the page's keys.
+    const typing = !editing && form.contains(document.activeElement) && document.activeElement.matches('input');
     form.dataset.busy = '1';
-    try { done(await api(path, { league: state.league, ...body })); route(); }
+    try {
+      done(await api(path, { league: state.league, ...body }));
+      await route();
+      if (typing) $('#rform [name=what]')?.focus();
+    }
     catch (err) { toast(err.message, true); }
     finally { delete form.dataset.busy; }
   };
   draw();
 
-  const post = async (path, body) => { try { await api(path, { league: state.league, ...body }); route(); } catch (err) { toast(err.message, true); } };
+  const acts = orderActions(d), { post, delButton } = acts;
   const ord = panel('Orders', 'c12', '', `<p>The orders still on the exchange, newest first. Advice compares each with its own market’s price now and with where the flip plan would post it: <b>Keep</b>, <b>Re-price</b> (with the ratio to post instead), <b>Cancel</b> (it pays more, or asks less, than its market) or <b>Collect</b> once filled. Click the advice for its reason.</p>
     <ul><li><b>Filled…</b> records a fill and adds its trade, starting from what the desk guesses has filled. The desk cannot see your fills: check in game.</li>
     <li><b>Re-posted…</b> records a re-price in one step: the old order cancelled, the new one in its place.</li>
     <li>Gold is not refunded on cancel, so a re-post pays the fee again. When your fee is known, an order is re-priced only when it is more than 8% off the plan.</li>
     <li>✕ deletes an order recorded by mistake; its fills stay as trades.</li></ul>`);
-  // The second half of a flip. A buy order knows the sell order its plan pairs it with (`then_sell`).
-  // What can go on offer is what the ledger holds of the item, less what your open sell orders already
-  // offer, in whole multiples of the sell ratio. `extra` is a fill the page has not drawn yet.
-  const sellAfter = (r, extra = 0) => {
-    const s = r.then_sell; if (!s) return null;
-    const held = (d.held[r.item] || 0) + extra;
-    const offered = d.orders.filter(x => x.item === r.item && x.side === 'sell').reduce((n, x) => n + x.units - x.filled, 0);
-    const free = Math.max(0, held - offered), units = Math.floor(free / s.item_units + 1e-9) * s.item_units;
-    return { item: r.item, name: r.name, side: 'sell', market: s.market, currency: s.currency, currency_units: s.currency_units, item_units: s.item_units, units, free };
-  };
-  // Shown on a buy order while you hold items of it that no sell order offers yet.
-  const sellButton = r => {
-    const s = r.side === 'buy' && r.filled > 0 ? sellAfter(r) : null;
-    if (!s || !(s.units > 0)) return '';
-    const lead = `The plan sells what this order bought at ${s.item_units} for ${s.currency_units} ${s.currency}. You hold ${itemCount(s.free)} that no sell order offers yet.`;
-    return `<button class="btn ghost" data-post="${esc(JSON.stringify({ ...s, lead }))}" title="Posted the plan's sell order for what this order bought? Record it without typing it">Sell order posted…</button>`;
-  };
-  // A re-posted order's past: the ratios it replaced, and the Gold every posting of it cost, since none is refunded.
-  const repostLine = r => {
-    if (!r.earlier?.length) return '';
-    const steps = [...r.earlier.map(e => `${e.item_units} for ${e.currency_units}`), `now ${r.item_units} for ${r.currency_units}`].join(' → ');
-    const gold = r.chain_gold == null ? 'not recorded' : `${r.chain_gold_known ? '' : 'at least '}${Math.round(r.chain_gold).toLocaleString('en-US')}${r.chain_gold_known ? ' in all' : ''}`;
-    const why = `Gold is not refunded when you cancel, so every posting of this order paid it again.${r.chain_gold_known ? '' : ' Some postings have no Gold recorded, so the real sum is higher.'}`;
-    const short = r.chain_gold == null ? 'Gold not recorded' : `${r.chain_gold_known ? '' : 'at least '}${Math.round(r.chain_gold).toLocaleString('en-US')} Gold${r.chain_gold_known ? ' in all' : ''}`;
-    return `<div class="muted small">${steps} · <span title="${esc(`Gold on posting: ${gold}. ${why}`)}">${short}</span></div>`;
-  };
-  // The desk cannot see fills, but it can guess them: its share of what traded through the order's
-  // price since it was posted, in whole lots. Only a proposal: "Filled…" starts from it, and you confirm.
-  const proposedLine = r => {
-    if (!(r.proposed_fill > 0)) return '';
-    const why = `About ${itemCount(r.traded_through)} traded at or beyond your price since you posted this order. At ${plainPct(r.fill_share, 1)} of that (the share set on the Flips page), in whole lots of ${r.item_units}, about ${itemCount(r.likely_filled)} would have filled; you recorded ${itemCount(r.filled)}. The desk's prices are one to two hours behind the game, and it cannot see your fills: check the order in game before you record anything.`;
-    return `<div class="muted small" title="${esc(why)}">≈ ${itemCount(r.proposed_fill)} more may have filled</div>`;
-  };
-  // Re-pricing is cancel and post again in game. This records both at once: the old order is marked
-  // cancelled and the new one points back at it. The plan's ratio is filled in, but you may have posted another.
-  const repostButton = r => {
-    if (r.advice !== 're-price' || !r.suggest) return '';
-    const currency = r.market === 'divine' ? 'Divine' : 'Chaos', left = r.units - r.filled;
-    const ask = { item: r.item, name: r.name, side: r.side, market: r.market, currency, currency_units: r.suggest.currency_units, item_units: r.suggest.item_units, units: left, editable: true,
-      title: 'Order you re-posted', extra: { repost: r.id },
-      lead: `Recording this marks your order at ${ratioWords(r.side, r.item_units, r.currency_units, currency)} as cancelled, and records the new one in its place. Change the ratio if you posted another one.` };
-    return `<button class="btn ghost" data-post="${esc(JSON.stringify(ask))}" title="Cancelled this order in game and posted it again? Record both in one step">Re-posted…</button>`;
-  };
-  const delButton = r => `<button class="btn ghost" data-delorder="${r.id}" title="Delete this order from the ledger, for one recorded by mistake. Its fills stay as trades">✕</button>`;
   const ot = table([
     { h: 'Item', l: 1, f: r => esc(r.name) }, { h: 'Side', l: 1, f: r => r.side === 'buy' ? 'Buying' : 'Selling' },
-    { h: 'Ratio', l: 1, f: r => `${r.item_units} for ${r.currency_units} ${curWord(r.market === 'divine' ? 'Divine' : 'Chaos')}${repostLine(r)}` },
+    { h: 'Ratio', l: 1, f: r => `${r.item_units} for ${r.currency_units} ${curWord(r.market === 'divine' ? 'Divine' : 'Chaos')}${acts.repostLine(r)}` },
     { h: 'Age', f: r => `<span title="How long this order has stood at its ratio">${dur(r.age / 3600)}</span>${r.listed != null ? `<div class="muted small" title="Counted from the first order you re-posted into this one">listed ${dur(r.listed / 3600)} in all</div>` : ''}`, s: r => r.age, title: 'How long each order has stood at its ratio, by the desk’s clock. Click to put the oldest first' },
-    { h: 'Each', f: r => money(r.price) }, { h: 'Filled', f: r => `${fmt(r.filled)} / ${fmt(r.units)}${proposedLine(r)}` },
+    { h: 'Each', f: r => money(r.price) }, { h: 'Filled', f: r => `${fmt(r.filled)} / ${fmt(r.units)}${acts.proposedLine(r)}` },
     { h: 'Gold', f: r => r.gold == null ? '–' : fmt(r.gold) },
     { h: 'Advice', l: 1, f: adviceCell },
-    { h: '', f: r => `<div class="acts">${r.status === 'filled'
-      ? `<button class="btn ghost" data-close="${r.id}" title="You took the proceeds from the exchange">Collected</button>`
-      : `<button class="btn ghost" data-fill="${r.id}" data-left="${r.proposed_fill > 0 ? r.proposed_fill : r.units - r.filled}" title="Record a fill; the matching trade is added">Filled…</button>${repostButton(r)}<button class="btn ghost" data-cancel="${r.id}" title="You cancelled it in game">Cancel</button>`}${sellButton(r)}${delButton(r)}</div>` },
+    { h: '', f: r => acts.buttons(r) },
   ], d.orders, { empty: 'No order to deal with. Record the orders you post, and the desk says which to keep, re-price, cancel or collect.' });
   adviceRows(ot, d.orders);
-  ord.addEventListener('click', async e => {
-    const b = e.target.closest('button'); if (!b || b.dataset.why) return;
-    if (b.dataset.close) post('/api/order', { id: +b.dataset.close, status: 'closed' });
-    if (b.dataset.cancel) post('/api/order', { id: +b.dataset.cancel, status: 'cancelled' });
-    if (b.dataset.delorder) post('/api/order', { delete: +b.dataset.delorder });
-    if (b.dataset.fill) {
-      const row = d.orders.find(r => r.id === +b.dataset.fill);
-      const n = await askLine(`Filled: ${row.name}`, 'How many items filled?', b.dataset.left, { number: true, button: 'Record',
-        note: `Your order ${row.side === 'buy' ? 'buying' : 'selling'} at ${ratioWords(row.side, row.item_units, row.currency_units, row.market === 'divine' ? 'Divine' : 'Chaos')}. The matching trade is added to your Ledger.` });
-      if (n != null && !(+n > 0)) toast('Nothing recorded: a fill needs a count above zero.', true);
-      if (+n > 0) api('/api/order', { league: state.league, fill: +b.dataset.fill, units: +n }).then(a => {
-        route();
-        // A buy just filled: offer the plan's sell order for what is now held, ready to record.
-        const s = row?.side === 'buy' && a.trade ? sellAfter(row, +n) : null;
-        if (s && s.units > 0) askPosted({ ...s, lead: `Your buy order filled. The plan sells these at ${s.item_units} for ${s.currency_units} ${s.currency}: post that in game, then record it here. You hold ${itemCount(s.free)} that no sell order offers yet. Close this to decide later; the order keeps a "Sell order posted…" button.` });
-        else if (s) toast(`The plan sells ${row.name} ${s.item_units} at a time, and you hold ${itemCount(s.free)} not yet on offer: not enough for one sell order.`);
-      }, err => toast(err.message, true));
-    }
-  });
+  ord.addEventListener('click', acts.onClick);
   ord.append(ot);
 
   // History: what is done. Hidden until you ask for it, and remembered.
@@ -2167,7 +2248,7 @@ const TOUR = [
     <p>Two things to know before you trade:</p><ul>
     <li>The desk is one to two hours behind the game: an hour’s prices come out only after it ends. Check the live ratio in game before you commit.</li>
     <li>Flips are <b>resting orders</b>: you post a buy below the market and an offer above it, then wait for other players. A round usually takes hours, not minutes.</li></ul>` },
-  { page: 'desk', title: 'Desk', body: `<p>The hour at a glance: the Divine price, the best flips, sets worth completing, what moved, and your watchlist.</p>
+  { page: 'desk', title: 'Desk', body: `<p>The hour at a glance: your orders that need something from you, the best flips, sets worth completing, what moved, and your watchlist.</p>
     <p>The top bar shows the league, its day, and how old the latest hour is. Switch prices between Chaos and Divine there. Every price shows its orb: a copper ring is Chaos, a blue ring is Divine.</p>` },
   { page: 'markets', title: 'Markets', body: `<p>Every traded item with its fair value and how sure the model is (±%). Most items have a Chaos market and a Divine market, and they pay different prices.</p>
     <p>Click an item for its chart and its flip plans. Star it to put it on your watchlist and in the hideout window. Press <kbd>/</kbd> to search.</p>` },
@@ -2400,22 +2481,24 @@ function fold(p, key, shut = false) {
 // and a short list of plans, each closable. While it is open, Ctrl+C in game counts stacks (see watchScreen). Details live on the desk's own pages.
 const HO_LIQUID = [[0, 'any'], [20, '20+'], [100, '100+'], [500, '500+']];
 async function viewHideout(main) {
-  const [d, f, led] = await Promise.all([loadDesk(), api(withLeague('/api/flips', { share: state.share, ...bankQuery() })), api(withLeague('/api/ledger'))]);
+  const [d, f, led] = await Promise.all([loadDesk(), api(withLeague('/api/flips', { share: state.share, ...bankQuery() })), api(withLeague('/api/ledger', { share: state.share }))]);
   const s = d.summary, watched = d.market.filter(r => r.watched);
   main.innerHTML = `<div class="hotop"><div class="kpi"><span>${esc(s.league)}${s.league_day == null ? '' : ' · day ' + s.league_day} · ${state.practice ? 'practice' : ago(s.as_of + 3600)}</span><b data-divfrac role="button" tabindex="0" title="Parts of a Divine in Chaos, and a converter">Divine ${fmt(s.bridge)}${CUR.c}</b><i>${pct(s.bridge_change_24h)}</i></div></div>`;
 
   // Orders: the ones that need something from you first; the rest are counted, not listed.
-  const orders = led.orders || [], act = orders.filter(r => r.advice !== 'keep'), fine = orders.length - act.length;
-  const op = panel('Your orders', '', `<span class="muted small">${orders.length ? `${act.length} to act on · ${fine} fine` : 'none recorded'}</span>`, '<p>The orders you recorded that need something from you: re-price, cancel or collect. Click the advice for its reason. The ones that are fine are only counted. Record fills and cancels on the Ledger page.</p>');
+  const orders = led.orders || [], act = needsYou(orders), fine = orders.length - act.length;
+  const op = panel('Your orders', '', `<span class="muted small">${orders.length ? `${act.length} to act on · ${fine} fine` : 'none recorded'}</span>`, '<p>The orders you recorded that need something from you: re-price, cancel or collect, or check in game because the desk thinks more of it has filled. Click the advice for its reason. The buttons record what you did in game (a fill, a re-price, a cancel, or that you collected); nothing is sent to the game. The orders that are fine are only counted.</p>');
+  const acts = orderActions(led);
   op.insertAdjacentHTML('beforeend', `<div class="body small hoorders">${act.map(r => `<div class="hoo"><div><b>${esc(r.name)}</b> <span class="muted">${r.side === 'buy' ? 'buying' : 'selling'} ${esc(ratioWords(r.side, r.item_units, r.currency_units, r.market === 'divine' ? 'Divine' : 'Chaos'))} · ${itemCount(r.filled)} of ${itemCount(r.units)} filled</span></div>
       <div>${adviceWord(r)}${r.suggest ? ` <span class="muted">→ ${ratioWords(r.side, r.suggest.item_units, r.suggest.currency_units, curWord(r.market === 'divine' ? 'Divine' : 'Chaos'))}</span>` : ''}</div>
-      <div class="muted why" hidden>${esc(adviceWhy(r))}</div></div>`).join('')
+      <div class="muted why" hidden>${esc(adviceWhy(r))}</div>${acts.proposedLine(r)}${acts.buttons(r, false)}</div>`).join('')
     || `<p class="muted" style="margin:0">${orders.length ? 'Nothing to do: every order you recorded is fine where it is.' : 'Record an order with the screen check’s record key, or “Posted…” on a plan, and the desk says here when to re-price, cancel or collect it.'}</p>`}</div>`);
   op.addEventListener('click', e => {
     const b = e.target.closest('[data-why]'); if (!b) return;
     const why = b.closest('.hoo').querySelector('.why'), on = why.hidden;
     why.hidden = !on; b.setAttribute('aria-expanded', on); b.lastElementChild.textContent = on ? ' ▾' : ' ▸';
   });
+  op.addEventListener('click', acts.onClick);
 
   // Flips: a short list, by margin unless you ask for Chaos an hour, and only plans with enough volume.
   const fp = panel('Flips', '');
@@ -2463,7 +2546,7 @@ async function openHideout() {
 
 // ------------------------------------------------------------------- router
 const VIEWS = { desk: viewDesk, markets: viewMarkets, flips: viewFlips, arbitrage: viewArbitrage, league: viewLeague, ledger: viewLedger, stash: viewStash };
-let routing = 0;
+let routing = 0, shownView = null;
 // Draw the page the address names. Each draw is a turn. A turn draws into an element that is not on the
 // page yet, and takes the place of what is shown only if no newer turn began meanwhile: a slow answer
 // for a page you already left can then never cover the page you went to, and what you see stays
@@ -2502,7 +2585,8 @@ async function route(opts) {
   const shown = $('#main'), scroll = toTop ? 0 : shown.scrollTop, at = document.activeElement;
   if (aboutFrom && shown.contains(aboutFrom)) closeAbout();  // its button is about to be replaced
   // The field you were in is drawn again; stay in it (a change of the bankroll redraws the page while you tab on).
-  const field = at && at.id && shown.contains(at) && at.matches('input,select,textarea') ? at.id : null;
+  const field = view === shownView && at && at.id && shown.contains(at) && at.matches('input,select,textarea') ? at.id : null;
+  shownView = view;
   stage.className = shown.className;
   shown.replaceWith(stage);
   stage.scrollTop = scroll;
