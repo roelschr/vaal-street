@@ -815,7 +815,10 @@ class App:
         # Filter by market before any cut. The Flips page re-ranks and searches the whole list itself, so a
         # cut to the most profitable plans would hide plans that rank high by Gold or match a search.
         kind = q.get("kind", "all")
-        plans = [p for p in plans if kind == "all" or p["kind"] == kind]
+        # "cross" is every plan that buys in one market and sells in another: PoE 1 has one such kind,
+        # PoE 2 three, each with a name of its own as well.
+        plans = [p for p in plans if kind == "all" or p["kind"] == kind
+                 or (kind == "cross" and p["buy_market"] != p["sell_market"])]
         limit = int(q["limit"]) if q.get("limit") else None
         out = {"summary": desk.summary(), "flips": plans[:limit], "settings": self.settings(),
                "orders": self._posted(desk.league)}
