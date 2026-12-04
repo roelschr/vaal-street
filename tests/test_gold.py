@@ -6,6 +6,7 @@ import pytest
 
 from conftest import ITEM, NEW
 from vaalstreet.desk import Costs, Desk, session_plan, whole_trip
+from vaalstreet.games import EXALTED, POE2
 from vaalstreet.ingest import CHAOS, DIVINE
 
 
@@ -66,6 +67,15 @@ def test_an_order_pays_for_what_it_wants():
     assert costs.posted("deck", "sell", "chaos", 20, 3.5) == 20 * 3.5 * 15
     assert costs.posted("deck", "sell", "divine", 49, 1 / 49) == pytest.approx(250)
     assert Costs().posted("deck", "sell", "divine", 49, 1 / 49) is None
+
+    # The buy order read off PoE 2 on 4 December 2026: 24 Orbs of Augmentation wanted for 20 Exalted
+    # Orbs cost 480 Gold, at the fees poe2db lists (an Orb of Augmentation 20, an Exalted Orb 120).
+    # It paid for what it wanted, as in PoE 1, and not for what it gave (20 x 120 = 2,400).
+    there = Costs(table={"augmentation": 20.0, EXALTED: 120.0}, ref=POE2.ref.item,
+                  currencies={m.key: m.item for m in POE2.markets})
+    assert there.order("augmentation", 24)[0] == 480
+    assert there.posted("augmentation", "buy", "exalted", 24, 20 / 24) == 480
+    assert there.posted("augmentation", "sell", "exalted", 24, 20 / 24) == pytest.approx(20 * 120)  # assumed
 
     # Known answer for one deck flipped: 35 Gold to buy it. Sold 2 for 7 Chaos, the sell order wants
     # 3.5 Chaos: 52.5 Gold. Sold 49 for 1 Divine, it wants 1/49 Divine: about 5.1 Gold.
