@@ -1463,7 +1463,9 @@ class Desk:
         for how, stop in ({} if chaos_only else stops).items():
             b, unit = self.leg_of(how), self.rate(how)
             for i, item_id in enumerate(self.panel.items):
-                if item_id in (ref, stop) or not (self._quotable(b, i) and self._quotable(r, i)):
+                # A currency is where a path stops, never an item on it: a path that began at one
+                # would be a cross flip paid for in a roundabout way.
+                if item_id in game.currencies or not (self._quotable(b, i) and self._quotable(r, i)):
                     continue
                 price = float(b.fair[-1, i])  # reference currency per unit through this market
                 value = float(b.flow[i]) * DAY * price
