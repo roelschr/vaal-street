@@ -22,7 +22,7 @@ SOURCES = {
     "poe1": "https://repoe-fork.github.io/base_items.min.json",
     "poe2": "https://repoe-fork.github.io/poe2/base_items.min.json",
 }
-VERSION = 3  # bump when `build` learns something new; older files on disk are then refreshed
+VERSION = 4  # bump when `build` learns something new; older files on disk are then refreshed
 ICON_URL = "https://web.poecdn.com/image/{art}.png"
 
 _TAG_CATEGORIES = [
@@ -50,6 +50,11 @@ _NAME_CATEGORIES = [
     (re.compile(r"Delirium Orb$"), "Delirium"),
     (re.compile(r"\bIncubator$"), "Incubators"),
 ]
+# Path of Exile 2's exchange trades things PoE 1's does not: what goes into an item's sockets (runes,
+# soul cores, idols and a few others, all of one class) and gems, uncut ones and the lineage supports.
+_GEM_CLASSES = ("Support Skill Gem", "Active Skill Gem", "UncutSkillGemStackable", "UncutSupportGemStackable",
+                "UncutReservationGemStackable")
+_SOCKETED = [(re.compile(r"\bRune\b"), "Runes"), (re.compile(r"\bSoul Core\b"), "Soul Cores"), (re.compile(r"\bIdol\b"), "Idols")]
 _REWARD = re.compile(r"\{(?:(\d+)x )?([^{}]+)\}")
 
 
@@ -62,8 +67,15 @@ def categorize(item_id: str, name: str, item_class: str | None, tags: list[str])
     for pattern, category in _NAME_CATEGORIES:
         if pattern.search(name):
             return category
-    if item_class in ("MapFragment", "VaultKey", "Breachstone", "MiscMapItem") or "/MapFragments/" in item_id:
+    if item_class in ("MapFragment", "VaultKey", "Breachstone", "MiscMapItem", "PinnacleKeyStackable",
+                      "PinnacleKey_OLD") or "/MapFragments/" in item_id:
         return "Fragments"
+    if item_class == "SoulCore":
+        return next((category for pattern, category in _SOCKETED if pattern.search(name)), "Augments")
+    if item_class in _GEM_CLASSES:
+        return "Gems"
+    if item_class == "Omen":
+        return "Omens"
     return "Currency"
 
 
@@ -187,7 +199,8 @@ def _add_recipes(out: dict[str, dict]) -> None:
                 if match and reward.format(match[1]) in names:
                     entry["set"] = {"need": entry["stack"], "gives": 1, "reward": reward.format(match[1]), "how": "stack"}
                     break
-    # Shards: 20 make the orb they are named after.
+    # Shards: a full stack makes the orb they are named after. That is 20 in PoE 1 and 10 in PoE 2,
+    # and 20 where the export gives a shard no stack size.
     by_name = {entry["name"]: item_id for item_id, entry in out.items() if "/Currency/" in item_id}
     for item_id, entry in out.items():
         if entry["category"] != "Shards" or not entry["name"].endswith(" Shard"):
@@ -195,7 +208,7 @@ def _add_recipes(out: dict[str, dict]) -> None:
         stem = entry["name"][: -len(" Shard")]
         for target in (f"{stem} Orb", f"Orb of {stem}", f"{stem} of Kalandra", f"{stem}'s Orb"):
             if target in by_name:
-                entry["set"] = {"need": 20, "gives": 1, "reward": target}
+                entry["set"] = {"need": entry.get("stack") or 20, "gives": 1, "reward": target}
                 break
 
 
