@@ -1592,8 +1592,9 @@ class Desk:
                 "buy": _num(start[0]), "sell": _num(end[1]), "edge": _num(edge, 4),
                 # The markets the first item is bought in and the last item sold in, and the Divine's price.
                 "buy_market": start[5], "sell_market": end[4],
-                # What one unit of each market's currency is worth; `divine_price` is the Divine's.
-                "divine_price": _num(self.store_rate), "rates": self.rates,
+                # What a Divine is worth. (`rates` above are the path's own, one per swap; what each
+                # currency is worth is in the desk's summary.)
+                "divine_price": _num(self.store_rate),
                 "value_24h": _num(value), "hours": int(hours),
                 # Orders already waiting on the other side of the thinnest swap, at the latest hour's low point.
                 "resting_value": _num(resting, 4),
