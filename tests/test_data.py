@@ -153,6 +153,25 @@ def test_item_metadata_reads_sets_and_categories():
     assert items.fallback_name("Metadata/Items/Currency/CurrencyRerollRare") == "Reroll Rare"
 
 
+def test_poe2s_items_get_their_own_categories_and_ten_shards_make_an_orb():
+    """PoE 2's shards stack to 10, and a full stack makes the orb. What goes into sockets is one class
+    in the export, told apart by name; gems and the omens not named "Omen of" are known by class."""
+    def item(name, item_class="StackableCurrency", stack=None, tags=()):
+        return {"name": name, "item_class": item_class, "tags": list(tags), "properties": {"stack_size": stack} if stack else {}}
+
+    meta = items.build({
+        "Metadata/Items/Currency/CurrencyUpgradeMagicToRareShard": item("Regal Shard", stack=10, tags=["currency_shard"]),
+        "Metadata/Items/Currency/CurrencyUpgradeMagicToRare": item("Regal Orb", stack=20),
+        "r": item("Lesser Desert Rune", "SoulCore"), "s": item("Soul Core of Tacati", "SoulCore"),
+        "i": item("Idol of Sirrius", "SoulCore"), "a": item("Amanamu's Gaze", "SoulCore"),
+        "g": item("Uncut Skill Gem (Level 12)", "UncutSkillGemStackable"), "l": item("Atziri's Allure", "Support Skill Gem"),
+        "o": item("Aldur's Saga", "Omen"), "f": item("Origin Spark", "PinnacleKeyStackable"), "b": item("Ancient Rib"),
+    })
+    assert meta["Metadata/Items/Currency/CurrencyUpgradeMagicToRareShard"]["set"] == {"need": 10, "gives": 1, "reward": "Regal Orb"}
+    assert [meta[k]["category"] for k in "rsiaglofb"] == ["Runes", "Soul Cores", "Idols", "Augments", "Gems", "Gems", "Omens",
+                                                          "Fragments", "Currency"]
+
+
 def test_snapshot_restores_the_archive_without_raw_files(archive_root, tmp_path, monkeypatch):
     from vaalstreet import cli
     from vaalstreet.db import connect

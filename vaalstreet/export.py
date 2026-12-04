@@ -18,15 +18,26 @@ import io
 import re
 from datetime import datetime, timezone
 
+from vaalstreet.games import POE1, Game
+
 KINDS = ("trades", "orders", "stash")
-HEADERS = {
-    "trades": ["Time (UTC)", "Unix time", "Item", "Item id", "Side", "Units", "Price each (Chaos)", "Gold", "Note",
-               "Order id"],
-    "orders": ["Created (UTC)", "Item", "Item id", "Side", "Market", "Ratio items", "Ratio currency", "Units", "Filled",
-               "Gold", "Status"],
-    "stash": ["Item", "Item id", "Units", "Last counted (UTC)", "Worth (Chaos)", "Low (Chaos)", "High (Chaos)",
-              "Chaos-market value (Chaos)", "Divine-market value (Chaos)", "Better market"],
-}
+
+
+def headers(game: Game = POE1) -> dict[str, list[str]]:
+    """Each file's column names. Every amount is in the currency the game is counted in, and the
+    header says which: Chaos in PoE 1, Divines in PoE 2. The stash has a column per market."""
+    unit = game.ref.plural
+    return {
+        "trades": ["Time (UTC)", "Unix time", "Item", "Item id", "Side", "Units", f"Price each ({unit})", "Gold", "Note",
+                   "Order id"],
+        "orders": ["Created (UTC)", "Item", "Item id", "Side", "Market", "Ratio items", "Ratio currency", "Units", "Filled",
+                   "Gold", "Status"],
+        "stash": ["Item", "Item id", "Units", "Last counted (UTC)", f"Worth ({unit})", f"Low ({unit})", f"High ({unit})",
+                  *(f"{m.word}-market value ({unit})" for m in game.markets), "Better market"],
+    }
+
+
+HEADERS = headers()  # PoE 1's, as they have always been
 # Characters a spreadsheet reads as the start of a formula, and the tab and carriage return that
 # some spreadsheets strip before looking.
 _FORMULA = ("=", "+", "-", "@", "\t", "\r")
@@ -46,17 +57,19 @@ def _cell(value) -> object:
     return value
 
 
-def text(what: str, rows: list[list]) -> str:
+def text(what: str, rows: list[list], game: Game = POE1) -> str:
     """The table as CSV text (without the byte order mark), its header first."""
     out = io.StringIO()
     writer = csv.writer(out)
-    writer.writerow(HEADERS[what])
+    writer.writerow(headers(game)[what])
     writer.writerows([_cell(v) for v in row] for row in rows)
     return out.getvalue()
 
 
-def filename(league: str, what: str, practice: bool = False) -> str:
-    """`vaalstreet-<league>-<what>.csv`, with "practice" in it during a rehearsal. A league name can hold
+def filename(league: str, what: str, practice: bool = False, game: Game = POE1) -> str:
+    """`vaalstreet-<league>-<what>.csv`, with "practice" in it during a rehearsal and the game's name
+    for any game but PoE 1, whose files keep the names they had. A league name can hold
     spaces and brackets ("Dead (PL1)"), which do not belong in a file name or a header."""
     safe = re.sub(r"[^A-Za-z0-9._-]+", "-", league).strip("-") or "league"
-    return f"vaalstreet-{safe}{'-practice' if practice else ''}-{what}.csv"
+    of = "" if game is POE1 else f"-{game.realm}"
+    return f"vaalstreet{of}-{safe}{'-practice' if practice else ''}-{what}.csv"

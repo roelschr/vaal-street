@@ -11,7 +11,10 @@ and answers three questions:
     standing(...)     how today's prices compare with past leagues at the same day
 
 Prices can be read in Chaos or in Divine. Chaos inflates through a league, so
-"in Divine" is the honest unit for anything held longer than a few days.
+"in Divine" is the honest unit for anything held longer than a few days. In PoE 2
+the two units are the Exalted Orb and the Divine (`games.py`): the Exalted is the
+everyday currency there, and it inflates the same way. The code below says `price`
+for the everyday currency's price and `price_div` for the Divine one.
 A handful of leagues is a small sample: every figure comes with its `n`.
 """
 
@@ -23,7 +26,7 @@ import re
 import duckdb
 
 from vaalstreet.archive import FIRST_HOUR
-from vaalstreet.ingest import ANCHORS
+from vaalstreet.games import game as game_of
 from vaalstreet.once import Once
 
 MIN_DAYS = 10  # a league needs this much history to be used as a precedent
@@ -151,11 +154,14 @@ class LeagueBook:
     def __init__(self, con: duckdb.DuckDBPyConnection, realm: str = "poe1") -> None:
         self.con = con
         self.realm = realm
-        self.ref, self.bridge = ANCHORS[realm]
-        # Daily VWAP per league and item; the bridge (Divine) itself supplies the conversion rate.
-        con.execute(
-            """
-            CREATE OR REPLACE TABLE league_daily AS
+        self.game = game = game_of(realm)
+        self.ref = game.ref.item
+        self.base, self.store = game.market(game.base), game.market(game.store)
+        self.bridge = self.store.item  # the Divine Orb
+        # Daily VWAP per league and item, in three currencies: `ref_price` in the game's reference,
+        # `price` in the everyday currency and `price_div` in Divines; `bridge` is the Divine in the
+        # everyday currency, and `value` what traded, in reference currency.
+        daily = """
             WITH base AS (
                 SELECT p.league, p.item, date_diff('hour', l.first_hour, p.hour) // 24 AS day,
                        p.value, p.volume
@@ -165,15 +171,51 @@ class LeagueBook:
                 SELECT league, item, day, sum(value) / nullif(sum(volume), 0) AS price, sum(value) AS value
                 FROM base GROUP BY league, item, day
             )
-            SELECT d.*, b.price AS bridge, d.price / b.price AS price_div
-            FROM daily d
-            LEFT JOIN daily b ON b.league = d.league AND b.day = d.day AND b.item = $bridge
-            WHERE d.price IS NOT NULL
-            """,
-            {"bridge": self.bridge},
-        )
+        """
+        if self.base.item == self.ref:
+            # PoE 1 counts in the everyday currency; the Divine itself supplies the conversion rate.
+            con.execute(
+                f"""
+                CREATE OR REPLACE TABLE league_daily AS {daily}
+                SELECT d.*, b.price AS bridge, d.price / b.price AS price_div, d.price AS ref_price
+                FROM daily d
+                LEFT JOIN daily b ON b.league = d.league AND b.day = d.day AND b.item = $bridge
+                WHERE d.price IS NOT NULL
+                """,
+                {"bridge": self.bridge},
+            )
+        else:
+            # PoE 2 counts in Divines, so the everyday currency's own price supplies the rate, the
+            # other way round. The archive has no row for the Divine there (everything is priced in
+            # it), so its price in the everyday currency is written here from that same rate.
+            con.execute(
+                f"""
+                CREATE OR REPLACE TABLE league_daily AS {daily}
+                SELECT d.league, d.item, d.day, d.price / x.price AS price, d.value, 1 / x.price AS bridge,
+                       d.price AS price_div, d.price AS ref_price
+                FROM daily d
+                LEFT JOIN daily x ON x.league = d.league AND x.day = d.day AND x.item = $base
+                WHERE d.price IS NOT NULL
+                UNION ALL
+                SELECT x.league, $store, x.day, 1 / x.price, x.value, 1 / x.price, 1.0, 1.0
+                FROM daily x WHERE x.item = $base AND x.price > 0
+                """,
+                {"base": self.base.item, "store": self.store.item},
+            )
         self._answers: dict = {}
         self._once = Once()
+
+    def _column(self, unit: str | None) -> str:
+        """The `league_daily` column of a unit: Divines, or else the everyday currency."""
+        return "price_div" if unit == self.store.key else "price"
+
+    def _own(self, item: str, unit: str | None) -> bool:
+        """Whether the item is the unit's own currency, whose price in itself is 1 and says nothing."""
+        return item == (self.store if unit == self.store.key else self.base).item
+
+    def _floor(self, value: float | None, default: float) -> float:
+        """A least value traded, given in reference currency, or the default: so many PoE 1 Chaos."""
+        return default * self.game.unit if value is None else value
 
     def remember(self, key, make):
         """The answer to a question this book was asked before, or `make()` kept for the next time.
@@ -281,17 +323,19 @@ class LeagueBook:
         day: int | None = None,
         unit: str = "divine",
         min_leagues: int = 2,
-        min_value: float = 2000.0,
+        min_value: float | None = None,
     ) -> dict:
         """What past leagues did over the next `horizon` days to items bought on league day `day`.
 
         Entry is the average of days [day-1, day]; exit the average of [day+horizon-1, day+horizon+1],
-        so a single odd day does not decide the outcome. `unit` is "divine" or "chaos".
+        so a single odd day does not decide the outcome. `unit` is "divine" or the everyday currency
+        ("chaos" in PoE 1, "exalted" in PoE 2). `chaos_now` is today's price in reference currency.
         """
         day = self.day_of(current) if day is None else day
         past = self.precedents(current)
         min_leagues = max(1, min(min_leagues, len(past)))
-        column = "price_div" if unit == "divine" else "price"
+        min_value = self._floor(min_value, 2000.0)
+        column = self._column(unit)
         rows = self._rows(
             f"""
             WITH entry AS (
@@ -307,7 +351,7 @@ class LeagueBook:
                 FROM entry e JOIN exit_ x USING (league, item)
                 WHERE e.value >= $min_value AND x.value >= $min_value
             ), now AS (
-                SELECT item, exp(avg(ln({column}))) AS price_now, exp(avg(ln(price))) AS chaos_now, sum(value) AS value_now
+                SELECT item, exp(avg(ln({column}))) AS price_now, exp(avg(ln(ref_price))) AS chaos_now, sum(value) AS value_now
                 FROM league_daily WHERE league = $current AND day BETWEEN $d0 - 1 AND $d0 AND {column} > 0
                 GROUP BY item
             )
@@ -326,7 +370,7 @@ class LeagueBook:
         )
         items = []
         for r in rows:
-            if r["item"] == self.bridge and unit == "divine":
+            if self._own(r["item"], unit):
                 continue
             # Consistency first: an item that moved the same way every time ranks above a bigger but mixed record.
             agreement = max(r["up_share"], 1 - r["up_share"])
@@ -347,19 +391,21 @@ class LeagueBook:
         """What the Divine price (in Chaos) did from today's league day in past leagues, per horizon."""
         out = []
         for horizon in horizons:
-            pb = self.playbook(current, horizon, unit="chaos", min_leagues=1, min_value=0)
+            pb = self.playbook(current, horizon, unit=self.base.key, min_leagues=1, min_value=0)
             row = next((r for r in pb["items"] if r["id"] == self.bridge), None)
             if row:
                 out.append({"horizon": horizon, **{k: row[k] for k in ("n", "median", "worst", "best", "by_league")}})
         return out
 
     # ------------------------------------------------------------- standing
-    def standing(self, current: str, *, unit: str = "divine", min_leagues: int = 2, min_value: float = 2000.0) -> dict:
+    def standing(self, current: str, *, unit: str = "divine", min_leagues: int = 2,
+                 min_value: float | None = None) -> dict:
         """Today's price of each item against the same league day in past leagues."""
         day = self.day_of(current)
         past = self.precedents(current)
         min_leagues = max(1, min(min_leagues, len(past)))
-        column = "price_div" if unit == "divine" else "price"
+        min_value = self._floor(min_value, 2000.0)
+        column = self._column(unit)
         rows = self._rows(
             f"""
             WITH now AS (
@@ -385,13 +431,13 @@ class LeagueBook:
              "price_now": _num(r["price_now"]), "typical": _num(r["typical"]),
              "low": _num(r["low"]), "high": _num(r["high"]),
              "vs_typical": _num(r["price_now"] / r["typical"] - 1, 4), "value_now": _num(r["value_now"])}
-            for r in rows if not (r["item"] == self.bridge and unit == "divine")
+            for r in rows if not self._own(r["item"], unit)
         ]
         items.sort(key=lambda row: (row["vs_typical"] or 0, row["id"]))
         return {"league": current, "day": day, "unit": unit, "precedents": past, "items": items}
 
     # --------------------------------------------------------------- launch
-    def launch(self, current: str | None = None, *, family: str | None = None, unit: str = "chaos",
+    def launch(self, current: str | None = None, *, family: str | None = None, unit: str | None = None,
                min_leagues: int = 1, limit: int = 300) -> dict:
         """The first 72 hours of each past league in the family, item by item.
 
@@ -410,6 +456,7 @@ class LeagueBook:
         two, `shortfall` says so in words.
         """
         past, family = self._past(current, family)
+        unit = unit or self.base.key  # a league starts on the everyday currency
         out = {"league": current, "family": family, "unit": unit, "hours": LAUNCH_HOURS, "checks": list(LAUNCH_CHECKS),
                "precedents": past, "shortfall": None, "items": []}
         if len(past) < 2:
@@ -420,17 +467,30 @@ class LeagueBook:
             )
         if not past:
             return out
-        column = "p.price / d.price" if unit == "divine" else "p.price"
+        # `prices` is in reference currency; another unit divides by its own currency's price that hour.
+        cur = (self.store if unit == self.store.key else self.base).item
+        column = "p.price" if cur == self.ref else "p.price / d.price"
+        # Where everything is priced in Divines (PoE 2) the archive has no row for the Divine itself.
+        # In the everyday currency it gets one, from that currency's own price: one over it, and the
+        # Divines that changed hands as its volume. The everyday currency's own row, a flat 1, goes.
+        divine = "" if cur == self.ref or self.store.item != self.ref else f"""
+            UNION ALL
+            SELECT p.league, $ref, date_diff('hour', l.first_hour, p.hour), 1 / p.price, p.value
+            FROM prices p JOIN leagues l USING (league)
+            WHERE p.item = $cur AND p.league IN $past AND p.hour <= l.first_hour + INTERVAL {LAUNCH_HOURS} HOUR
+              AND p.volume > 0 AND p.price > 0
+        """
         rows = self._rows(
             f"""
             SELECT p.league, p.item, date_diff('hour', l.first_hour, p.hour) AS h, {column} AS price, p.volume
             FROM prices p JOIN leagues l USING (league)
-            LEFT JOIN prices d ON d.league = p.league AND d.hour = p.hour AND d.item = $bridge
+            LEFT JOIN prices d ON d.league = p.league AND d.hour = p.hour AND d.item = $cur
             WHERE p.league IN $past AND p.hour <= l.first_hour + INTERVAL {LAUNCH_HOURS} HOUR
-              AND p.volume > 0 AND p.price > 0
-            ORDER BY p.league, p.item, h
+              AND p.volume > 0 AND p.price > 0 {"AND p.item <> $cur" if divine else ""}
+            {divine}
+            ORDER BY 1, 2, 3
             """,
-            {"past": past, "bridge": self.bridge},
+            {"past": past, "cur": cur} | ({"ref": self.ref} if divine else {}),
         )
         series: dict[tuple[str, str], list[tuple[int, float, float]]] = {}
         for r in rows:
@@ -503,7 +563,7 @@ class LeagueBook:
         """On which league days Chaos bought the most Divines in past leagues, and how consistently.
 
         For each past league in the family, the day (up to `max_day`, or as far as every league reaches)
-        on which the Divine's daily average price in Chaos was lowest. The advice names the `window`-day
+        on which the Divine's daily average price in Chaos (in PoE 2, in Exalted) was lowest. The advice names the `window`-day
         stretch that holds the most of those days, as "in k of n past leagues". `curve` gives, per league
         day, how much dearer the Divine was than on its cheapest day (median across leagues).
         Only ended leagues before `current` count; today's league day is used only to say where it stands.
@@ -539,9 +599,9 @@ class LeagueBook:
         when = f"on day {lo}" if lo == hi else f"between day {lo} and day {hi}"
         if n == 1:
             out["advice"] = (f"In the one past {label} league on disk ({out['by_league'][0]['league']}), the Divine was "
-                             f"cheapest in Chaos {when} of the first {last + 1} days. One league is not a pattern.")
+                             f"cheapest in {self.base.word} {when} of the first {last + 1} days. One league is not a pattern.")
         else:
-            out["advice"] = (f"In {len(inside)} of {n} past {label} leagues the Divine was cheapest in Chaos {when} "
+            out["advice"] = (f"In {len(inside)} of {n} past {label} leagues the Divine was cheapest in {self.base.word} {when} "
                              f"(looking at the first {last + 1} days).")
         if current is not None:
             today = out["day"]
@@ -626,14 +686,16 @@ class LeagueBook:
         return out
 
     # --------------------------------------------------------- cross-league
-    def cross_league(self, current: str, *, days: int = 7, min_value: float = 50.0) -> dict:
+    def cross_league(self, current: str, *, days: int = 7, min_value: float | None = None) -> dict:
         """The same item, the same hour, in this league's Hardcore, Ruthless and Standard markets.
 
         Each league has its own Chaos, worth a different number of Divines, so a raw Chaos gap mostly
         repeats the gap in the Divine rate. Items are therefore compared in each league's own Divines:
         Chaos-market prices divided by that hour's Divine price in the same league, and Divine-market
         prices as they trade. The Chaos and Divine markets are compared separately, never mixed. The
-        Divine rate itself gets a row of its own.
+        Divine rate itself gets a row of its own. PoE 2 is already counted in Divines, so its prices are
+        compared as they are, each of its three markets apart, and its rate rows are the Exalted Orb's
+        and the Chaos Orb's own.
 
         Per item, market and other league: the hourly gap (other / this - 1) on hours both traded at
         least `min_value` Chaos, its median per day over the last `days` days, and then:
@@ -661,21 +723,37 @@ class LeagueBook:
                "divine": []}
         if not others:
             return out
-        rows = self._rows(
+        min_value = self._floor(min_value, 50.0)
+        game = self.game
+        if self.store.item == self.ref:
+            # Counted in Divines already: every market's price as it is.
+            win = """
+                SELECT p.*, 1.0 AS div FROM prices p
+                WHERE p.league IN $leagues AND p.hour > to_timestamp($end) - to_days($days)
+                  AND p.hour <= to_timestamp($end)
             """
-            WITH win AS (
+            sides = " UNION ALL ".join(
+                f"SELECT league, hour, item, '{m.key}' AS market, {m.leg}_price AS p, "
+                f"{m.leg}_volume * {m.leg}_price AS v FROM win WHERE {m.leg}_price > 0"
+                for m in game.markets)
+        else:
+            win = """
                 SELECT p.*, d.price AS div
                 FROM prices p JOIN prices d ON d.league = p.league AND d.hour = p.hour AND d.item = $bridge
                 WHERE p.league IN $leagues AND p.hour > to_timestamp($end) - to_days($days)
                   AND p.hour <= to_timestamp($end)
-            ), sides AS (
-                SELECT league, hour, item, 'chaos' AS market,
+            """
+            sides = f"""
+                SELECT league, hour, item, '{game.ref.key}' AS market,
                        CASE WHEN item = $bridge THEN r_price ELSE r_price / div END AS p, r_volume * r_price AS v
                 FROM win WHERE r_price > 0
                 UNION ALL
-                SELECT league, hour, item, 'divine', b_price / div, b_volume * b_price
+                SELECT league, hour, item, '{self.store.key}', b_price / div, b_volume * b_price
                 FROM win WHERE b_price > 0 AND item <> $bridge
-            ), pairs AS (
+            """
+        rows = self._rows(
+            f"""
+            WITH win AS ({win}), sides AS ({sides}), pairs AS (
                 SELECT o.league AS other, h.item, h.market,
                        date_diff('hour', to_timestamp($start), h.hour) // 24 AS day, ln(o.p / h.p) AS g
                 FROM sides h JOIN sides o ON o.hour = h.hour AND o.item = h.item AND o.market = h.market
@@ -691,8 +769,9 @@ class LeagueBook:
             JOIN (SELECT other, item, market, median(g) AS mg FROM daily GROUP BY ALL) m USING (other, item, market)
             GROUP BY d.other, d.item, i.name, d.market
             """,
-            {"bridge": self.bridge, "leagues": [current] + out["others"], "end": end[0]["t"], "start": end[0]["f"],
-             "days": days, "l": current, "min_value": min_value},
+            {"leagues": [current] + out["others"], "end": end[0]["t"], "start": end[0]["f"],
+             "days": days, "l": current, "min_value": min_value}
+            | ({} if self.store.item == self.ref else {"bridge": self.bridge}),
         )
         family = {r["league"]: r["family"] for r in others}
         for r in rows:
@@ -704,7 +783,9 @@ class LeagueBook:
                    "market": r["market"], "gap": _num(math.expm1(g), 4), "same_sign": _num(r["same_sign"], 3),
                    "spread": _num(spread, 3), "days": int(r["n_days"]), "hours": int(r["hours"]),
                    "verdict": "structural" if structural else "none" if quiet else "noise"}
-            (out["divine"] if r["item"] == self.bridge else out["items"]).append(row)
+            # A currency's own rows are rates, not items: the Divine's in PoE 1, and in PoE 2 the
+            # Exalted Orb's and the Chaos Orb's price in Divines.
+            (out["divine"] if game.by_item(r["item"]) and r["item"] != self.ref else out["items"]).append(row)
         out["items"].sort(key=lambda x: (["structural", "noise", "none"].index(x["verdict"]),
                                          -gap_size(x["gap"]), x["id"], x["market"], x["other"]))
         out["divine"].sort(key=lambda x: (x["market"], x["other"]))

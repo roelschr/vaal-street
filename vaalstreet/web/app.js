@@ -2,15 +2,65 @@ import { drawChart, spark, css } from './chart.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+// What is counted in money or names a market (the unit, the bankroll, the Gold budget, the kind of plan,
+// the smallest trade) is filled in by `setGame`, once the desk has said which game this window shows.
 const state = {
-  status: null, league: null, bridge: null, unit: localStorage.unit || 'chaos', share: +(localStorage.share || 0.1),
-  generation: -1, filters: { q: '', category: '', minValue: 1000, watched: false, capital: localStorage.bankroll || '', goldBudget: localStorage.goldBudget || '',
+  status: null, league: null, bridge: null, rates: null, unit: null, share: +(localStorage.share || 0.1),
+  generation: -1, filters: { q: '', category: '', minValue: 0, watched: false, capital: '', goldBudget: '',
     // The Flips page's choices stay as you left them, like the bankroll: which plans, the smallest margin, the ranking.
-    kind: ['chaos', 'divine', 'cross'].includes(localStorage.flipKind) ? localStorage.flipKind : 'all',
+    kind: 'all',
     minMargin: +localStorage.flipMinMargin >= 0 && localStorage.flipMinMargin ? +localStorage.flipMinMargin : 0.03,
     rankBy: ['gold', 'own'].includes(localStorage.flipRank) ? localStorage.flipRank : 'profit' },
-  league_view: { horizon: 7, unit: 'divine' }, hideout: new URLSearchParams(location.search).has('hideout'),
+  league_view: { horizon: 7, unit: null }, hideout: new URLSearchParams(location.search).has('hideout'),
 };
+
+// ------------------------------------------------------------ the game's money
+// The desk serves two games, and what differs between them is the money (vaalstreet/games.py). The
+// page asks the desk once which game it shows and what its currencies are (/api/game); everything
+// that writes an amount, names a market or words a sentence about one asks `game`:
+//   markets  the currencies an item is priced in, each a market of its own (`by` finds one by its key,
+//            `order` lists them from the everyday currency to the one wealth is kept in)
+//   ref      the currency every amount from the desk is counted in: Chaos in PoE 1, Divines in PoE 2
+//   base     the everyday currency, and the unit amounts are shown in until you choose another
+//   store    the currency wealth is kept in, and so what a flip is measured against: the Divine
+//   unit     how many of the reference currency compare with one Chaos Orb of PoE 1; the desk's
+//            thresholds and example amounts were set in PoE 1 Chaos, and `sized` turns them
+//   kinds    every kind of flip plan, with the market it buys in and the one it sells in
+// A window shows one game for as long as it lives: when the desk is switched, here or in another
+// window, the window loads again (`leave`), so nothing it kept for one game is ever shown for the other.
+let game = null, games = [];
+const GAME_HEADER = 'X-Vaal-Game';
+function setGame(d) {
+  games = d.games;
+  const g = games.find(x => x.realm === d.game), by = Object.fromEntries(g.markets.map(m => [m.key, m]));
+  const ref = by[g.ref], base = by[g.base], store = by[g.store];
+  game = { ...g, by, ref, base, store, order: [base, ...g.markets.filter(m => m !== base && m !== store), ...(store === base ? [] : [store])],
+    words: Object.fromEntries(g.markets.map(m => [m.word, m])), names: Object.fromEntries(g.markets.map(m => [m.name, m])),
+    // Whether "against holding Divines" says something an amount does not say already: not where amounts are counted in Divines.
+    vsStore: ref !== store, crosses: g.kinds.filter(k => k.buy !== k.sell) };
+  for (const m of g.markets) CUR[m.letter] = `<span class="cur ${m.letter}" title="${esc(m.name)}"> ${m.letter}</span>`;
+  const kept = key => { try { return localStorage[gameKey(key)]; } catch { return undefined; } }, f = state.filters;
+  state.unit = by[kept('unit')] ? kept('unit') : base.key;
+  f.minValue = sized(1000); f.capital = kept('bankroll') || ''; f.goldBudget = kept('goldBudget') || '';
+  f.kind = flipKinds().includes(kept('flipKind')) ? kept('flipKind') : 'all';
+  state.league_view.unit = store.key;
+}
+// A choice that is counted in a game's money, or names one of its markets, is remembered for each game.
+// PoE 1 keeps the names it always had.
+const gameKey = key => game.realm === 'poe1' ? key : `${key}.${game.realm}`;
+// An amount that was set in PoE 1 Chaos (a threshold, a default, an example), in this game's reference currency.
+const sized = v => +(v * game.unit).toPrecision(12);
+// A market's word ("Chaos") and the mark after a number in its currency. A key the game does not know reads as the everyday currency.
+const wordOf = key => (game.by[key] || game.base).word;
+const curOf = key => CUR[(game.by[key] || game.base).letter];
+// "Chaos and Divine", "Exalted, Chaos or Divine".
+const listOf = (words, last) => words.length < 2 ? words.join('') : `${words.slice(0, -1).join(', ')} ${last} ${words[words.length - 1]}`;
+const andList = words => listOf(words, 'and'), orList = words => listOf(words, 'or');
+// The kinds of flip plan the Flips page tells apart: each market, and buying in one to sell in another.
+const flipKinds = () => ['all', ...game.order.map(m => m.key), 'cross'];
+// The desk no longer shows this window's game: load the window again, once, for the game it shows now.
+let leaving = false;
+function leave() { if (!leaving) { leaving = true; location.reload(); } }
 // Series colours for charts that compare many lines; the tokens live in style.css.
 const palette = () => ['--s1', '--s2', '--s3', '--s4', '--s5', '--s6', '--s7', '--s8'].map(css);
 
@@ -21,7 +71,7 @@ const palette = () => ['--s1', '--s2', '--s3', '--s4', '--s5', '--s6', '--s7', '
 // learns that something changed: it wrote, another window wrote, a new hour or practice hour came, or
 // the screen check recorded something. So a redraw from them never shows less than the page already did.
 const answers = new Map(), ANSWER_SECONDS = 20, ANSWERS_KEPT = 16;
-const NOT_KEPT = /^\/api\/(status|readings|hideout|stash_round|ratio|rehearsal|names)\b/;  // looks at the desk's state, and arithmetic
+const NOT_KEPT = /^\/api\/(status|readings|hideout|stash_round|ratio|rehearsal|names|game)\b/;  // looks at the desk's state, and arithmetic
 // `forgotten` counts the times the answers were dropped: an answer that was asked for before a change
 // and arrives after it describes the desk as it was, and is not kept.
 let forgotten = 0;
@@ -33,9 +83,13 @@ async function api(path, body) {
     if (kept && performance.now() - kept.t < ANSWER_SECONDS * 1000) return kept.data;
   }
   const opts = body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {};
+  // Every request says which game this window shows, so that the desk refuses one meant for the other
+  // game (its answer names the game it shows now) instead of writing to the wrong ledger.
+  if (game) opts.headers = { ...opts.headers, [GAME_HEADER]: game.realm };
   const asked = forgotten;
   const res = await fetch(path, opts);
   const data = await res.json().catch(() => ({ error: res.statusText }));
+  if (res.status === 409 && game && data.game && data.game !== game.realm) leave();
   if (!res.ok) throw new Error(data.error || res.statusText);
   // A hideout window says it is open every few seconds; that changes nothing a page shows.
   if (body) { if (!path.startsWith('/api/hideout')) forget(); }
@@ -78,16 +132,36 @@ function fmt(v) {
 }
 const tick = unit => v => (Math.abs(v) >= 1e4 ? compact(v) : String(parseFloat(v.toPrecision(3)))) + ' ' + unit;
 const compact = v => v == null ? '–' : Math.abs(v) >= 1e9 ? (v / 1e9).toFixed(1) + 'B' : Math.abs(v) >= 1e6 ? (v / 1e6).toFixed(1) + 'M' : Math.abs(v) >= 1e3 ? (v / 1e3).toFixed(1) + 'K' : v.toFixed(0);
-// A big Chaos amount, short ("8.4M c" or "57K d"), in the unit the trader chose.
-const compactMoney = (v, bridge = state.bridge) => state.unit === 'divine' && bridge ? `${compact(v / bridge)}${CUR.d}` : `${compact(v)}${CUR.c}`;
+// What one of a market's currency is worth in the reference currency, at the hour the page shows.
+// `at` is an answer that carries its own prices. Where amounts are counted in the everyday currency,
+// the Divine's rate is the Divine's price (`bridge`), which every answer carries; the other rates
+// come with the desk's summary (`rates`).
+const rateOf = (key, at = state) => key === game.ref.key ? 1 : key === game.store.key && game.ref === game.base ? at.bridge : at.rates?.[key];
+// A reference-currency amount in a unit: the number, and the market whose currency it is in. Without a
+// price for the unit's currency the amount stays as it is.
+const asUnit = (v, unit = state.unit, at = state) => { const r = rateOf(unit, at); return r ? [v / r, game.by[unit]] : [v, game.ref]; };
+// A chart's hours each have their own prices. `s` is a series from the desk: it carries each hour's
+// rates by market (`rates`), and the Divine's price by hour (`bridge`), which is the Divine's rate where
+// amounts are counted in the everyday currency. The rates of the top bar's unit, or null when the
+// amounts stay as they are; an hour with no rate is left out of the line.
+const seriesRates = s => state.unit === game.ref.key ? null : (state.unit === game.store.key && game.ref === game.base ? s.bridge : s.rates?.[state.unit]) || null;
+const inSeries = (arr, s) => { const r = seriesRates(s); return !r ? arr : arr.map((v, i) => v == null ? null : r[i] ? v / r[i] : null); };
+const seriesLetter = s => (seriesRates(s) ? game.by[state.unit] : game.ref).letter;
+// The prices an answer was made at: they are what the page converts with until the next answer.
+const priced = a => { state.bridge = a.bridge; if (a.rates) state.rates = a.rates; };
+// A big amount, short ("8.4M c" or "57K d"), in the unit the trader chose.
+const compactMoney = (v, at = state) => { const [x, m] = asUnit(v, state.unit, at); return `${compact(x)}${CUR[m.letter]}`; };
 // A reference-currency amount in the unit the trader chose.
 function money(v, unit = state.unit) {
   if (v == null) return '<span class="dim">–</span>';
-  return unit === 'divine' && state.bridge ? `${fmt(v / state.bridge)}${CUR.d}` : `${fmt(v)}${CUR.c}`;
+  const [x, m] = asUnit(v, unit);
+  return `${fmt(x)}${CUR[m.letter]}`;
 }
+// A stake as a count: whole where the reference currency is small change, to three figures where one of it is a lot.
+const stakeCount = v => (game.unit < 1 ? +(+v).toPrecision(3) : Math.round(v)).toLocaleString('en-US');
 // What a replay made per hour, with the stake it was measured on: "9.8 c / h on 1,000 c". A plan's
 // "Est. / hour" is at whatever capital its markets absorb, so the stake has to be said.
-const replayRate = rp => rp.per_hour == null || rp.stake == null ? '' : `${money(rp.per_hour)} / h on ${Math.round(rp.stake).toLocaleString('en-US')}${CUR.c}`;
+const replayRate = rp => rp.per_hour == null || rp.stake == null ? '' : `${money(rp.per_hour)} / h on ${stakeCount(rp.stake)}${CUR[game.ref.letter]}`;
 const pct = (v, digits = 1) => v == null ? '<span class="dim">–</span>' : `<span class="${v > 0 ? 'up' : v < 0 ? 'down' : 'muted'}">${v > 0 ? '+' : ''}${(v * 100).toFixed(digits)}%</span>`;
 const dur = h => h == null ? '–' : h < 1 ? Math.max(1, Math.round(h * 60)) + ' min' : h < 48 ? h.toFixed(1) + ' h' : Math.round(h / 24) + ' d';
 // Minutes as people say them: "2 min", "1.5 min", never "2.000".
@@ -96,7 +170,10 @@ const plainPct = (v, digits = 0) => v == null ? '–' : (v * 100).toFixed(digits
 // "12 min ago" for a number of seconds, and for a time.
 const agoSeconds = s => s < 5400 ? Math.max(1, Math.round(s / 60)) + ' min ago' : s < 172800 ? Math.round(s / 3600) + ' h ago' : Math.round(s / 86400) + ' d ago';
 const ago = t => agoSeconds(Date.now() / 1000 - t);
-const icon = id => `<img loading="lazy" alt="" src="/icon?id=${encodeURIComponent(id)}" onerror="this.outerHTML='<span class=ph></span>'">`;
+// An item's picture. The two games give some items the same id and another picture, and a browser
+// keeps a picture by its address: PoE 1 keeps the address it always had, the other game adds its name.
+const iconUrl = id => `/icon?id=${encodeURIComponent(id)}${game.realm === 'poe1' ? '' : `&game=${game.realm}`}`;
+const icon = id => `<img loading="lazy" alt="" src="${esc(iconUrl(id))}" onerror="this.outerHTML='<span class=ph></span>'">`;
 const itemCell = (r, sub) => `<div class="item">${icon(r.id)}<div style="min-width:0"><b>${esc(r.name)}</b>${sub ? `<span class="sub">${sub}</span>` : ''}</div></div>`;
 // "29 Chaos for 9" (what you pay for how many) / "64 for 1 Divine" (how many you give for what).
 const order = (o, buying) => buying
@@ -117,7 +194,7 @@ const adviceWhy = r => r.reason || '';
 const adviceWord = r => `<button type="button" class="adv" data-why="${r.id}" aria-expanded="false" title="${esc(adviceWhy(r))}">${ADVICE[r.advice] || esc(r.advice)}<span class="dim" aria-hidden="true"> ▸</span></button>`;
 // The ratio to re-post at is written as the Ratio column writes the order's own.
 const adviceCell = r => adviceWord(r)
-  + (r.suggest ? `<div class="small" title="The ratio to post instead">→ ${r.suggest.item_units} for ${r.suggest.currency_units} ${curWord(r.market === 'divine' ? 'Divine' : 'Chaos')}</div>` : '')
+  + (r.suggest ? `<div class="small" title="The ratio to post instead">→ ${r.suggest.item_units} for ${r.suggest.currency_units} ${curWord(wordOf(r.market))}</div>` : '')
   + (r.repost_gold != null ? `<div class="gold small" title="Gold is not refunded on cancel, so re-posting pays the fee again">re-post ≈ ${Math.round(r.repost_gold).toLocaleString('en-US')} Gold</div>` : '');
 // The Orders table's reasons: a click on the advice opens its reason under the row; open ones stay open through a sort.
 function adviceRows(wrap, rows) {
@@ -137,28 +214,31 @@ function adviceRows(wrap, rows) {
   });
   wrap.addEventListener('rendered', unfold);
 }
-const KIND = { chaos: 'Chaos market', divine: 'Divine market', cross: 'Chaos → Divine' };
+// A kind of flip plan, or a market, in words: "Chaos market", "Chaos → Divine".
+const kindOf = kind => game.kinds.find(k => k.kind === kind);
+const kindName = kind => { const k = kindOf(kind); return !k ? kind : k.buy === k.sell ? `${wordOf(k.buy)} market` : `${wordOf(k.buy)} → ${wordOf(k.sell)}`; };
 // Currency icons in place of unit words. The letter or word stays in the page, so copying a price keeps
 // its unit and the page still reads right if the icons cannot be fetched: style.css shows the icons
-// only once <html> carries "icons", which it gets after both images have loaded (see showIcons).
-const CUR = { c: '<span class="cur c" title="Chaos Orb"> c</span>', d: '<span class="cur d" title="Divine Orb"> d</span>' };
-const curWord = name => name === 'Divine' ? `<span class="cur d word" title="Divine Orb">Divine</span>` : name === 'Chaos' ? `<span class="cur c word" title="Chaos Orb">Chaos</span>` : esc(name);
-// A market as a badge: the Chaos market, the Divine market, or buying in one and selling in the other.
+// only once <html> carries "icons", which it gets after the game's images have loaded (see showIcons).
+// One mark for each currency of the game, by its letter (`setGame` writes them): " c", " d", " ex".
+const CUR = {};
+const curWord = name => { const m = game.words[name]; return m ? `<span class="cur ${m.letter} word" title="${esc(m.name)}">${m.word}</span>` : esc(name); };
+// A market as a badge: one market, or buying in one and selling in another.
 const marketTag = kind => {
-  const ic = k => `<i class="ci ${k}"></i>`;
-  const icons = kind === 'cross' ? `${ic('c')}<i class="ia">→</i>${ic('d')}` : kind === 'divine' ? ic('d') : kind === 'chaos' ? ic('c') : '';
-  return `<span class="tag mk ${kind}" title="${esc(KIND[kind] || kind)}">${icons}<span class="kt">${esc(KIND[kind] || kind)}</span></span>`;
+  const k = kindOf(kind), ic = key => `<i class="ci ${game.by[key].letter}"></i>`;
+  const icons = !k ? '' : k.buy === k.sell ? ic(k.buy) : `${ic(k.buy)}<i class="ia">→</i>${ic(k.sell)}`;
+  return `<span class="tag mk ${k && k.buy !== k.sell ? 'cross' : kind}" title="${esc(kindName(kind))}">${icons}<span class="kt">${esc(kindName(kind))}</span></span>`;
 };
 // Tried at start and again after each new hour (see poll): on a first run the item list that names
 // the icons arrives with the first sync, and the letters should not stay until a reload.
 let iconsTrying = false;
 function showIcons() {
   const root = document.documentElement;
-  if (iconsTrying || root.classList.contains('icons')) return;
+  if (!game || iconsTrying || root.classList.contains('icons')) return;
   iconsTrying = true;
-  const urls = ['Metadata/Items/Currency/CurrencyRerollRare', 'Metadata/Items/Currency/CurrencyModValues'].map(id => `/icon?id=${encodeURIComponent(id)}`);
-  Promise.all(urls.map(u => new Promise((ok, no) => { const im = new Image(); im.onload = ok; im.onerror = no; im.src = u; })))
-    .then(() => root.classList.add('icons'), () => { /* letters stay */ })
+  const urls = game.markets.map(m => [m.letter, iconUrl(m.id)]);
+  Promise.all(urls.map(([, u]) => new Promise((ok, no) => { const im = new Image(); im.onload = ok; im.onerror = no; im.src = u; })))
+    .then(() => { for (const [letter, u] of urls) root.style.setProperty(`--ic-${letter}`, `url("${u}")`); root.classList.add('icons'); }, () => { /* letters stay */ })
     .finally(() => { iconsTrying = false; });
 }
 
@@ -276,7 +356,7 @@ const PAGES = [['desk', 'Desk'], ['markets', 'Markets'], ['flips', 'Flips'], ['a
 // poe.ninja, quietly: on or off, and when its prices were last fetched.
 function ninjaLine() {
   const n = state.status?.ninja;
-  if (!n) return '';
+  if (!n || !poe1()) return '';  // the desk asks poe.ninja for PoE 1's card rewards only
   const what = state.practice ? 'not used in practice (its prices are today’s)' : !n.on ? 'off' : n.last_run ? `${n.from_cache ? 'last fetched' : 'fetched'} ${ago(n.last_run)}${n.errors?.length ? ' <span class="gold" title="' + esc(n.errors.join('; ')) + '">(last try failed)</span>' : ''}` : 'on, not fetched yet';
   return `<span title="Prices for card rewards the exchange does not trade">poe.ninja: ${what}</span><br>`;
 }
@@ -286,7 +366,7 @@ function feesLine() {
   if (!f) return '';
   const failed = f.error ? ` <span class="gold" title="${esc(f.error)}">(last try failed)</span>` : '';
   const what = f.items ? `${f.items.toLocaleString()} items, fetched ${ago(f.fetched)}${f.stale ? ' (from an earlier league)' : ''}${failed}` : `not fetched yet${failed}`;
-  return `<span title="What each item costs in Gold to order on the exchange. Fetched once per league.">Gold fees (poedb.tw): ${what}</span><br>`;
+  return `<span title="What each item costs in Gold to order on the exchange. Fetched once per league.">Gold fees (${feeSite()}): ${what}</span><br>`;
 }
 // The menu can fold into a rail of icons, which leaves the tables more room. Labels and the footer
 // stay a hover away, and the choice is remembered on this machine.
@@ -321,14 +401,14 @@ function renderTop(idle = false) {
   const s = state.status, sync = s.sync, sm = state.summary, flashed = bridgeFlash(sm);
   const leagues = (s.leagues || []).filter(l => l.kind !== 'variant' || l.league === state.league).slice(0, 40);
   const bar = flash => `
-    <select id="leagueSel" title="${state.practice ? 'Stop the practice to change league' : 'League'}" ${state.practice ? 'disabled' : ''}>${leagues.map(l => `<option value="${esc(l.league)}" ${l.league === state.league ? 'selected' : ''}>${esc(l.league)}${l.family ? ` · ${esc(familyWord(l.family))}` : ''}</option>`).join('')}</select>
-    ${sm ? `<div class="stat orb" data-divfrac role="button" tabindex="0" title="Parts of a Divine in Chaos, and a converter"><i class="ci d big"></i><div><b${flash ? ` class="${flash}"` : ''}>${fmt(sm.bridge)}${CUR.c} ${pct(sm.bridge_change_24h)}</b><span>Divine Orb</span></div></div>
+    ${gameSwitch()}<select id="leagueSel" title="${state.practice ? 'Stop the practice to change league' : 'League'}" ${state.practice ? 'disabled' : ''}>${leagues.map(l => `<option value="${esc(l.league)}" ${l.league === state.league ? 'selected' : ''}>${esc(l.league)}${l.family ? ` · ${esc(familyWord(l.family))}` : ''}</option>`).join('')}</select>
+    ${sm ? `<div class="stat orb" data-divfrac role="button" tabindex="0" title="Parts of a ${game.store.word} in ${game.base.word}, and a converter"><i class="ci ${game.store.letter} big"></i><div><b${flash ? ` class="${flash}"` : ''}>${fmt(sm.bridge)}${CUR[game.base.letter]} ${pct(sm.bridge_change_24h)}</b><span>${game.store.name}</span></div></div>
     <div class="stat" title="${sm.league_day == null ? 'The archive does not reach back to this league’s first hour.' : ''}"><b>Day ${sm.league_day ?? '–'}</b><span>of league</span></div>
-    <div class="stat"><b>${compactMoney(sm.value_24h, sm.bridge)}</b><span>traded, 24h</span></div>
+    <div class="stat"><b>${compactMoney(sm.value_24h, sm)}</b><span>traded, 24h</span></div>
     ${state.practice ? `<div class="stat"><b class="violet">${esc(practiceTime(state.practice))}</b><span>practice hour</span></div>` : `<div class="stat"><b>${ago(sm.as_of + 3600)}</b><span>latest hour</span></div>`}` : ''}
     <span class="grow"></span>
     <div class="sync" title="${esc(sync.error || '')}"><span class="dot ${sync.error ? 'err' : sync.running ? 'busy' : ''}"></span>${esc(sync.error ? 'Sync failed' : sync.message)}</div>
-    <div class="seg" id="unitSeg" title="Show prices in Chaos or Divine"><button class="${state.unit === 'chaos' ? 'on' : ''}" data-u="chaos" title="Prices in Chaos"><i class="ci c"></i><span class="kt">Chaos</span></button><button class="${state.unit === 'divine' ? 'on' : ''}" data-u="divine" title="Prices in Divine"><i class="ci d"></i><span class="kt">Divine</span></button></div>
+    <div class="seg" id="unitSeg" title="Show prices in ${orList(game.order.map(m => m.word))}">${game.order.map(m => `<button class="${state.unit === m.key ? 'on' : ''}" data-u="${m.key}" title="Prices in ${m.word}"><i class="ci ${m.letter}"></i><span class="kt">${m.word}</span></button>`).join('')}</div>
     <button class="btn" id="hideoutBtn" title="Compact always-on-top view (H)">${BI.hideout}Hideout</button>`;
   const now = bar('');  // without the flash, which is a moment and not a state
   if (now !== topShown && !(idle && document.activeElement?.id === 'leagueSel')) {
@@ -339,24 +419,46 @@ function renderTop(idle = false) {
   if ($('#dfrac') && !$('#dfrac').hidden) drawFractions();  // a new hour or practice step moves the Divine price
 }
 function bindTop() {
+  if ($('#gameSeg')) $('#gameSeg').onclick = e => { const g = e.target.closest('[data-g]')?.dataset.g; if (g && g !== game.realm) switchGame(g); };
+  if (!$('#leagueSel')) return;  // the bar of a game with no history yet holds the game switch alone
   $('#leagueSel').onchange = async e => { state.league = e.target.value; await api('/api/league', { league: state.league }); state.summary = null; route(); };
   // The other currency is the same answers shown differently: the page is drawn again from what it has.
-  $('#unitSeg').onclick = e => { const u = e.target.closest('[data-u]')?.dataset.u; if (u && u !== state.unit) { state.unit = localStorage.unit = u; route({ again: true }); } };
+  $('#unitSeg').onclick = e => { const u = e.target.closest('[data-u]')?.dataset.u; if (u && u !== state.unit) { state.unit = localStorage[gameKey('unit')] = u; route({ again: true }); } };
   $('#hideoutBtn').onclick = openHideout;
+}
+// The game switch, next to the league list: the desk keeps both games' markets current, and this says
+// which one it shows. Each game has its own ledger. A rehearsal plays one game's past, so it is
+// stopped before the other game is shown; the desk refuses the switch until then.
+const gameSwitch = () => games.length < 2 ? '' : `<div class="seg" id="gameSeg" title="Game">${games.map(g => `<button type="button" data-g="${esc(g.realm)}" class="${g.realm === game.realm ? 'on' : ''}" title="${state.practice ? 'Stop the practice to change game' : esc(g.name)}" ${state.practice ? 'disabled' : ''}>${esc(g.short)}</button>`).join('')}</div>`;
+// The desk may take a few seconds to show the other game. The window says it is working, and loads
+// again once the desk has switched: every page, list and remembered choice is then the other game's.
+async function switchGame(realm) {
+  if (leaving || document.body.dataset.switching) return;
+  document.body.dataset.switching = '1'; document.body.classList.add('busy');
+  for (const b of document.querySelectorAll('#gameSeg button')) b.disabled = true;
+  try { await api('/api/game', { game: realm }); leave(); }
+  catch (err) {
+    delete document.body.dataset.switching; document.body.classList.remove('busy');
+    for (const b of document.querySelectorAll('#gameSeg button')) b.disabled = !!state.practice;
+    if (!leaving) toast(err.message, true);
+  }
 }
 
 // ------------------------------------------------------- parts of a Divine
-// Prices under one Divine are paid in Chaos, so 0.1 to 0.9 Divine in whole Chaos, and a two-way
-// converter. It reads state.bridge, the price the top bar shows, so in a rehearsal it follows the
-// practice hour. Opened from any [data-divfrac] (the top bar's Divine price, the hideout's).
+// Prices under one Divine are paid in the everyday currency, so 0.1 to 0.9 Divine in whole Chaos (in
+// PoE 2, whole Exalted), and a converter both ways: from each cheaper currency into Divines, and from
+// Divines into each of them. It reads the prices the top bar shows (state.bridge, state.rates), so in
+// a rehearsal it follows the practice hour. Opened from any [data-divfrac] (the top bar's Divine
+// price, the hideout's).
+const fractionFields = () => [...game.order.filter(m => m !== game.store), game.store];
 function openFractions(anchor) {
   let pop = $('#dfrac');
   if (!pop) {
-    pop = document.createElement('aside'); pop.id = 'dfrac'; pop.setAttribute('aria-label', 'Parts of a Divine'); document.body.append(pop);
-    pop.innerHTML = `<header><h2>Parts of a Divine</h2><span class="grow"></span><button type="button" class="btn ghost" data-x title="Close (Esc)">✕</button></header>
-      <div data-parts></div>
-      <div class="conv"><label class="f">Chaos<input type="number" name="fc" min="0" step="any" placeholder="75"></label><span data-fc class="muted"></span></div>
-      <div class="conv"><label class="f">Divines<input type="number" name="fd" min="0" step="any" placeholder="0.5"></label><span data-fd class="muted"></span></div>`;
+    const S = game.store;
+    pop = document.createElement('aside'); pop.id = 'dfrac'; pop.setAttribute('aria-label', `Parts of a ${S.word}`); document.body.append(pop);
+    pop.innerHTML = `<header><h2>Parts of a ${S.word}</h2><span class="grow"></span><button type="button" class="btn ghost" data-x title="Close (Esc)">✕</button></header>
+      <div data-parts></div>${fractionFields().map(m => `
+      <div class="conv"><label class="f">${m.plural}<input type="number" name="f${m.letter}" min="0" step="any" placeholder="${m === S ? '0.5' : '75'}"></label><span data-f${m.letter} class="muted"></span></div>`).join('')}`;
     pop.oninput = drawFractions;
     pop.onclick = e => { if (e.target.closest('[data-x]')) closeFractions(); };
     pop.onkeydown = e => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeFractions(); } };
@@ -368,15 +470,20 @@ function openFractions(anchor) {
   drawFractions();
 }
 function drawFractions() {
-  const pop = $('#dfrac'), b = state.bridge;
+  const pop = $('#dfrac'), b = state.bridge, S = game.store, B = game.base;
   if (!pop) return;
-  if (!b) { $('[data-parts]', pop).innerHTML = '<p class="muted">No Divine price yet.</p>'; return; }
-  $('[data-parts]', pop).innerHTML = `<p class="muted small">1 Divine is ${fmt(b)}${CUR.c}${state.practice ? ' at the practice hour' : ''}.</p>
-    <div class="parts">${[1, 2, 3, 4, 5, 6, 7, 8, 9].map(k => `<span>0.${k}${CUR.d}</span><b>${Math.round(k / 10 * b)}${CUR.c}</b>`).join('')}</div>`;
-  const read = name => { const v = $(`[name="${name}"]`, pop).value.trim(); return v === '' ? null : +v; };
-  const c = read('fc'), d = read('fd');
-  $('[data-fc]', pop).innerHTML = c == null ? '' : c >= 0 && isFinite(c) ? `= ${fmt(c / b)}${CUR.d}` : 'Type an amount of zero or more.';
-  $('[data-fd]', pop).innerHTML = d == null ? '' : d >= 0 && isFinite(d) ? `= ${fmt(d * b)}${CUR.c}` : 'Type an amount of zero or more.';
+  if (!b) { $('[data-parts]', pop).innerHTML = `<p class="muted">No ${S.word} price yet.</p>`; return; }
+  $('[data-parts]', pop).innerHTML = `<p class="muted small">1 ${S.word} is ${fmt(b)}${CUR[B.letter]}${state.practice ? ' at the practice hour' : ''}.</p>
+    <div class="parts">${[1, 2, 3, 4, 5, 6, 7, 8, 9].map(k => `<span>0.${k}${CUR[S.letter]}</span><b>${Math.round(k / 10 * b)}${CUR[B.letter]}</b>`).join('')}</div>`;
+  // One Divine in a cheaper currency: the top bar's price for the everyday one, the two rates for another.
+  const perStore = m => m === B ? b : rateOf(S.key) / rateOf(m.key);
+  const cheaper = fractionFields().filter(m => m !== S && perStore(m) > 0);
+  for (const m of fractionFields()) {
+    const typed = $(`[name="f${m.letter}"]`, pop).value.trim(), v = typed === '' ? null : +typed, out = $(`[data-f${m.letter}]`, pop);
+    out.innerHTML = v == null ? '' : !(v >= 0 && isFinite(v)) ? 'Type an amount of zero or more.'
+      : m !== S ? (perStore(m) > 0 ? `= ${fmt(v / perStore(m))}${CUR[S.letter]}` : `No ${m.word} price yet.`)
+      : `= ${cheaper.map(o => `${fmt(v * perStore(o))}${CUR[o.letter]}`).join(' <span class="dim">or</span> ')}`;
+  }
 }
 function closeFractions() { const pop = $('#dfrac'); if (pop) pop.hidden = true; }
 const fractionsOpen = () => $('#dfrac') && !$('#dfrac').hidden;
@@ -387,18 +494,20 @@ document.addEventListener('click', e => {
 });
 document.addEventListener('keydown', e => {
   const anchor = e.target.closest?.('[data-divfrac]');
-  if (anchor && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); openFractions(anchor); $('#dfrac [name=fc]').focus(); }
+  if (anchor && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); openFractions(anchor); $('#dfrac input').focus(); }
 });
 
 // -------------------------------------------------------------------- views
 async function loadDesk() {
-  const turn = routing;
+  const want = state.league;
   const d = await api(withLeague('/api/desk'));
   // The top bar, the item list and every later request (a recorded trade too) read these. An answer
-  // for a league the player has since left, arriving late for a draw that was replaced, must not put
-  // that league back.
-  if (turn === routing || d.summary.league === state.league) {
-    state.summary = d.summary; state.bridge = d.summary.bridge; state.league = d.summary.league; state.market = d.market;
+  // for a league the player has since left must not put that league back. It is told by the league
+  // and not by which draw asked: the league list sets the league first and draws only after the
+  // desk has stored the choice, and an answer may land in between. With no league chosen (the first
+  // look, or a rehearsal that just ended) the desk's answer names it.
+  if (state.league == null || state.league === want || d.summary.league === state.league) {
+    state.summary = d.summary; priced(d.summary); state.league = d.summary.league; state.market = d.market;
   }
   return d;
 }
@@ -411,14 +520,14 @@ function later(place, promise, draw, waiting) {
   promise.then(v => place.replaceWith(...[draw(v)].flat().filter(Boolean))).catch(err => { place.className = 'empty'; place.textContent = err.message; });
 }
 async function viewDesk(main) {
-  const asked = [api(withLeague('/api/flips', { share: state.share, limit: 40, ...bankQuery() })), api(withLeague('/api/arbitrage', { share: state.share, ...bankQuery() })), api(withLeague('/api/league', { horizon: 7, unit: 'divine' })), api(withLeague('/api/ledger', { share: state.share }))];
+  const asked = [api(withLeague('/api/flips', { share: state.share, limit: 40, ...bankQuery() })), api(withLeague('/api/arbitrage', { share: state.share, ...bankQuery() })), api(withLeague('/api/league', { horizon: 7, unit: game.store.key })), api(withLeague('/api/ledger', { share: state.share }))];
   for (const p of asked) p.catch(() => {});  // each failure is shown where its answer would go
   const d = await loadDesk();
   // The four answers usually come together; the others get a moment before the page opens without them.
   await Promise.race([Promise.allSettled(asked), new Promise(done => setTimeout(done, 150))]);
   const [flipsAsked, setsAsked, leagueAsked, ordersAsked] = asked;
   renderTop();
-  const s = d.summary, liquid = d.market.filter(r => r.value_24h > 20000 && r.active > 0.8 && r.change_24h != null);
+  const s = d.summary, liquid = d.market.filter(r => r.value_24h > sized(20000) && r.active > 0.8 && r.change_24h != null);
   const movers = [...liquid].sort((x, y) => y.change_24h - x.change_24h);
   main.innerHTML = `${pageHead(`${esc(s.league)} desk`, `<p>What is worth doing this hour, from the exchange’s latest published prices.</p>
       <p>The exchange publishes an hour only after it ends, so the desk is one to two hours behind the game. Check the live ratio in game before you trade.</p>
@@ -441,7 +550,7 @@ async function viewDesk(main) {
       '<p>The orders you recorded that need something from you now: re-price (with the ratio to post instead), cancel or collect, or check in game because the desk thinks more of it has filled. Click the advice for its reason. The buttons record what you did in game; nothing is sent to the game. The orders that are fine are on the Ledger page.</p>');
     p.style.marginBottom = '14px';
     const t = table([
-      { h: 'Item', l: 1, f: r => itemCell({ id: r.item, name: r.name }, `${r.side === 'buy' ? 'buying' : 'selling'} ${ratioWords(r.side, r.item_units, r.currency_units, curWord(r.market === 'divine' ? 'Divine' : 'Chaos'))}`) },
+      { h: 'Item', l: 1, f: r => itemCell({ id: r.item, name: r.name }, `${r.side === 'buy' ? 'buying' : 'selling'} ${ratioWords(r.side, r.item_units, r.currency_units, curWord(wordOf(r.market)))}`) },
       { h: 'Filled', f: r => `${fmt(r.filled)} / ${fmt(r.units)}${acts.proposedLine(r)}` },
       { h: 'Age', f: r => dur(r.age / 3600), title: 'How long this order has stood at its ratio' },
       { h: 'Advice', l: 1, f: adviceCell },
@@ -452,7 +561,7 @@ async function viewDesk(main) {
     p.append(t); mine.append(p);
   }).catch(err => { $('#mine', main).innerHTML = `<p class="muted small" style="margin:0 0 12px">Orders: ${esc(err.message)}</p>`; });
 
-  const flips = panel(+state.filters.capital > 0 ? `Best flips for ${fmt(+state.filters.capital)}${CUR.c}` : 'Best flips right now', 'c7', '<a href="#/flips">All flips →</a>');
+  const flips = panel(+state.filters.capital > 0 ? `Best flips for ${fmt(+state.filters.capital)}${CUR[game.ref.letter]}` : 'Best flips right now', 'c7', '<a href="#/flips">All flips →</a>');
   later(flips.appendChild(place()), flipsAsked, f => table([
     { h: 'Item', l: 1, f: r => itemCell(r, `${marketTag(r.kind)}${flipWarn(r)}`) },
     { h: 'Buy order', f: r => order(r.buy_order, true), title: 'Currency you pay, for how many items' },
@@ -462,11 +571,11 @@ async function viewDesk(main) {
   ], f.flips.slice(0, 8), { onRow: r => openItem(r.id), empty: 'No market is liquid enough for a plan yet.' }), 'Working out this hour’s flip plans…');
   g.append(flips);
 
-  const sets = panel(+state.filters.capital > 0 ? `Conversions within ${fmt(+state.filters.capital)}${CUR.c}` : 'Sets worth completing', 'c5', '<a href="#/arbitrage">All conversions →</a>');
+  const sets = panel(+state.filters.capital > 0 ? `Conversions within ${fmt(+state.filters.capital)}${CUR[game.ref.letter]}` : 'Sets worth completing', 'c5', '<a href="#/arbitrage">All conversions →</a>');
   later(sets.appendChild(place()), setsAsked, a => table([
     { h: 'Set', l: 1, f: r => itemCell(r, `${r.need} → ${r.gives} ${esc(r.reward)}`) },
     { h: 'Cost', f: r => money(r.cost) }, { h: 'Worth', f: r => money(r.proceeds) }, { h: 'Margin', f: r => pct(r.margin) },
-  ], a.conversions.filter(r => r.margin > 0.02 && (r.value_24h || 0) >= 2000 && (r.reward_value_24h ?? Infinity) >= 2000 && (!(+state.filters.capital > 0) || r.cost <= +state.filters.capital)).sort((x, y) => (+state.filters.capital > 0 ? y.margin - x.margin : y.profit_per_hour - x.profit_per_hour)).slice(0, 8), { onRow: r => openItem(r.id), empty: 'No set is currently cheaper than its reward.' }), 'Working out this hour’s conversions…');
+  ], a.conversions.filter(r => r.margin > 0.02 && (r.value_24h || 0) >= sized(2000) && (r.reward_value_24h ?? Infinity) >= sized(2000) && (!(+state.filters.capital > 0) || r.cost <= +state.filters.capital)).sort((x, y) => (+state.filters.capital > 0 ? y.margin - x.margin : y.profit_per_hour - x.profit_per_hour)).slice(0, 8), { onRow: r => openItem(r.id), empty: poe1() ? 'No set is currently cheaper than its reward.' : 'No conversion is worth making right now.' }), 'Working out this hour’s conversions…');
   g.append(sets);
   const mv = (title, rows) => {
     const p = panel(title, 'c4');
@@ -483,11 +592,11 @@ async function viewDesk(main) {
 
   // What past leagues did from this day on: two more panels, added when the league figures are there.
   leagueAsked.then(lg => {
-    const pb = lg.playbook.items.filter(r => r.traded_now && (r.value_now || 0) >= 5000);
+    const pb = lg.playbook.items.filter(r => r.traded_now && (r.value_now || 0) >= sized(5000));
     if (!pb.length || lg.truncated) return;
     const cols = [
       { h: 'Item', l: 1, f: r => itemCell(r) },
-      { h: 'Typical move', f: r => pct(r.median, 0), title: 'Median over the next 7 days in past leagues, priced in Divine' },
+      { h: 'Typical move', f: r => pct(r.median, 0), title: `Median over the next 7 days in past leagues, priced in ${game.store.word}` },
       { h: 'Rose in', f: r => `${Math.round(r.up_share * r.n)} of ${r.n}` },
     ];
     const hint = `<a href="#/league">Day ${lg.day} playbook →</a>`;
@@ -520,13 +629,13 @@ async function viewMarkets(main) {
   const f = state.filters, cats = [...new Set(d.market.map(r => r.category))].sort();
   main.innerHTML = `${pageHead('Markets', `<p>Every item that trades on the exchange.</p>
       <ul><li><b>Price</b> is the model’s fair value. The ± after it says how sure the model is of the value now; hover it for the range. It is not a forecast: single trades often land outside.</li>
-      <li><b>vs Chaos</b> and <b>vs Divine</b> are what the item’s two markets actually pay. The Divine market is usually dearer, and for cheap items by a lot.</li>
+      <li>${andList(game.order.map(m => `<b>vs ${m.word}</b>`))} are what the item’s ${game.markets.length === 2 ? 'two' : game.markets.length} markets actually pay. ${game.markets.length === 2 ? `The ${game.store.word} market is usually dearer, and for cheap items by a lot.` : `The ${game.store.word} market usually pays the most.`}</li>
       <li>The 24h and 7d changes are blank in an item’s first day of the league: launch prices are no level to compare with.</li></ul>
       <p>Click an item for its chart. Tick “Watchlist only” to copy a search string for the game’s search box.</p>`)}
     <div class="bar">
       <label class="f">Search<input type="search" id="q" placeholder="Item name" value="${esc(f.q)}"></label>
       <label class="f">Category<select id="cat"><option value="">All</option>${cats.map(c => `<option ${c === f.category ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></label>
-      <label class="f">Min. traded / 24h (c)<input type="number" id="minv" value="${f.minValue}" min="0" step="500"></label>
+      <label class="f">Min. traded / 24h (${game.ref.letter})<input type="number" id="minv" value="${f.minValue}" min="0" step="${sized(500)}"></label>
       <label class="f" style="flex-direction:row;align-items:center;gap:6px;padding-bottom:6px"><input type="checkbox" id="wonly" ${f.watched ? 'checked' : ''}> Watchlist only</label>
       <button class="btn" id="ssBtn" hidden title="A search string for the game's search box that finds the items shown">Copy search string</button>
       <span class="muted small" id="count" style="padding-bottom:7px"></span>
@@ -538,19 +647,22 @@ async function viewMarkets(main) {
     const ss = $('#ssBtn', main);  // for the watchlist: shown with "Watchlist only" on
     ss.hidden = !f.watched || !rows.length;
     ss.onclick = () => openSearchString(rows.map(r => r.id), 'your watchlist');
-    const t = table([
+    // What bids: Chaos where everything is counted in it, and each market's own currency otherwise.
+    const bids = game.ref === game.base ? game.ref.word : 'currency';
+    const cols = [
       { h: '', l: 1, f: r => `<button class="star ${r.watched ? 'on' : ''}" data-watch="${esc(r.id)}" title="Watch">★</button>` },
       { h: 'Item', l: 1, f: r => itemCell(r, esc(r.category)), s: r => r.name },
       { h: 'Price', f: r => `${money(r.price)}${fairRange(r)}`, s: r => r.price, title: 'Fair value, and how sure the model is of it (±). How sure the model is about the value now. Not a forecast: single trades often land outside.' },
       { h: '24h', f: r => pct(r.change_24h), s: r => r.change_24h },
       { h: '7d', f: r => pct(r.change_7d), s: r => r.change_7d },
-      { h: 'vs Chaos', f: r => money(r.chaos), s: r => r.chaos, title: 'Typical price in the item-for-Chaos market' },
-      { h: 'vs Divine', f: r => money(r.divine), s: r => r.divine, title: 'Typical price in the item-for-Divine market, at the current Divine price' },
-      { h: 'Divine premium', f: r => pct(r.premium), s: r => r.premium, title: 'How much more the Divine market pays than the Chaos market' },
+      ...game.order.map(m => ({ h: `vs ${m.word}`, f: r => money(r[m.key]), s: r => r[m.key], title: `Typical price in the item-for-${m.word} market${m === game.ref ? '' : `, at the current ${m.word} price`}` })),
+      { h: `${game.store.word} premium`, f: r => pct(r.premium), s: r => r.premium, title: `How much more the ${game.store.word} market pays than the ${game.base.word} market` },
       { h: 'Traded 24h', f: r => money(r.value_24h), s: r => r.value_24h },
-      { h: 'Bids vs offers', f: r => r.imbalance == null ? '–' : `<span class="meter" title="${r.imbalance > 0 ? 'More Chaos bidding than items offered' : 'More items offered than Chaos bidding'}"><i style="left:${r.imbalance > 0 ? 50 : 50 + r.imbalance * 50}%;width:${Math.abs(r.imbalance) * 50}%;background:var(--${r.imbalance > 0 ? 'up' : 'down'})"></i></span>`, s: r => r.imbalance, title: 'Resting Chaos bids against resting item offers' },
+      { h: 'Bids vs offers', f: r => r.imbalance == null ? '–' : `<span class="meter" title="${r.imbalance > 0 ? `More ${bids} bidding than items offered` : `More items offered than ${bids} bidding`}"><i style="left:${r.imbalance > 0 ? 50 : 50 + r.imbalance * 50}%;width:${Math.abs(r.imbalance) * 50}%;background:var(--${r.imbalance > 0 ? 'up' : 'down'})"></i></span>`, s: r => r.imbalance, title: `Resting ${bids} bids against resting item offers` },
       { h: '3 days', f: r => spark(r.spark, r.change_24h >= 0 ? 'var(--up)' : 'var(--down)') },
-    ], rows, { id: 'markets', sort: 8, onRow: r => openItem(r.id), empty: 'No item matches these filters.' });
+    ];
+    // Sorted by what trades most; the column's place depends on how many markets the game has.
+    const t = table(cols, rows, { id: 'markets', sort: cols.findIndex(c => c.h === 'Traded 24h'), onRow: r => openItem(r.id), empty: 'No item matches these filters.' });
     t.addEventListener('click', async e => {
       const b = e.target.closest('[data-watch]'); if (!b) return;
       const row = d.market.find(r => r.id === b.dataset.watch); row.watched = !row.watched; b.classList.toggle('on', row.watched); if (row.watched) { b.classList.add('pop'); b.onanimationend = () => b.classList.remove('pop'); }
@@ -571,14 +683,19 @@ const halfRange = r => r.fair_low == null || r.fair_high == null || !r.price ? n
 const plusMinus = h => `±${(h * 100).toFixed(h < 0.01 ? 2 : 1)}%`;
 function fairRange(r) {
   if (r.fair_low == null || r.fair_high == null || !r.price) return '';
-  const half = (r.fair_high - r.fair_low) / 2 / r.price, unit = state.unit === 'divine' && state.bridge ? state.bridge : 1;
-  return `<span class="dim small" title="Model sure within ${fmt(r.fair_low / unit)} to ${fmt(r.fair_high / unit)} ${unit === 1 ? 'Chaos' : 'Divine'}. How sure the model is about the value now. Not a forecast: single trades often land outside."> ${plusMinus(half)}</span>`;
+  const half = (r.fair_high - r.fair_low) / 2 / r.price, [low, m] = asUnit(r.fair_low), [high] = asUnit(r.fair_high);
+  return `<span class="dim small" title="Model sure within ${fmt(low)} to ${fmt(high)} ${m.word}. How sure the model is about the value now. Not a forecast: single trades often land outside."> ${plusMinus(half)}</span>`;
 }
+// Facts the page states that are PoE 1's alone: its Gold fees in figures, its card sets and vendor
+// recipes, poe.ninja's listings. A text that carries one is written without it for the other game.
+const poe1 = () => game.realm === 'poe1';
+// Whose page the Gold fee table was read from, as the desk's status credits it: "poedb.tw", "poe2db.tw".
+const feeSite = () => (state.status?.fees?.credit || '').replace(/^Gold fees from /, '') || 'poedb.tw';
 // Where each Gold fee came from, in words: your own records, the fee table from poedb.tw, or your assumption.
 const feeSource = r => (r.gold_sources || []).map(x => x.source === 'your trades' ? `from your trades (${x.trades})` : x.source === 'fee table' ? 'fee table' : x.source === 'your assumption' ? 'your assumed fee' : 'unknown').filter((v, i, a) => a.indexOf(v) === i).join(', ');
 // The fee's two parts and where they came from wait in the tooltip, so the wide tables stay narrow.
 const goldCell = (r, value) => r.gold == null
-  ? `<span class="dim cellnote" title="No Gold fee known for ${esc((r.gold_sources || []).filter(x => x.source === 'unknown').map(x => x.id).join(', '))}. The fee table from poedb.tw has not been fetched or does not list it. Record the Gold of an order in the Ledger, or enter an assumed fee on the Flips page.">Gold unknown</span>`
+  ? `<span class="dim cellnote" title="No Gold fee known for ${esc((r.gold_sources || []).filter(x => x.source === 'unknown').map(x => x.id).join(', '))}. The fee table from ${feeSite()} has not been fetched or does not list it. Record the Gold of an order in the Ledger, or enter an assumed fee on the Flips page.">Gold unknown</span>`
   : `<span title="${esc([r.gold_buy != null && r.gold_sell != null ? `One item: ${fmt(r.gold_buy)} Gold to buy it, ${fmt(r.gold_sell)} Gold to sell it.` : '', feeSource(r) ? `Fees: ${feeSource(r)}.` : ''].filter(Boolean).join(' '))}">${value}</span>`;
 const flipCols = (mine = []) => [
   { h: 'Item', l: 1, f: r => itemCell(r, `${marketTag(r.kind)}${flipWarn(r)}`), s: r => r.name },
@@ -589,11 +706,11 @@ const flipCols = (mine = []) => [
   { h: 'Units / hour', f: r => `<span title="${esc(shareTitle(r))}">${fmt(r.units_per_hour)}</span>`, s: r => r.units_per_hour },
   { h: 'One lot every', f: r => `<span class="${r.slow ? 'gold' : ''}" title="${esc(lotTitle(r))}">${dur(r.hours_per_lot)}</span>`, s: r => r.hours_per_lot, title: 'An order fills in multiples of its ratio: "7 for 3" fills three items at a time. How long your share of the trade takes to fill one lot of the bigger order' },
   { h: 'Est. / hour', f: r => money(r.profit_per_hour), s: r => r.profit_per_hour },
-  { h: 'Last 7 days', f: r => replayCell(r.replay), s: r => r.replay?.vs_divine ?? r.replay?.return, title: replayTitle },
+  { h: 'Last 7 days', f: r => replayCell(r.replay), s: r => r.replay?.vs_divine ?? r.replay?.return, title: replayTitle() },
   { h: 'Capital', f: r => money(r.capital), s: r => r.capital, title: 'Roughly six hours of buying held as inventory' },
   { h: 'Bid queue', f: r => dur(r.bid_queue_hours), s: r => r.bid_queue_hours, title: 'Resting bids already in the buy market, in hours of that market’s volume' },
   { h: 'Offer queue', f: r => dur(r.ask_queue_hours), s: r => r.ask_queue_hours, title: 'Items already on offer in the sell market, in hours of that market’s volume' },
-  { h: 'Per 1,000 Gold', f: r => goldCell(r, money(r.chaos_per_1000_gold)), s: r => r.chaos_per_1000_gold, title: 'Chaos earned for every 1,000 Gold the orders cost. An order costs Gold for each thing it asks for: each item when you buy, each Chaos or Divine when you sell. Hover a figure for the two parts' },
+  { h: 'Per 1,000 Gold', f: r => goldCell(r, money(r.chaos_per_1000_gold)), s: r => r.chaos_per_1000_gold, title: `${game.ref.plural} earned for every 1,000 Gold the orders cost. An order costs Gold for each thing it asks for: each item when you buy, each ${orList(game.order.map(m => m.word))} when you sell. Hover a figure for the two parts` },
   { h: 'Gold / hour', f: r => goldCell(r, fmt(r.gold_per_hour)), s: r => r.gold_per_hour, title: 'Gold the orders cost at the units per hour this plan expects' },
   { h: 'Minutes', f: r => `<span title="${r.orders} order${r.orders === 1 ? '' : 's'} to post">${mins(r.minutes)}</span>`, s: r => r.minutes, title: 'Your time to post this plan’s orders once, at the minutes per order you set. Hover a figure for how many orders' },
   { h: 'Per hour of your time', f: r => money(r.profit_per_own_hour), s: r => r.profit_per_own_hour, title: 'Est. / hour × 60 ÷ minutes: if you post one buy and one sell order for each hour the market runs' },
@@ -601,18 +718,27 @@ const flipCols = (mine = []) => [
 // Where a plan's share of the flow comes from: your recorded orders, or the share you set.
 const shareTitle = r => r.share == null ? '' : `Assumes you get ${plainPct(r.share, 1)} of the flow: the share you set on this page`;
 // A flip's last week, against holding Divines first: at a league start the Divine rises fast, so a
-// gain in Chaos can be a loss next to it.
+// gain in Chaos can be a loss next to it. Where amounts are counted in Divines the return says both,
+// and is shown alone.
 function replayCell(rp, sales = true) {
   if (!rp) return '<span class="dim">no fills</span>';
-  const vs = rp.vs_divine == null ? '' : `${pct(rp.vs_divine, 0)} <span class="dim">vs Divines</span>`;
+  const R = game.ref.plural, S = game.store.plural;
+  const vs = !game.vsStore || rp.vs_divine == null ? '' : `${pct(rp.vs_divine, 0)} <span class="dim">vs ${S}</span>`;
   // The rest of the replay waits in the tooltip: the rate on the stake, the part sold, what Divines made.
   const signed0 = v => v == null ? '–' : `${v > 0 ? '+' : ''}${(v * 100).toFixed(0)}%`;
   const sold = rp.realized != null && rp.return != null && Math.abs(rp.realized - rp.return) > 0.005 ? `, ${signed0(rp.realized)} already sold` : '';
   const rate = plain(replayRate(rp));
-  const detail = `${signed0(rp.return)} in Chaos${rate ? ` (${rate})` : ''}${sold}. Holding Divines made ${signed0(rp.divines)}.${sales ? ` ${rp.sales} sale${rp.sales === 1 ? '' : 's'}.` : ''}`;
-  return `<span title="${esc(detail)}">${vs || pct(rp.return, 0)}<div class="muted small">${vs ? `${pct(rp.return, 0)} in Chaos` : `Divines ${pct(rp.divines, 0)}`}</div></span>`;
+  const detail = `${signed0(rp.return)} in ${R}${rate ? ` (${rate})` : ''}${sold}.${game.vsStore ? ` Holding ${S} made ${signed0(rp.divines)}.` : ''}${sales ? ` ${rp.sales} sale${rp.sales === 1 ? '' : 's'}.` : ''}`;
+  return `<span title="${esc(detail)}">${vs || pct(rp.return, 0)}<div class="muted small">${vs ? `${pct(rp.return, 0)} in ${R}` : game.vsStore ? `${S} ${pct(rp.divines, 0)}` : `in ${R}`}</div></span>`;
 }
-const replayTitle = 'This plan’s rule replayed over the last 7 days on a 1,000 Chaos stake, re-posting every 4 hours. First: its result against simply holding Divines over the same hours, the one that counts; under it, its return in Chaos (what is still held valued at fair value). Hover a figure for the rate per hour on the stake, the part already sold and what Divines made. “Est. / hour” assumes as much capital as the markets absorb, so for a deep market it is far above the rate on 1,000 Chaos';
+// The stake every replay is measured on: "1,000 Chaos", "5 Divine".
+const replayStake = () => sized(1000).toLocaleString('en-US');
+const replayTitle = () => {
+  const R = game.ref, S = game.store.plural, stake = replayStake();
+  return game.vsStore
+    ? `This plan’s rule replayed over the last 7 days on a ${stake} ${R.word} stake, re-posting every 4 hours. First: its result against simply holding ${S} over the same hours, the one that counts; under it, its return in ${R.plural} (what is still held valued at fair value). Hover a figure for the rate per hour on the stake, the part already sold and what ${S} made. “Est. / hour” assumes as much capital as the markets absorb, so for a deep market it is far above the rate on ${stake} ${R.plural}`
+    : `This plan’s rule replayed over the last 7 days on a ${stake} ${R.word} stake, re-posting every 4 hours: its return in ${R.plural} (what is still held valued at fair value). Hover a figure for the rate per hour on the stake and the part already sold. “Est. / hour” assumes as much capital as the markets absorb, so for a deep market it is far above the rate on ${stake} ${R.plural}`;
+};
 // A flip whose Divine market pays far more than its Chaos market: the order fills rarely.
 // A flip whose one lot takes longer than a sitting to fill: slow, and it says how thin its market is.
 const flipWarn = r => (r.warning ? ` <span class="gold" title="${esc(r.warning)}">⚠ rare fills</span>` : '')
@@ -625,27 +751,31 @@ async function viewFlips(main) {
   const f = state.filters;
   if (!state.summary) await loadDesk();
   const d = await api(withLeague('/api/flips', { share: state.share, min_margin: f.minMargin, kind: f.kind, ...bankQuery(), ...(f.goldBudget > 0 ? { gold_budget: +f.goldBudget } : {}) }));
-  state.bridge = d.summary.bridge; renderTop();
-  const st = d.settings;
+  priced(d.summary); renderTop();
+  const st = d.settings, R = game.ref, S = game.store.plural, crosses = game.crosses;
   main.innerHTML = `${pageHead('Flips', `<p>Buy low in one market and sell high in the same one or the other, with resting orders. Ranked by estimated profit per hour.</p>
       <ul><li>A plan rests a buy order where the market’s <b>hourly average</b> has dipped, and a sell order where it has risen: levels that a set share of the last two days’ volume traded beyond.</li>
-      <li><b>Chaos → Divine</b> buys from players dumping loot for Chaos and sells to players paying Divines, who pay more.</li>
-      <li>Estimates assume you get ${plainPct(state.share)} of each market’s flow and ignore who is ahead of you in the queue. “Last 7 days” does wait in line, behind the stock already on offer. Judge a plan by its last 7 days against holding Divines; the estimate per hour is a ceiling. Check the in-game book before sizing up.</li></ul>
-      <p><b>Gold.</b> An order costs a fixed fee for each thing it asks for, whatever its price: buying 13 Stacked Decks costs 13 × 35 Gold, selling costs 15 Gold for every Chaos you ask for or 250 for every Divine. So cheap items bought in bulk cost the most Gold, and selling for Divines costs far less Gold than selling for Chaos. The selling fee is the same rule assumed: record a sell order’s Gold in the Ledger and the desk learns the real figure.</p>
-      <p>Fees come from your recorded orders, then the fee table from poedb.tw, then the fee you assume here; otherwise the plan says “Gold unknown”. Hover a Gold figure for where its fee came from.</p>
+      ${crosses.length === 1
+        ? `<li><b>${kindName(crosses[0].kind)}</b> buys from players dumping loot for ${wordOf(crosses[0].buy)} and sells to players paying ${game.by[crosses[0].sell].plural}, who pay more.</li>`
+        : `<li><b>Between markets</b> buys in the market of a cheaper currency and sells in a dearer one’s, where players pay more: ${andList(crosses.map(k => kindName(k.kind)))}.</li>`}
+      <li>Estimates assume you get ${plainPct(state.share)} of each market’s flow and ignore who is ahead of you in the queue. “Last 7 days” does wait in line, behind the stock already on offer. Judge a plan by its last 7 days${game.vsStore ? ` against holding ${S}` : ''}; the estimate per hour is a ceiling. Check the in-game book before sizing up.</li></ul>
+      ${poe1()
+        ? '<p><b>Gold.</b> An order costs a fixed fee for each thing it asks for, whatever its price: buying 13 Stacked Decks costs 13 × 35 Gold, selling costs 15 Gold for every Chaos you ask for or 250 for every Divine. So cheap items bought in bulk cost the most Gold, and selling for Divines costs far less Gold than selling for Chaos. The selling fee is the same rule assumed: record a sell order’s Gold in the Ledger and the desk learns the real figure.</p>'
+        : `<p><b>Gold.</b> An order costs a fixed fee for each thing it asks for, whatever its price: each item when you buy, each ${orList(game.order.map(m => m.word))} when you sell. So cheap items bought in bulk cost the most Gold. The rule was read off orders in Path of Exile and is assumed here: record an order’s Gold in the Ledger and the desk learns the real figure.</p>`}
+      <p>Fees come from your recorded orders, then the fee table from ${feeSite()}, then the fee you assume here; otherwise the plan says “Gold unknown”. Hover a Gold figure for where its fee came from.</p>
       <p>Minutes assume ${+(+st.minutes_per_order).toFixed(2)} minute${st.minutes_per_order === 1 ? '' : 's'} per order: your guess, set here. Enter a bankroll for a session plan.</p>`)}
     <div class="bar">
-      <div class="seg" id="kind">${['all', 'chaos', 'divine', 'cross'].map(k => `<button data-k="${k}" class="${f.kind === k ? 'on' : ''}">${k === 'all' ? 'All plans' : KIND[k]}</button>`).join('')}</div>
+      <div class="seg" id="kind">${flipKinds().map(k => `<button data-k="${k}" class="${f.kind === k ? 'on' : ''}">${k === 'all' ? 'All plans' : k === 'cross' && crosses.length > 1 ? 'Between markets' : kindName(k)}</button>`).join('')}</div>
       <label class="f" title="The share of each market’s volume at your price you expect to get. Every estimate on the desk uses it">Your share of the flow: <span id="shareL">${plainPct(state.share)}</span><input type="range" id="share" min="0.01" max="0.3" step="0.01" value="${state.share}"></label>
       <label class="f" title="Hide plans whose margin is below this">Min. margin (%)<input type="number" id="mm" value="${f.minMargin * 100}" min="0" step="1"></label>
-      <label class="f" title="Chaos you can put to work. With it, plans are cut to orders you can post, and a session plan is built">My bankroll (c)<input type="number" id="cap" value="${f.capital}" placeholder="e.g. 5000" min="0" step="1000"></label>
-      <label class="f" title="Gold is paid when you post an order. With a budget, the session plan picks the plans that earn the most Chaos an hour while posting their orders once stays within it">Gold to spend this session<input type="number" id="gb" value="${f.goldBudget || ''}" placeholder="optional" min="0" step="1000"></label>
-      <label class="f">Rank by<select id="rank">${[['profit', 'Est. / hour'], ['gold', 'Chaos per 1,000 Gold'], ['own', 'Per hour of your time']].map(([k, l]) => `<option value="${k}" ${f.rankBy === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <label class="f" title="${R.plural} you can put to work. With it, plans are cut to orders you can post, and a session plan is built">My bankroll (${R.letter})<input type="number" id="cap" value="${f.capital}" placeholder="e.g. ${sized(5000)}" min="0" step="${sized(1000)}"></label>
+      <label class="f" title="Gold is paid when you post an order. With a budget, the session plan picks the plans that earn the most ${R.plural} an hour while posting their orders once stays within it">Gold to spend this session<input type="number" id="gb" value="${f.goldBudget || ''}" placeholder="optional" min="0" step="1000"></label>
+      <label class="f">Rank by<select id="rank">${[['profit', 'Est. / hour'], ['gold', `${R.plural} per 1,000 Gold`], ['own', 'Per hour of your time']].map(([k, l]) => `<option value="${k}" ${f.rankBy === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
       <label class="f">Search<input type="search" id="q" value="${esc(f.q)}" placeholder="Item name"></label>
       <details class="fold" id="guess" ${stored('flipGuesses', '') === '1' ? 'open' : ''}>
         <summary title="Two guesses of yours that the Gold and time columns use. Click to change them">Your guesses: ${st.assumed_gold_fee == null ? 'no assumed fee' : `${fmt(+st.assumed_gold_fee)} Gold an item where the fee is unknown`}, ${mins(+st.minutes_per_order)} an order</summary>
         <div class="bar" style="margin:6px 0 0">
-        <label class="f" title="Gold per item, used only where neither your records nor the fee table know an item’s fee. It never stands in for the Chaos or Divines a sale asks for. Leave empty to say “unknown”">Assumed fee (Gold / item)<input type="number" id="fee" value="${st.assumed_gold_fee ?? ''}" placeholder="unknown" min="0" step="any"></label>
+        <label class="f" title="Gold per item, used only where neither your records nor the fee table know an item’s fee. It never stands in for the ${orList(game.order.map(m => m.plural))} a sale asks for. Leave empty to say “unknown”">Assumed fee (Gold / item)<input type="number" id="fee" value="${st.assumed_gold_fee ?? ''}" placeholder="unknown" min="0" step="any"></label>
         <label class="f" title="Your guess of how long one order takes you to post. It sets the Minutes and Per hour of your time columns">Minutes per order<input type="number" id="mpo" value="${st.minutes_per_order}" min="0" step="0.5"></label>
         </div></details>
     </div><div id="plan"></div><section class="panel" id="tbl"></section>`;
@@ -653,7 +783,8 @@ async function viewFlips(main) {
   // The search changes the table alone, so only the table is drawn again while you type.
   const draw = () => {
     const q = f.q.toLowerCase();
-    const rows = d.flips.filter(r => (f.kind === 'all' || r.kind === f.kind) && (!q || r.name.toLowerCase().includes(q)));
+    // "cross" is every plan that buys in one market and sells in another, as the desk's own filter reads it.
+    const rows = d.flips.filter(r => (f.kind === 'all' || (f.kind === 'cross' ? r.buy_market !== r.sell_market : r.kind === f.kind)) && (!q || r.name.toLowerCase().includes(q)));
     $('#tbl', main).replaceChildren(table(cols, rows, { id: 'flips', sort: RANK[f.rankBy] ?? RANK.profit, onRow: r => openItem(r.id), empty: 'No plan clears these filters.', dense: true }));
   };
   const drawPlan = () => {
@@ -662,27 +793,27 @@ async function viewFlips(main) {
     host.replaceChildren();
     if (!(bank > 0) || !sp) return;
     const picks = sp.flips, total = sp.expected_per_hour;
-    const p = panel(`Session plan for ${fmt(bank)}${CUR.c}`, '', '', `<p>The plans that would have done best with your bankroll${sp.gold_budget != null ? ' and Gold' : ''}, from those that sold at least twice last week and, at the stake they would get, beat holding Divines.</p>
+    const p = panel(`Session plan for ${fmt(bank)}${CUR[R.letter]}`, '', '', `<p>The plans that would have done best with your bankroll${sp.gold_budget != null ? ' and Gold' : ''}, from those that sold at least twice last week and, at the stake they would get, ${game.vsStore ? `beat holding ${S}` : 'made a profit'}.</p>
       <ul><li>Each item gets a quarter of the bankroll. A plan whose one lot costs more is taken only if its markets fill a lot within 6 hours, and then says what share of your purse that lot is.</li>
-      ${sp.gold_budget != null ? '<li>With a Gold budget, the plan picks what earns the most Chaos an hour while posting every order once stays within it. Posting again later costs Gold again.</li>' : ''}
+      ${sp.gold_budget != null ? `<li>With a Gold budget, the plan picks what earns the most ${R.plural} an hour while posting every order once stays within it. Posting again later costs Gold again.</li>` : ''}
       <li><b>Promised</b> is what the plan expects if every order fills as estimated. It runs well ahead of last week’s replay, which is the figure to trust.</li></ul>`);
     p.style.marginBottom = '14px';
     // The plan's totals: figures that decide whether to run it, so they stay in view.
-    p.insertAdjacentHTML('beforeend', `<div class="body small sptot">Last week <b>${money(sp.replayed_vs_divine_per_hour)}</b> an hour against holding Divines, ${money(sp.replayed_per_hour)} in Chaos · promised ${money(total)} an hour · ${money(sp.deployed)} deployed${sp.gold_budget != null ? ` · ${fmt(sp.gold_used)} of ${fmt(sp.gold_budget)} Gold used` : ''} · about ${mins(sp.minutes)} to post</div>`);
+    p.insertAdjacentHTML('beforeend', `<div class="body small sptot">Last week ${game.vsStore ? `<b>${money(sp.replayed_vs_divine_per_hour)}</b> an hour against holding ${S}, ${money(sp.replayed_per_hour)} in ${R.plural}` : `<b>${money(sp.replayed_per_hour)}</b> an hour`} · promised ${money(total)} an hour · ${money(sp.deployed)} deployed${sp.gold_budget != null ? ` · ${fmt(sp.gold_used)} of ${fmt(sp.gold_budget)} Gold used` : ''} · about ${mins(sp.minutes)} to post</div>`);
     p.append(table([
       { h: 'Item', l: 1, f: r => itemCell(r, `${marketTag(r.kind)}${flipWarn(r)}`) },
       { h: 'Buy order', f: r => order(r.buy_order, true) + postedLine(r, 'buy', d.orders) }, { h: 'Sell order', f: r => order(r.sell_order, false) + postedLine(r, 'sell', d.orders) },
-      { h: 'Margin', f: r => pct(r.margin) }, { h: 'Stake', f: r => `${money(r.stake)}${r.lot_share != null ? `<div class="gold small cellnote">one lot is ${plainPct(r.lot_share)} of your purse</div>` : ''}`, title: 'Chaos to keep working in this item: a quarter of the bankroll, or one whole lot if that is more' },
+      { h: 'Margin', f: r => pct(r.margin) }, { h: 'Stake', f: r => `${money(r.stake)}${r.lot_share != null ? `<div class="gold small cellnote">one lot is ${plainPct(r.lot_share)} of your purse</div>` : ''}`, title: `${R.plural} to keep working in this item: a quarter of the bankroll, or one whole lot if that is more` },
       { h: 'One lot costs', f: r => money(r.lot_cost), title: 'What it takes to post the buy order and to hold enough for one sell order' },
-      { h: 'Last week vs Divines / h', f: r => money(r.replayed_vs_divine_per_hour), title: 'What this plan made an hour over the last week at this stake, minus what the stake would have made held as Divines' },
-      { h: 'Last week / h', f: r => money(r.replayed_per_hour), title: 'What this plan made an hour over the last week at this stake, in Chaos' },
+      ...(game.vsStore ? [{ h: `Last week vs ${S} / h`, f: r => money(r.replayed_vs_divine_per_hour), title: `What this plan made an hour over the last week at this stake, minus what the stake would have made held as ${S}` }] : []),
+      { h: 'Last week / h', f: r => money(r.replayed_per_hour), title: `What this plan made an hour over the last week at this stake, in ${R.plural}` },
       { h: 'Promised / h', f: r => money(r.est), title: 'What the plan expects if every order fills as estimated; it runs well ahead of the replay' },
       { h: 'Per 1,000 Gold', f: r => r.chaos_per_1000_gold == null ? '<span class="dim cellnote">Gold unknown</span>' : `<span title="${esc(`Fees: ${feeSource(r)}`)}">${money(r.chaos_per_1000_gold)}</span>` },
       { h: 'Gold to post', f: r => r.gold_to_post == null ? '–' : fmt(r.gold_to_post), title: 'Gold to post this plan’s buy and sell orders once, at the size of its stake' },
       { h: 'Gold / hour', f: r => r.gold_per_hour == null ? '–' : fmt(r.gold_per_hour), title: 'Gold an hour at the fills this stake expects, if you keep re-posting' },
       { h: 'Minutes', f: r => mins(r.minutes) },
-      { h: 'Last 7 days', f: r => replayCell(r.replay, false), title: replayTitle },
-    ], picks, { dense: true, onRow: r => openItem(r.id), empty: sp.trailing_divines ? `Nothing beat holding Divines (${pct(sp.divines, 0)} over the last week): ${sp.trailing_divines} plan${sp.trailing_divines === 1 ? '' : 's'} made Chaos but less than the Divine rose.` : sp.gold_budget != null ? 'No plan with a known Gold fee fits this bankroll and Gold budget.' : 'No plan fits this bankroll with the current filters.' }));
+      { h: 'Last 7 days', f: r => replayCell(r.replay, false), title: replayTitle() },
+    ], picks, { dense: true, onRow: r => openItem(r.id), empty: sp.trailing_divines ? `Nothing beat holding ${S} (${pct(sp.divines, 0)} over the last week): ${sp.trailing_divines} plan${sp.trailing_divines === 1 ? '' : 's'} made ${R.plural} but less than the ${game.store.word} rose.` : sp.gold_budget != null ? 'No plan with a known Gold fee fits this bankroll and Gold budget.' : 'No plan fits this bankroll with the current filters.' }));
     if (picks.length) {
       $('header', p).insertAdjacentHTML('beforeend', '<button class="btn" data-ss title="A search string for the game\'s search box that finds this plan\'s items">Copy search string</button>');
       $('[data-ss]', p).onclick = () => openSearchString([...new Set(picks.map(r => r.id))], 'this session plan');
@@ -692,8 +823,8 @@ async function viewFlips(main) {
   };
   // The session plan is built on the server for one kind of plan, so a new kind asks again
   // (or reads the answer again, when you go back to a kind you looked at a moment ago).
-  $('#kind', main).onclick = e => { const k = e.target.dataset.k; if (k && k !== f.kind) { f.kind = localStorage.flipKind = k; route({ again: true }); } };
-  $('#gb', main).onchange = e => { f.goldBudget = localStorage.goldBudget = e.target.value; route(); };
+  $('#kind', main).onclick = e => { const k = e.target.dataset.k; if (k && k !== f.kind) { f.kind = localStorage[gameKey('flipKind')] = k; route({ again: true }); } };
+  $('#gb', main).onchange = e => { f.goldBudget = localStorage[gameKey('goldBudget')] = e.target.value; route(); };
   // A ranking chosen here wins over a column you clicked before.
   $('#rank', main).onchange = e => { f.rankBy = localStorage.flipRank = e.target.value; tableChoice.delete('flips'); draw(); };
   const setting = (key, value) => api('/api/settings', { [key]: value }).then(() => route(), err => toast(err.message, true));
@@ -703,7 +834,7 @@ async function viewFlips(main) {
   $('#share', main).oninput = e => { $('#shareL', main).textContent = plainPct(+e.target.value); };
   $('#share', main).onchange = e => { state.share = +e.target.value; localStorage.share = state.share; route(); };
   $('#mm', main).onchange = e => { f.minMargin = localStorage.flipMinMargin = (+e.target.value || 0) / 100; route(); };
-  $('#cap', main).onchange = e => { f.capital = localStorage.bankroll = e.target.value; route(); };
+  $('#cap', main).onchange = e => { f.capital = localStorage[gameKey('bankroll')] = e.target.value; route(); };
   searchBox($('#q', main), f, draw);
   $('#q', main).onkeydown = e => openFirst(e, main, draw);
   draw(); drawPlan();
@@ -713,10 +844,11 @@ const HOW = { set: 'Card set', vendor: 'Vendor 3-for-1', stack: 'Full stack', yo
 // How a round trip moves from one item to the next.
 const VIA = {
   swap: ['', 'Swap in the item-for-item market'],
-  divine: ['Divine', 'Sell for Divines, or buy with them, in the Divine market'],
   vendor: ['vendor', 'Buy from a vendor at the price you entered'],
 };
-const viaArrow = how => { const [word, title] = VIA[how] || VIA.swap; return ` <span class="dim" title="${title}">→${word ? `<span class="tag" style="margin-left:3px">${word}</span>` : ''}</span> `; };
+// A stop at a currency is named by its market: sold for it in that market, and the next item bought with it.
+const viaOf = how => { const m = game.by[how]; return m ? [m.word, `Sell for ${m.plural}, or buy with them, in the ${m.word} market`] : VIA[how] || VIA.swap; };
+const viaArrow = how => { const [word, title] = viaOf(how); return ` <span class="dim" title="${title}">→${word ? `<span class="tag" style="margin-left:3px">${word}</span>` : ''}</span> `; };
 // Whether a recipe or round trip worked when you tried it in game, with buttons to say so.
 const CHECKED = { confirmed: '<span class="up">Worked</span>', failed: '<span class="down">Did not work</span>', unchecked: '<span class="dim">Not tried</span>' };
 const checkCell = r => `<span title="${esc(r.check_note || (r.check === 'unchecked' ? 'Nobody has marked this as tried in game yet' : ''))}">${CHECKED[r.check] || CHECKED.unchecked}${r.check_note ? ' <span class="dim">✎</span>' : ''}</span>
@@ -732,16 +864,16 @@ const onCheck = host => host.addEventListener('click', async e => {
 const fixedText = r => `${r.inputs.map(x => `${+x.units} ${esc(x.name)}`).join(' + ')} ${r.kind === 'vendor' ? '<span class="dim">buys</span>' : '<span class="dim">→</span>'} ${+r.gives} ${esc(r.output_name)}`;
 
 // A round trip's smallest whole trip, as steps a player can follow.
-const CURNAME = { 'Chaos Orb': 'Chaos', 'Divine Orb': 'Divine' };
-const units = (n, name) => `${(+n).toLocaleString('en-US')} ${CURNAME[name] ? curWord(CURNAME[name]) : esc(name)}`;
+const units = (n, name) => `${(+n).toLocaleString('en-US')} ${game.names[name] ? curWord(game.names[name].word) : esc(name)}`;
 function tripSteps(r) {
   const t = r.trip, lots = s => `<span class="dim" title="The order’s ratio, and how many times it fills">(${s.give_n} for ${s.get_n}${s.lots > 1 ? `, ${s.lots} times` : ''})</span>`;
   const steps = t.steps.map((s, k) => {
     const give = units(s.give, s.give_name), get = units(s.get, s.get_name);
     const where = s.market ? ` in ${marketTag(s.market)}` : '';
+    const stop = game.by[s.kind];  // a step at a currency stop: it buys when it gives that currency, and sells otherwise
     const text = s.kind === 'vendor' ? `Buy ${get} from the vendor for ${give}.`
-      : s.kind === 'buy' || (s.kind === 'divine' && s.give_name === 'Divine Orb') ? `Buy ${get} for ${give}${where}.`
-      : s.kind === 'sell' || s.kind === 'divine' ? `Sell ${give} for ${get}${where}.`
+      : s.kind === 'buy' || (stop && s.give_name === stop.name) ? `Buy ${get} for ${give}${where}.`
+      : s.kind === 'sell' || stop ? `Sell ${give} for ${get}${where}.`
       : `Swap ${give} for ${get}.`;
     return `<li>${text} ${lots(s)}</li>`;
   }).join('');
@@ -756,15 +888,16 @@ function tripSteps(r) {
 const asksMore = r => `These whole-number orders ask a little more than the markets’ usual rates (${pct(r.whole_edge, 1).replace(/<[^>]+>/g, '')} against ${pct(r.edge, 1).replace(/<[^>]+>/g, '')}), so they fill slower. The estimate per hour counts only the usual rate.`;
 const edgeCell = r => `<span title="At the markets’ own rates, as if parts of an item could change hands: ${(r.edge * 100).toFixed(1)}%">${r.whole_edge > 3 ? `<span class="up">×${(1 + r.whole_edge).toFixed(1)}</span>` : pct(r.whole_edge, 0)}</span>`
   + (r.asks_more ? `<div class="gold small" title="${esc(asksMore(r))}">asks more</div>` : '');
-const startCell = r => (r.start_currency === 'Divine'
-  ? `${r.start_units.toLocaleString('en-US')}${CUR.d}<div class="muted small">${money(r.start_chaos, 'chaos')}</div>`
+// What a trip costs to start, in the currency its first purchase is paid in when that is not the one the desk counts in.
+const startCell = r => (game.words[r.start_currency] && game.words[r.start_currency] !== game.ref
+  ? `${r.start_units.toLocaleString('en-US')}${CUR[game.words[r.start_currency].letter]}<div class="muted small">${money(r.start_chaos, game.ref.key)}</div>`
   : money(r.start_chaos)) + (r.for_budget ? '<div class="gold small" title="A bigger trip leaves nothing over; this smaller one fits your budget">smaller trip</div>' : '');
 // The round trip table. A click on a row opens its steps under it; the open rows stay open through a sort.
 function tripTable(rows) {
   const open = new Set();
   const wrap = table([
     { h: 'Path', l: 1, f: r => `<div class="tpath"><span class="dim" data-trip="${esc(r.recipe_key)}" title="Click the row for the trip’s steps">▸</span> ` + r.path.map((x, k) => `${k ? viaArrow((r.via || [])[k - 1]) : ''}<span style="white-space:nowrap">${icon(x.id).replace('<img', '<img style="width:18px;height:18px;vertical-align:middle"')} ${esc(x.name)}</span>`).join('') + '</div>' },
-    { h: 'To start', f: startCell, s: r => r.start_chaos, title: 'What the first purchase of the smallest whole trip costs. In Divines when the trip buys in the Divine market' },
+    { h: 'To start', f: startCell, s: r => r.start_chaos, title: `What the first purchase of the smallest whole trip costs. ${game.markets.length === 2 ? `In ${game.markets[1].plural} when the trip buys in the ${game.markets[1].word} market` : `In ${orList(game.markets.slice(1).map(m => m.plural))} when the trip buys in that market`}` },
     { h: 'Gold', f: r => goldCell(r, fmt(r.gold)), s: r => r.gold, title: 'Gold for every order of one whole trip: buying the first item, each swap and selling the last. Each order pays for what it asks for, so a swap costs the fee of the item you receive. That is the rule as seen on buy and sell orders; no swap’s Gold was checked in game' },
     { h: 'Profit per trip', f: r => money(r.profit_per_trip), s: r => r.profit_per_trip, title: 'What the sale brings back, less what the start costs. Anything left over counts as nothing' },
     { h: 'Edge', f: edgeCell, s: r => r.whole_edge, title: 'Profit per trip over what it costs to start: the edge after whole-number orders. Hover a figure for the edge at the markets’ own rates' },
@@ -794,21 +927,21 @@ async function viewArbitrage(main) {
   f.swaps ??= +(localStorage.swaps || 3);
   // The round trips are filtered by the server, before it cuts the list; the tick box goes along.
   const d = await api(withLeague('/api/arbitrage', { share: state.share, swaps: f.swaps, ...bankQuery(), ...(gold ? { gold_budget: gold } : {}), ...(f.fit === false ? { fit: 0 } : {}) }));
-  state.bridge = d.summary.bridge; renderTop();
-  const names = [...new Set(['Chaos Orb', ...state.market.map(r => r.name)])];
+  priced(d.summary); renderTop();
+  const R = game.ref, names = [...new Set([R.name, ...state.market.map(r => r.name)])];
   main.innerHTML = `${pageHead('Arbitrage', `<p>Prices that disagree with each other: things that turn into something dearer, and round trips through item-for-item markets.</p>
       <p>Try one once in game before you buy in bulk, then mark it with ✓ or ✗; ↺ clears a mark set by mistake. Your bankroll and Gold to spend hide what you cannot start; a line under each table says how many they left out.</p>`)}
     <div class="bar">
-      <label class="f" title="Chaos you can put to work. With “Only what my bankroll and Gold can start” ticked, dearer rows are hidden">My bankroll (c)<input type="number" id="cap" value="${f.capital}" placeholder="e.g. 40" min="0" step="10"></label>
+      <label class="f" title="${R.plural} you can put to work. With “Only what my bankroll and Gold can start” ticked, dearer rows are hidden">My bankroll (${R.letter})<input type="number" id="cap" value="${f.capital}" placeholder="e.g. ${sized(40)}" min="0" step="${sized(10)}"></label>
       <label class="f" title="Gold is paid when you post an order. The same budget as on the Flips page">Gold to spend this session<input type="number" id="gb" value="${f.goldBudget || ''}" placeholder="optional" min="0" step="1000"></label>
-      <label class="f" style="flex-direction:row;align-items:center;gap:6px;padding-bottom:6px" title="Hide what costs more Chaos to start than your bankroll, or more Gold than your Gold budget. Rows whose Gold is unknown stay"><input type="checkbox" id="fit" ${f.fit !== false ? 'checked' : ''} ${purse || gold ? '' : 'disabled'}> Only what my bankroll and Gold can start</label>
-      <label class="f" title="Hide conversions whose inputs or result traded less than this in the last 24 hours">Min. traded / 24h (c)<input type="number" id="liq" value="${f.arbLiquidity ?? 2000}" min="0" step="500"></label>
+      <label class="f" style="flex-direction:row;align-items:center;gap:6px;padding-bottom:6px" title="Hide what costs more ${R.plural} to start than your bankroll, or more Gold than your Gold budget. Rows whose Gold is unknown stay"><input type="checkbox" id="fit" ${f.fit !== false ? 'checked' : ''} ${purse || gold ? '' : 'disabled'}> Only what my bankroll and Gold can start</label>
+      <label class="f" title="Hide conversions whose inputs or result traded less than this in the last 24 hours">Min. traded / 24h (${R.letter})<input type="number" id="liq" value="${f.arbLiquidity ?? sized(2000)}" min="0" step="${sized(500)}"></label>
       <div class="f ctl">Swaps per round trip<div class="seg" id="swaps">${[1, 2, 3].map(n => `<button type="button" data-n="${n}" class="${f.swaps === n ? 'on' : ''}" title="Round trips with up to ${n} swap${n === 1 ? '' : 's'}">up to ${n}</button>`).join('')}</div></div>
     </div><div class="grid" id="g"></div><datalist id="arbItems">${names.map(n => `<option value="${esc(n)}">`).join('')}</datalist>`;
   const fits = cost => !purse || f.fit === false || cost <= purse;
   const goldFits = g => !gold || f.fit === false || g == null || g <= gold;
-  const liquid = f.arbLiquidity ?? 2000;
-  const sets = panel('Conversions', 'c12', '', `<p>Fixed recipes: a full set of divination cards for its reward, a full stack of shards or splinters for the item they form, and three essences or oils of one tier sold to a vendor for one of the next (up to three tiers in a row, shown as × 2 or × 3). Your own recipes from the bottom of the page join them.</p>
+  const liquid = f.arbLiquidity ?? sized(2000);
+  const sets = panel('Conversions', 'c12', '', `<p>${poe1() ? 'Fixed recipes: a full set of divination cards for its reward, a full stack of shards or splinters for the item they form, and three essences or oils of one tier sold to a vendor for one of the next (up to three tiers in a row, shown as × 2 or × 3). Your own recipes from the bottom of the page join them.' : 'Fixed recipes: things that turn into something else at a known rate. The desk’s own, where it knows any for this game, and the recipes you add at the bottom of the page.'}</p>
     <ul><li><b>Margin</b> values both sides at fair value: what a patient trader gets.</li><li><b>In a hurry</b> buys the inputs in the dearer market and sells the result in the cheaper one.</li></ul>
     <p>Try a recipe once in game before buying in bulk, then mark it with ✓ or ✗.</p>`);
   sets.append(table([
@@ -822,7 +955,7 @@ async function viewArbitrage(main) {
     { h: 'Input traded 24h', f: r => money(r.value_24h), s: r => r.value_24h },
     { h: 'Result traded 24h', f: r => money(r.reward_value_24h), s: r => r.reward_value_24h, title: 'How much of the result changes hands: can you sell it?' },
     { h: 'Gold', f: r => goldCell(r, fmt(r.gold)), s: r => r.gold, title: 'Gold to buy the inputs for one conversion and sell the result' },
-    { h: 'Per 1,000 Gold', f: r => goldCell(r, money(r.chaos_per_1000_gold)), s: r => r.chaos_per_1000_gold, title: 'Chaos earned for every 1,000 Gold the orders cost' },
+    { h: 'Per 1,000 Gold', f: r => goldCell(r, money(r.chaos_per_1000_gold)), s: r => r.chaos_per_1000_gold, title: `${R.plural} earned for every 1,000 Gold the orders cost` },
     { h: 'In game', l: 1, f: checkCell, s: r => r.check, title: 'Whether you marked this as working when you tried it in game' },
   ], d.conversions.filter(r => fits(r.cost) && goldFits(r.gold) && (r.value_24h || 0) >= liquid && (r.reward_value_24h ?? Infinity) >= liquid),
   { sort: purse ? 4 : 6, limit: 15, onRow: r => openItem(r.id), empty: 'No conversion clears these filters.' }));
@@ -842,7 +975,7 @@ async function viewArbitrage(main) {
     { h: 'In game', l: 1, f: checkCell, s: r => r.check },
   ], (d.ninja_conversions || []).filter(r => fits(r.cost)), { sort: 4, limit: 15, onRow: r => openItem(r.id), empty: state.status?.ninja?.on === false ? 'poe.ninja prices are turned off (python -m vaalstreet ninja on turns them back on).' : 'No card set for an item off the exchange is priced yet. The desk asks poe.ninja at most once an hour, from the background sync.' }));
   onCheck(nj);
-  const loops = panel('Round trips through item-for-item markets', 'c12', '', `<p>Buy the first item${d.chaos_only ? ' for Chaos' : ''}, move it along the path, and sell the last one${d.chaos_only ? ' for Chaos' : ''}. A step is a swap in an item-for-item market, a trade through Divines, or a vendor price you entered.</p>
+  const loops = panel('Round trips through item-for-item markets', 'c12', '', `<p>Buy the first item${d.chaos_only ? ` for ${R.plural}` : ''}, move it along the path, and sell the last one${d.chaos_only ? ` for ${R.plural}` : ''}. A step is a swap in an item-for-item market, a trade through ${orList(game.markets.slice(1).map(m => m.plural))}, or a vendor price you entered.</p>
     <p>Each row is its <b>smallest whole trip</b>: whole-number orders a player can post, from the first purchase to the sale. Anything left over at a step counts as lost. Click a row for its steps.</p>
     <p>These markets are thin, and no swap’s Gold was checked in game. “Asks more” means its whole-number orders ask a little more than the markets’ usual rates, so they fill slower.</p>`);
   loops.append(tripTable(d.loops));
@@ -853,14 +986,14 @@ async function viewArbitrage(main) {
 
   const mine = panel('Your recipes and vendor prices', 'c12', '', `<p>The desk cannot read recipes or vendor prices from the game, so add the ones you know. They are kept for every league.</p>
     <ul><li>A <b>recipe</b>: what goes in and what comes out, with any items the exchange knows. It is priced like the built-in ones, under Conversions.</li>
-    <li>A <b>vendor price</b>: a vendor sells an item for a count of one currency, for example 1 Some Shard for 3 Chaos Orb. It becomes a step in round trips.</li></ul>
+    <li>A <b>vendor price</b>: a vendor sells an item for a count of one currency, for example 1 Some Shard for 3 ${game.base.name}. It becomes a step in round trips.</li></ul>
     <p>Each starts as not tried in game. Changing a count makes a new entry.</p>`);
   const form = document.createElement('form'); form.className = 'body'; form.autocomplete = 'off';
   let kind = 'recipe';
   const itemInput = (cls, ph) => `<input type="text" class="${cls}" list="arbItems" placeholder="${ph}" style="width:200px">`;
   const inputRow = () => `<div class="bar" style="margin:0 0 6px" data-in><label class="f">Count<input type="number" class="n" min="0" step="any" value="1" style="width:70px"></label><label class="f">Item${itemInput('it', 'Start typing…')}</label></div>`;
   const drawForm = () => {
-    form.innerHTML = `<div class="bar" style="margin-bottom:8px"><div class="seg" id="fk"><button type="button" data-k="recipe" class="${kind === 'recipe' ? 'on' : ''}" title="What goes in, and what comes out. Any item the exchange knows">Recipe</button><button type="button" data-k="vendor" class="${kind === 'vendor' ? 'on' : ''}" title="A vendor sells an item for a count of one currency, for example 1 Some Shard for 3 Chaos Orb">Vendor price</button></div></div>
+    form.innerHTML = `<div class="bar" style="margin-bottom:8px"><div class="seg" id="fk"><button type="button" data-k="recipe" class="${kind === 'recipe' ? 'on' : ''}" title="What goes in, and what comes out. Any item the exchange knows">Recipe</button><button type="button" data-k="vendor" class="${kind === 'vendor' ? 'on' : ''}" title="A vendor sells an item for a count of one currency, for example 1 Some Shard for 3 ${game.base.name}">Vendor price</button></div></div>
       <div class="muted small" style="margin-bottom:4px">${kind === 'recipe' ? 'Goes in' : 'The vendor asks'}</div><div id="ins">${inputRow()}</div>
       ${kind === 'recipe' ? '<button type="button" class="btn ghost" id="more" style="margin-bottom:8px">+ another input</button>' : ''}
       <div class="bar" style="margin:0"><label class="f">${kind === 'recipe' ? 'Comes out' : 'and gives'}<span style="display:flex;gap:6px"><input type="number" id="gv" min="0" step="any" value="1" style="width:70px">${itemInput('', 'Start typing…').replace('class=""', 'id="out"')}</span></label>
@@ -890,10 +1023,11 @@ async function viewArbitrage(main) {
   });
   onCheck(ft);
   mine.append(form, ft);
-  $('#g', main).append(sets, nj, loops, mine, await basketsPanel());
-  $('#cap', main).onchange = e => { f.capital = localStorage.bankroll = e.target.value; route(); };
+  // The desk asks poe.ninja for PoE 1's card rewards only, so the other game has no such panel.
+  $('#g', main).append(sets, ...(poe1() ? [nj] : []), loops, mine, await basketsPanel());
+  $('#cap', main).onchange = e => { f.capital = localStorage[gameKey('bankroll')] = e.target.value; route(); };
   $('#fit', main).onchange = e => { f.fit = e.target.checked; route(); };
-  $('#gb', main).onchange = e => { f.goldBudget = localStorage.goldBudget = e.target.value; route(); };
+  $('#gb', main).onchange = e => { f.goldBudget = localStorage[gameKey('goldBudget')] = e.target.value; route(); };
   $('#liq', main).onchange = e => { f.arbLiquidity = +e.target.value || 0; route(); };
   $('#swaps', main).onclick = e => { const n = +e.target.dataset.n; if (n) { f.swaps = n; localStorage.swaps = n; route(); } };
 }
@@ -903,7 +1037,7 @@ async function viewArbitrage(main) {
 const shortTime = t => new Date(t * 1000).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 async function basketsPanel() {
   const p = panel('Baskets', 'c12', '', `<p>A basket is a list of items with counts: what one map run uses, a crafting kit, what a character needs each day. Baskets are kept for every league and priced in the league you are viewing.</p>
-    <ul><li><b>Cost now</b> prices every item at fair value.</li><li><b>In the cheaper market</b> buys each item in whichever of its Chaos and Divine markets sells it for less, counting only a market that trades steadily.</li></ul>
+    <ul><li><b>Cost now</b> prices every item at fair value.</li><li><b>In the cheaper market</b> buys each item in whichever of its ${andList(game.order.map(m => m.word))} markets sells it for less, counting only a market that trades steadily.</li></ul>
     <p>An item with no price in this league is named and left out of both. Click a basket for how its cost has moved. A pasted list is shown as it was read, and nothing is saved until you press Save.</p>`);
   let d;
   try { d = await api(withLeague('/api/baskets')); }
@@ -911,15 +1045,14 @@ async function basketsPanel() {
   const noPrice = b => b.unpriced.length ? `<span class="gold" title="Left out of the cost: ${esc(b.unpriced.join(', '))}">${b.unpriced.length} item${b.unpriced.length === 1 ? ' has' : 's have'} no price in this league</span>` : '';
   const detail = document.createElement('div'); detail.className = 'body';
   const show = b => {
-    const div = state.unit === 'divine', s = b.series;
-    const y = s.cost.map((v, i) => v == null ? null : div ? (s.bridge[i] ? v / s.bridge[i] : null) : v);
+    const s = b.series, y = inSeries(s.cost, s), L = seriesLetter(s);
     const each = r => r.value == null ? '<span class="gold">no price in this league</span>'
-      : r.market ? `${marketTag(r.market)} ${money(r.market_price)} each` : r.currency ? '<span class="dim">it is the currency</span>' : '<span class="dim">neither market trades steadily: counted at fair value</span>';
+      : r.market ? `${marketTag(r.market)} ${money(r.market_price)} each` : r.currency ? '<span class="dim">it is the currency</span>' : `<span class="dim">${game.markets.length === 2 ? 'neither' : 'no'} market trades steadily: counted at fair value</span>`;
     detail.innerHTML = `<h2 style="margin:4px 0 6px">${esc(b.name)}</h2>
       <p class="muted small" style="margin:0 0 8px">${b.since ? `<span title="Every priced item has a price from then, so the line starts there">Cost at fair value each hour, from ${esc(shortTime(b.since))}.</span>` : 'No item of this basket has a price in this league, so there is nothing to chart.'}
-      ${b.unpriced.length ? ` ${noPrice(b)} and ${b.unpriced.length === 1 ? 'is' : 'are'} left out.` : ''}${b.no_market ? ` ${b.no_market} item${b.no_market === 1 ? ' trades' : 's trade'} steadily in neither market, so the cheaper-market cost counts ${b.no_market === 1 ? 'it' : 'them'} at fair value.` : ''}</p>
+      ${b.unpriced.length ? ` ${noPrice(b)} and ${b.unpriced.length === 1 ? 'is' : 'are'} left out.` : ''}${b.no_market ? ` ${b.no_market} item${b.no_market === 1 ? ' trades' : 's trade'} steadily in ${game.markets.length === 2 ? 'neither' : 'no'} market, so the cheaper-market cost counts ${b.no_market === 1 ? 'it' : 'them'} at fair value.` : ''}</p>
       <div id="bkc"></div><div id="bki" style="margin-top:10px"></div>`;
-    if (s.t.length) drawChart($('#bkc', detail), { series: [{ label: 'Cost at fair value', color: css('--fair'), x: s.t, y, width: 2 }], yFormat: x => fmt(x) + (div ? ' d' : ' c'), tickFormat: tick(div ? 'd' : 'c'), height: 240 });
+    if (s.t.length) drawChart($('#bkc', detail), { series: [{ label: 'Cost at fair value', color: css('--fair'), x: s.t, y, width: 2 }], yFormat: x => `${fmt(x)} ${L}`, tickFormat: tick(L), height: 240 });
     $('#bki', detail).append(table([
       { h: 'Item', l: 1, f: r => itemCell(r), s: r => r.name },
       { h: 'Units', f: r => itemCount(r.units), s: r => r.units },
@@ -933,7 +1066,7 @@ async function basketsPanel() {
     { h: 'Basket', l: 1, f: b => `<b>${esc(b.name)}</b>${b.note ? ` <span class="muted small">${esc(b.note)}</span>` : ''}${b.unpriced.length ? `<br><span class="small">${noPrice(b)}</span>` : ''}`, s: b => b.name },
     { h: 'Items', f: b => b.items.length, s: b => b.items.length, title: 'How many different items the basket lists' },
     { h: 'Cost now', f: b => money(b.cost), s: b => b.cost, title: 'Every priced item at fair value' },
-    { h: 'In the cheaper market', f: b => money(b.cheaper), s: b => b.cheaper, title: 'Each item bought in whichever of its markets sells it for less now, among those trading steadily. A Divine-market price is converted at the current Divine price' },
+    { h: 'In the cheaper market', f: b => money(b.cheaper), s: b => b.cheaper, title: `Each item bought in whichever of its markets sells it for less now, among those trading steadily. ${game.markets.length === 2 ? `A ${game.markets[1].word}-market price is converted at the current ${game.markets[1].word} price` : `A price from the ${orList(game.markets.slice(1).map(m => m.word))} market is converted at that currency’s current price`}` },
     { h: '24h', f: b => pct(b.change_24h), s: b => b.change_24h, title: 'How the cost at fair value moved over the last 24 hours' },
     { h: '7d', f: b => pct(b.change_7d), s: b => b.change_7d, title: 'How the cost at fair value moved over the last 7 days' },
     { h: '', f: b => `<button class="btn ghost" data-delbk="${b.id}" title="Delete this basket">✕</button>` },
@@ -978,7 +1111,7 @@ async function basketsPanel() {
   return p;
 }
 
-const unitOf = f => f(1).trim().slice(-1);
+const unitOf = f => f(1).trim().split(' ').pop();
 function leagueChart(host, curves, current, key, yFormat) {
   const names = Object.keys(curves).sort((a, b) => (a === current) - (b === current));
   let n = 0; const others = palette(), fair = css('--fair');
@@ -1009,7 +1142,7 @@ async function leagueExtras(g, d) {
   const fam = familyWord(d.family);
   const L = d.launch;
   if (L) {
-    const lp = panel(`Launch day: the first ${L.hours} hours of past ${esc(fam)}s`, 'c12', '', `<p>For each item: the hour its market first traded (“wakes up”), what it did first (rose or fell 5% from its first three traded hours, or stayed flat), and where it stood at hours ${L.checks.join(', ')} against its first-day value, in ${L.unit === 'divine' ? 'Divine' : 'Chaos'}.</p>
+    const lp = panel(`Launch day: the first ${L.hours} hours of past ${esc(fam)}s`, 'c12', '', `<p>For each item: the hour its market first traded (“wakes up”), what it did first (rose or fell 5% from its first three traded hours, or stayed flat), and where it stood at hours ${L.checks.join(', ')} against its first-day value, in ${wordOf(L.unit)}.</p>
       <p>Medians over ${L.precedents.length ? esc(L.precedents.join(', ')) : 'no past league'}.</p>`);
     if (L.shortfall) lp.insertAdjacentHTML('beforeend', `<div class="body" style="padding-bottom:0"><p class="note" style="margin:0">${esc(L.shortfall)}</p></div>`);
     lp.append(table([
@@ -1023,8 +1156,8 @@ async function leagueExtras(g, d) {
   }
   const dt = d.divine_timing;
   if (dt) {
-    const tp = panel('When to buy Divines', 'c6');
-    tp.insertAdjacentHTML('beforeend', `<div class="body"><p style="margin:0 0 10px">${esc(dt.advice || `No past ${fam} to learn from yet.`)}</p><div class="legend"><span><i style="background:var(--divine)"></i>How much dearer than its cheapest day the Divine was, median over past leagues</span></div><div id="dtc"></div></div>`);
+    const tp = panel(`When to buy ${game.store.plural}`, 'c6');
+    tp.insertAdjacentHTML('beforeend', `<div class="body"><p style="margin:0 0 10px">${esc(dt.advice || `No past ${fam} to learn from yet.`)}</p><div class="legend"><span><i style="background:var(--divine)"></i>How much dearer than its cheapest day the ${game.store.word} was, median over past leagues</span></div><div id="dtc"></div></div>`);
     g.append(tp);
     if (dt.curve?.length) drawChart($('#dtc', tp), { series: [{ label: 'Dearer than its cheapest day', color: css('--divine'), x: dt.curve.map(c => c.day), y: dt.curve.map(c => c.dearer), width: 2 }], xType: 'day', yFormat: x => `+${(x * 100).toFixed(0)}%`, height: 200 });
   }
@@ -1043,7 +1176,7 @@ async function leagueExtras(g, d) {
   // The panel is drawn once its answer is in, so its explanation can name the leagues and days it compares.
   let x = null, failed = null;
   try { x = await api(withLeague('/api/cross_league')); } catch (err) { failed = err; }
-  const cp = panel('Other leagues’ prices', 'c12', '', `<p>The same item in the same hours, in each league’s own Divines${x ? `, over the last ${x.days} days, compared with ${x.others.map(esc).join(', ') || 'no other league'}` : ''}.</p>
+  const cp = panel('Other leagues’ prices', 'c12', '', `<p>The same item in the same hours, in each league’s own ${game.store.plural}${x ? `, over the last ${x.days} days, compared with ${x.others.map(esc).join(', ') || 'no other league'}` : ''}.</p>
     <ul><li><b>Steady</b> gaps held on most days with the same sign: trust them when you read prices from that league.</li><li><b>Noise</b> gaps flip or close. <b>None</b> is within 3%.</li></ul>
     <p>A gap is not a trade: items cannot move between leagues.</p>`);
   g.append(cp);
@@ -1052,7 +1185,7 @@ async function leagueExtras(g, d) {
   cp.append(table([
     { h: 'Item', l: 1, f: r => itemCell(r, marketTag(r.market)), s: r => r.name },
     { h: 'Other league', l: 1, f: r => `${esc(r.other)}<div class="muted small">${esc(familyWord(r.family))}</div>`, s: r => r.other },
-    { h: 'There it costs', f: r => pct(r.gap, 0), s: r => r.gap, title: 'How much more (or less) it costs in the other league, in that league’s Divines, typical day' },
+    { h: 'There it costs', f: r => pct(r.gap, 0), s: r => r.gap, title: `How much more (or less) it costs in the other league, in that league’s ${game.store.plural}, typical day` },
     { h: 'Gap', l: 1, f: r => { const [c, w, t] = GAP[r.verdict] || ['dim', esc(r.verdict), '']; return `<span class="${c}" title="${t}">${w}</span>`; }, s: r => ({ structural: 2, noise: 1 })[r.verdict] || 0 },
     { h: 'Same sign', f: r => plainPct(r.same_sign), title: 'Share of days the gap kept the same direction' },
     { h: 'Days', f: r => r.days },
@@ -1064,37 +1197,37 @@ async function viewLeague(main) {
   const d = await api(withLeague('/api/league', { horizon: v.horizon, unit: v.unit }));
   if (!state.summary) await loadDesk();
   renderTop();
-  const past = d.precedents, unitWord = v.unit === 'divine' ? 'Divine' : 'Chaos';
+  const past = d.precedents, unitWord = wordOf(v.unit), S = game.store, B = game.base;
   const st0 = state.status, shallow = st0.first_hour > st0.archive_start + 86400;
   const fam = esc(familyWord(d.family));
   main.innerHTML = `${pageHead('League start', `<p>What past leagues did from today’s league day, and what is cheap or dear against them.</p>
       <p>Leagues are lined up by days since their first trade, and only against past leagues of the same family (here ${fam}s) that have ended, so a short event does not skew a challenge league. A league whose start is not on disk is left out.</p>
-      <p>Moves are in Divine unless you choose Chaos: Chaos loses value through a league, which flattens every return. You can also rehearse a past league here.</p>`,
+      <p>Moves are in ${S.word} unless you choose ${B.word}: ${B.word} loses value through a league, which flattens every return. You can also rehearse a past league here.</p>`,
       d.truncated ? `The archive does not reach back to the start of ${esc(d.league)}, so its league days cannot be counted yet.`
         : `Day ${d.day} of a ${fam}, against ${past.length ? past.map(esc).join(', ') : 'no ended ' + fam + ' yet'}.`)}
     ${shallow ? `<p class="note">History on disk starts ${new Date(st0.first_hour * 1000).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })}. <button class="btn" id="bf" ${st0.sync.backfill ? 'disabled' : ''} title="The exchange has published every hour since July 2024. The full archive is about 1.5 GB and takes one to two hours to download, in the background, newest first">${st0.sync.backfill ? 'Downloading…' : 'Download full history'}</button></p>` : ''}
     <div class="grid" id="g"></div>`;
   const g = $('#g', main);
   if ($('#bf', main)) $('#bf', main).onclick = async e => { e.target.disabled = true; e.target.textContent = 'Downloading…'; await api('/api/sync', { backfill: true }); toast('Downloading the full history in the background. Pages refresh as leagues arrive.'); };
-  const dv = panel('Divine Orb in Chaos, by league day', 'c12', `<div class="seg" id="dvf" title="Which leagues to draw"><button data-f="family" class="${v.allLeagues ? '' : 'on'}">Same family</button><button data-f="all" class="${v.allLeagues ? 'on' : ''}">All leagues</button></div>`);
+  const dv = panel(`${S.name} in ${B.word}, by league day`, 'c12', `<div class="seg" id="dvf" title="Which leagues to draw"><button data-f="family" class="${v.allLeagues ? '' : 'on'}">Same family</button><button data-f="all" class="${v.allLeagues ? 'on' : ''}">All leagues</button></div>`);
   const outlook = d.truncated ? '' : (d.divine_outlook || []).map(o => `<span style="margin-right:18px">next ${o.horizon} days: <b class="num">${pct(o.median, 0)}</b> <span class="dim">(${(o.worst * 100).toFixed(0)}% to ${o.best > 0 ? '+' : ''}${(o.best * 100).toFixed(0)}%, ${o.n} league${o.n === 1 ? '' : 's'})</span></span>`).join('');
-  dv.innerHTML += `<div class="body">${outlook ? `<div class="muted" style="margin-bottom:10px">From day ${d.day} in past leagues, a Divine went on to cost — ${outlook}</div>` : ''}<div id="lg"></div><div id="dvc"></div></div>`;
+  dv.innerHTML += `<div class="body">${outlook ? `<div class="muted" style="margin-bottom:10px">From day ${d.day} in past leagues, a ${S.word} went on to cost — ${outlook}</div>` : ''}<div id="lg"></div><div id="dvc"></div></div>`;
   g.append(dv);
   const keep = new Set([d.league, ...past]);
   const curves = v.allLeagues ? d.divine : Object.fromEntries(Object.entries(d.divine).filter(([name]) => keep.has(name)));
-  $('#lg', dv).innerHTML = leagueChart($('#dvc', dv), curves, d.league, 'price', x => fmt(x) + ' c');
+  $('#lg', dv).innerHTML = leagueChart($('#dvc', dv), curves, d.league, 'price', x => `${fmt(x)} ${B.letter}`);
   $('#dvf', dv).onclick = e => { const f = e.target.dataset.f; if (f) { v.allLeagues = f === 'all'; route({ again: true }); } };
 
-  const moneyU = x => x == null ? '–' : v.unit === 'divine' ? `${fmt(x)}${CUR.d}` : `${fmt(x)}${CUR.c}`;
+  const moneyU = x => x == null ? '–' : `${fmt(x)}${curOf(v.unit)}`;
   const controls = `<div class="seg" id="hz">${[3, 7, 14, 30].map(h => `<button data-h="${h}" class="${v.horizon === h ? 'on' : ''}">${h} days</button>`).join('')}</div>
-    <div class="seg" id="lu" style="margin-left:8px"><button data-u="divine" class="${v.unit === 'divine' ? 'on' : ''}">in Divine</button><button data-u="chaos" class="${v.unit === 'chaos' ? 'on' : ''}">in Chaos</button></div>`;
+    <div class="seg" id="lu" style="margin-left:8px">${[S, B].map(m => `<button data-u="${m.key}" class="${v.unit === m.key ? 'on' : ''}">in ${m.word}</button>`).join('')}</div>`;
   const pbCols = [
     { h: 'Item', l: 1, f: r => itemCell(r, esc(r.category)), s: r => r.name },
     { h: 'Typical move', f: r => pct(r.median, 0), s: r => r.median, title: 'Median across past leagues' },
     { h: 'Each league', l: 1, f: r => r.by_league.map(m => `<span class="chip ${m.move > 0 ? 'up' : 'down'}" title="${esc(m.league)}">${m.move > 0 ? '+' : ''}${(m.move * 100).toFixed(0)}%</span>`).join('') },
     { h: 'Price now', f: r => moneyU(r.price_now), s: r => r.price_now },
   ];
-  const traded = d.playbook.items.filter(r => r.traded_now && (r.value_now || 0) >= 2000);
+  const traded = d.playbook.items.filter(r => r.traded_now && (r.value_now || 0) >= sized(2000));
   const pbAbout = `<p>What happened in past leagues to items bought on day ${d.playbook.day}, over the next ${v.horizon} days, priced in ${unitWord}. Each chip is one league. Items that moved the same way in every league rank first.</p>`;
   const up = panel(`Rose over the next ${v.horizon} days`, 'c6', controls, pbAbout), down = panel(`Fell over the next ${v.horizon} days`, 'c6', '', pbAbout);
   if (past.length < 3) {
@@ -1105,7 +1238,7 @@ async function viewLeague(main) {
   down.append(table(pbCols, traded.filter(r => r.median < 0).reverse(), { onRow: r => openItem(r.id), limit: 25, empty: 'No earlier league traded these items on this day.' }));
   g.append(up, down);
 
-  const st = d.standing.items.filter(r => (r.value_now || 0) >= 5000);
+  const st = d.standing.items.filter(r => (r.value_now || 0) >= sized(5000));
   const stCols = [
     { h: 'Item', l: 1, f: r => itemCell(r, esc(r.category)), s: r => r.name },
     { h: 'Now', f: r => moneyU(r.price_now), s: r => r.price_now },
@@ -1157,7 +1290,7 @@ function askLine(title, label, value = '', { number = false, button = 'OK', note
 // plan you posted already says so, which keeps a second click from recording it twice.
 const itemCount = v => (+(+v).toFixed(2)).toLocaleString('en-US');  // 40, 1,250, 2.5: a count, not a price
 function postedLine(r, side, mine = []) {
-  const o = r[side + '_order'], market = o.currency === 'Divine' ? 'divine' : 'chaos';
+  const o = r[side + '_order'], market = (game.words[o.currency] || game.base).key;
   // The count the form starts from: whole multiples of the order's ratio, as many lots as the
   // session plan's stake pays for, and one lot where there is no stake. A buy rounds up, so it can
   // fill a whole sell order; a sell rounds down, so it never asks for more than was bought. You
@@ -1246,12 +1379,12 @@ function sellPlan() {
   box.innerHTML = `<summary title="The order to post for each line, in the market that brings in more, and about how long it takes"><b>How to sell it</b></summary><div data-in></div>`;
   const inner = $('[data-in]', box);
   const draw = async () => {
-    const reach = stored('sellReach', '0.35'), min = stored('sellMin', '0');
+    const reach = stored('sellReach', '0.35'), min = stored(gameKey('sellMin'), '0');
     let d;
     try { d = await api(withLeague('/api/stash_plan', { reach, min_value: min || 0, share: state.share })); }
     catch (err) {
       inner.innerHTML = `<div class="empty"><span class="down">${esc(err.message)}</span> <button type="button" class="btn ghost small" data-reset>Use the defaults</button></div>`;
-      $('[data-reset]', inner).onclick = () => { store('sellReach', '0.35'); store('sellMin', '0'); draw(); };
+      $('[data-reset]', inner).onclick = () => { store('sellReach', '0.35'); store(gameKey('sellMin'), '0'); draw(); };
       return;
     }
     const t = d.total, sk = d.skipped;
@@ -1259,7 +1392,7 @@ function sellPlan() {
     const steps = [...d.reaches].sort((a, b) => b - a);
     inner.innerHTML = `<div class="bar" style="margin:8px 0">
         <div class="f ctl">How patient<span style="display:flex;align-items:center;gap:8px"><span class="muted small">Sell faster</span><span class="seg" id="spr">${steps.map(r => `<button type="button" data-r="${r}" class="${r === d.reach ? 'on' : ''}" title="Ask a price that ${Math.round(r * 100)}% of the last two days' volume traded at or above">${Math.round(r * 100)}%</button>`).join('')}</span><span class="muted small">Hold out for more</span></span></div>
-        <label class="f" title="Lines worth less than this at fair value are left out of the plan; the plan says how many and what they are worth">Skip lines worth less than (c)<input type="number" id="spm" min="0" step="any" value="${esc(min)}" style="width:110px"></label>
+        <label class="f" title="Lines worth less than this at fair value are left out of the plan; the plan says how many and what they are worth">Skip lines worth less than (${game.ref.letter})<input type="number" id="spm" min="0" step="any" value="${esc(min)}" style="width:110px"></label>
         ${about('How to sell it', `<p>Each order asks a price that ${Math.round(d.reach * 100)}% of the last two days’ volume in that market traded at or above, the same levels the flip plans sell at, as a whole-number ratio that the units you hold can fill. Asking less sells faster.</p>
           <p>The time assumes you get your share of the trade at that price (${esc(plainPct(state.share))}, the share set on the Flips page). “Thin market” means that share would not sell it all within the two days the price was read from.</p>
           <p>With few items, whole numbers cannot always state the price: the order then asks a little less, never more, and says by how much. “Posted…” records the sell order in your Ledger.</p>`)}</div>
@@ -1272,7 +1405,7 @@ function sellPlan() {
     const takes = m => m.thin ? `<span class="gold" title="Your share of the trade at this price would not sell it all within the two days the price was read from">thin market · ${dur(m.hours)}</span>` : dur(m.hours);
     const sale = m => m?.order ? order(m.order, false) : '';
     const other = r => {
-      const m = r.other ? r[r.other] : [r.chaos, r.divine].find(x => x && x.market !== r.best);
+      const m = r.other ? r[r.other] : game.markets.map(k => r[k.key]).find(x => x && x.market !== r.best);
       if (!m) return '';
       if (!m.order) return `${marketTag(m.market)} <span class="dim">${esc(m.why)}</span>`;
       return `${marketTag(m.market)} ${sale(m)}: ${money(m.value)} in ${takes(m)}${m.left ? ` <span class="dim">· ${itemCount(m.left)} left over</span>` : ''}`;
@@ -1286,11 +1419,11 @@ function sellPlan() {
       { h: 'Post', f: r => { const m = best(r); return !m ? '' : `${itemCount(m.units)}${m.left ? `<div class="muted small">${itemCount(m.left)} left over</div>` : ''}`; }, s: r => best(r)?.units, title: 'Units in whole lots of the order; what does not make a whole lot is left over' },
       { h: 'Brings in', f: r => money(best(r)?.value), s: r => best(r)?.value },
       { h: 'Takes about', f: r => { const m = best(r); return m ? takes(m) : ''; }, s: r => best(r)?.hours, title: 'The units posted, at your share of the volume that trades at or above this price' },
-      { h: 'Other market', l: 1, f: r => `<div class="wrapcell">${other(r)}</div>`, title: 'What the other market would bring in, and how long it would take' },
+      { h: game.markets.length === 2 ? 'Other market' : 'Next best market', l: 1, f: r => `<div class="wrapcell">${other(r)}</div>`, title: `What the ${game.markets.length === 2 ? 'other' : 'next best'} market would bring in, and how long it would take` },
       { h: '', f: r => { const m = best(r); return m ? postedLine({ id: r.id, name: r.name, sell_order: m.order, lot_units: m.units }, 'sell', d.orders) : ''; } },
     ], d.rows, { onRow: r => openItem(r.id), empty: sk.lines ? 'Every line is under your minimum.' : 'Nothing to sell.' }));
     $('#spr', inner).onclick = e => { const r = e.target.closest('[data-r]')?.dataset.r; if (r) { store('sellReach', r); draw(); } };
-    $('#spm', inner).onchange = e => { store('sellMin', e.target.value); draw(); };
+    $('#spm', inner).onchange = e => { store(gameKey('sellMin'), e.target.value); draw(); };
   };
   box.ontoggle = () => { store('sellPlanOpen', box.open ? '1' : '0'); if (box.open && !inner.childElementCount) draw(); };
   if (box.open) draw();
@@ -1301,10 +1434,12 @@ function sellPlan() {
 // The Stash page: what the stash is worth now, the count round, and your worth over time from the
 // snapshots you take. The rule for the count round (counted since the last snapshot, or not) is the
 // server's (`wealth.count_round`); the page only shows it and sends your answers.
-const signedIn = (v, unit) => v == null ? '<span class="dim">–</span>' : `<span class="${v > 0 ? 'up' : v < 0 ? 'down' : 'muted'}">${v > 0 ? '+' : ''}${fmt(v)}${unit === 'divine' ? CUR.d : CUR.c}</span>`;
+const signedIn = (v, unit) => v == null ? '<span class="dim">–</span>' : `<span class="${v > 0 ? 'up' : v < 0 ? 'down' : 'muted'}">${v > 0 ? '+' : ''}${fmt(v)}${curOf(unit)}</span>`;
 const perHour = (v, unit) => v == null ? '<span class="dim">–</span>' : `${signedIn(v, unit)}<span class="dim"> / h</span>`;
-// An amount in Chaos and in Divines, the top bar's unit first.
-const both = (c, d, f = signedIn) => state.unit === 'divine' ? [f(d, 'divine'), f(c, 'chaos')] : [f(c, 'chaos'), f(d, 'divine')];
+// An amount in Chaos and in Divines, the top bar's unit first. Where amounts are counted in Divines
+// the two are one figure, and the second is empty.
+const both = (c, d, f = signedIn) => !game.vsStore ? [f(c, game.ref.key), '']
+  : state.unit === game.store.key ? [f(d, game.store.key), f(c, game.ref.key)] : [f(c, game.ref.key), f(d, game.store.key)];
 const lineCount = n => `${n} line${n === 1 ? '' : 's'}`;
 const staleList = (stale, max = 40) => stale.slice(0, max).map(r => `${esc(r.name)} <span class="dim">(${itemCount(r.units)})</span>`).join(', ') + (stale.length > max ? ` and ${stale.length - max} more` : '');
 const STASH_EMPTY = `<p class="note" style="margin:0"><b>Your stash list is empty.</b> Open the hideout window, hover a stack in game and press Ctrl+C; or paste a list; or type a line below.</p>`;
@@ -1313,18 +1448,25 @@ const STASH_EMPTY = `<p class="note" style="margin:0"><b>Your stash list is empt
 // them at the units they hold, "remove" takes them off the list. The server acts only on lines still
 // not recounted, so a stack copied in game a moment before is never undone; `done` says which it
 // acted on.
-async function recountStash(how, items, words) {
+// `round` is the snapshot the list was counted against, for an answer about "the rest": the desk
+// refuses it when a snapshot was taken or deleted since, because the rest is then another list.
+async function recountStash(how, items, words, round) {
   try {
-    const out = await api('/api/stash', { league: state.league, recount: how, items });
+    const out = await api('/api/stash', { league: state.league, recount: how, items, ...(round === undefined ? {} : { snapshot: round }) });
     const missed = items.length - out.done.length;
     toast(`${words(out.done.length)}${missed ? ` ${lineCount(missed)} counted again in the meantime ${missed === 1 ? 'was' : 'were'} left as ${missed === 1 ? 'it was' : 'they were'}.` : ''}`);
   } catch (err) { toast(err.message, true); }
 }
 
+// The Stash page's question before lines are removed outlives a draw of the page, as the hideout
+// window's does (`hoAsking`): a stack copied in game is counted, the page is drawn again, and the
+// question must still be there. It belongs to one count round of one league. The snapshot's own
+// question is not kept: it goes with a note typed into the form, which a new draw does not have.
+let stashAsking = null;
 async function viewStash(main) {
   if (!state.summary) await loadDesk();
   let [d, snaps] = await Promise.all([api(withLeague('/api/stash')), api(withLeague('/api/snapshots'))]);
-  state.bridge = d.bridge; renderTop();
+  priced(d); renderTop();
   const names = state.market.map(r => r.name);
   main.innerHTML = `${pageHead('Stash', `<p>What your stash is worth now, and over time. The list is what you say you hold: count it by copying stacks in game, pasting a list or typing a line, then take a snapshot. It is kept on this machine, per league.</p>
       <ul><li>After a snapshot, every line waits to be counted again: copy it in game, or answer <b>Still right</b>, <b>Gone</b> or <b>Edit</b> in the table. <b>The rest are unchanged</b> and <b>Remove the rest…</b> answer for every line left.</li>
@@ -1335,7 +1477,7 @@ async function viewStash(main) {
   // 1. Worth now: valued at the latest hour on every load, so it is never stored.
   const wn = panel('Worth now', 'c12', '', `<p>Every line at the fair value of the latest hour the desk has, recounted on every visit and every new hour; nothing here is saved.</p>
     <ul><li><b>Range</b> adds up every line’s low and every line’s high, as if all prices were wrong the same way at once, so the true range is narrower.</li>
-    <li><b>Since your last snapshot</b> runs from the worth that snapshot stored to the worth now. In Divines each end uses its own Divine price, so the two can differ in sign.</li></ul>`);
+    <li><b>Since your last snapshot</b> runs from the worth that snapshot stored to the worth now.${game.vsStore ? ' In Divines each end uses its own Divine price, so the two can differ in sign.' : ''}</li></ul>`);
   const wnBody = document.createElement('div'); wnBody.className = 'body'; wn.append(wnBody);
   const drawWorth = () => {
     const t = d.total, s = d.since_last;
@@ -1345,13 +1487,13 @@ async function viewStash(main) {
         <div class="kpi"><span>Worth at fair value</span><b>${money(t.value)}</b></div>
         <div class="kpi" title="Every line's low added up, and every line's high: assumes all prices are wrong the same way at once, so the true range is narrower"><span>Range</span><b>${money(t.low)} <span class="dim">to</span> ${money(t.high)}</b></div>
         <div class="kpi" title="Each line sold in whichever market pays more for it, at that market's own price"><span>Sold in the better market</span><b>${money(t.best)}</b></div>
-        <div class="kpi" title="From the worth your last snapshot stored to the worth now. In Divines, each end at its own Divine price, so the two can differ in sign"><span>Since your last snapshot</span>${s ? `<b>${chg}</b><div class="small">${chg2} <span class="muted">· taken ${dur(Math.max(0, s.hours))} ago</span></div>` : '<b class="dim">–</b><div class="muted small">no snapshot yet</div>'}</div>
-        <div class="kpi" title="The change since your last snapshot, per hour since you took it, in Chaos and in Divines. None in its first quarter of an hour"><span>Per hour since then</span>${s && s.per_hour != null ? `<b>${rate}</b><div class="small">${rate2}</div>` : `<b class="dim">–</b><div class="muted small">${s ? 'after a quarter of an hour' : 'after your first snapshot'}</div>`}</div>
+        <div class="kpi" title="From the worth your last snapshot stored to the worth now.${game.vsStore ? ' In Divines, each end at its own Divine price, so the two can differ in sign' : ''}"><span>Since your last snapshot</span>${s ? `<b>${chg}</b><div class="small">${chg2 ? `${chg2} ` : ''}<span class="muted">${chg2 ? '· ' : ''}taken ${dur(Math.max(0, s.hours))} ago</span></div>` : '<b class="dim">–</b><div class="muted small">no snapshot yet</div>'}</div>
+        <div class="kpi" title="The change since your last snapshot, per hour since you took it, in ${game.vsStore ? 'Chaos and in Divines' : game.ref.plural}. None in its first quarter of an hour"><span>Per hour since then</span>${s && s.per_hour != null ? `<b>${rate}</b><div class="small">${rate2}</div>` : `<b class="dim">–</b><div class="muted small">${s ? 'after a quarter of an hour' : 'after your first snapshot'}</div>`}</div>
       </div>${d.unpriced ? `<p class="note" style="margin:10px 0 0">${d.unpriced} item${d.unpriced === 1 ? ' has' : 's have'} no price in this league and ${d.unpriced === 1 ? 'is' : 'are'} not counted.</p>` : ''}`;
   };
 
   // 2. The stash list and its count round.
-  const sp = panel('Stash list', 'c12', exportLink('stash'), `<p>Each line shows its worth at fair value (hover for the low and high), what the Chaos market and the Divine market would pay for it, which pays more and by how much, and how many hours of that market’s volume it is. Above three hours it says “thin market”: selling it all will push the price.</p>
+  const sp = panel('Stash list', 'c12', exportLink('stash'), `<p>Each line shows its worth at fair value (hover for the low and high), what ${andList(game.order.map(m => `the ${m.word} market`))} would pay for it, which pays more and by how much, and how many hours of that market’s volume it is. Above three hours it says “thin market”: selling it all will push the price.</p>
     <p>Lines still to count come first. <b>How to sell it</b>, under the table, plans a sell order for every line. <b>Export</b> saves the list as a CSV file.</p>
     <p><b>Counting in game:</b> while the hideout window is open, hover a stack in game and press Ctrl+C. The game must be the window in front and run in English. A copy sets the item’s line to the count read; the same item copied again right after with a different count is another stack and adds. A count above a full stack is the pile in your currency tab and always sets the line.</p>`);
   const roundBox = document.createElement('div'); roundBox.className = 'body stround';
@@ -1371,7 +1513,7 @@ async function viewStash(main) {
       <label class="f" title="0 units removes the line. Kept on this machine, per league">Units you hold<input type="number" name="units" min="0" step="any" title="0 units removes the line. Kept on this machine, per league"></label>
       <button class="btn primary">Set</button><button type="button" class="btn" data-paste title="Paste a list of what you hold, or read it from a file, instead of typing each line">Paste a list…</button><button type="button" class="btn ghost" data-clear>Clear the stash</button></form>
     <form id="stpaste" hidden autocomplete="off" style="margin:8px 0 4px">
-      <textarea name="list" rows="7" spellcheck="false" placeholder="One item per line, the count and the name in either order:&#10;45 Screaming Essence of Greed&#10;Divine Orb 12&#10;Orb of Alchemy x300&#10;Rows copied from a spreadsheet or a CSV file work too."></textarea>
+      <textarea name="list" rows="7" spellcheck="false" placeholder="One item per line, the count and the name in either order:&#10;${poe1() ? '45 Screaming Essence of Greed' : '45 Exalted Orb'}&#10;Divine Orb 12&#10;Orb of Alchemy x300&#10;Rows copied from a spreadsheet or a CSV file work too."></textarea>
       <div class="bar" style="margin:6px 0 0">
         <button class="btn primary">Read the list</button>
         <label class="btn ghost" style="cursor:pointer" title="A text or CSV file. It is read by this page and goes nowhere else">…or choose a file<input type="file" name="file" accept=".txt,.csv,.tsv,text/plain,text/csv" hidden></label>
@@ -1382,7 +1524,9 @@ async function viewStash(main) {
   sp.append(roundBox, formBox, tableHost, sellPlan());
   roundBox.after(ask); roundBox.append(hoAsk, tallyEl, snapForm);
   const setForm = $('[data-set]', formBox);
-  let only = stored('stashOnlyStale', '0') === '1', asking = null;  // asking: null, 'snapshot' or 'remove'
+  const sameRound = () => stashAsking?.league === state.league && stashAsking.snapshot === d.round.snapshot;
+  let only = stored('stashOnlyStale', '0') === '1', asking = sameRound() && d.round.not_recounted ? 'remove' : null;  // asking: null, 'snapshot' or 'remove'
+  const setAsk = what => { asking = what; stashAsking = what === 'remove' ? { league: state.league, snapshot: d.round.snapshot } : null; };
 
   const drawRound = () => {
     const r = d.round, n = r.not_recounted, done = r.lines ? Math.round(r.counted / r.lines * 100) : 0;
@@ -1406,7 +1550,8 @@ async function viewStash(main) {
     if (!asking) { ask.hidden = true; ask.innerHTML = ''; return; }
     ask.hidden = false;
     if (asking === 'remove') {
-      if (!stale.length) { asking = null; return drawAsk(); }
+      // Nothing left to remove, or a snapshot taken or deleted elsewhere began another round.
+      if (!stale.length || !sameRound()) { setAsk(null); return drawAsk(); }
       ask.innerHTML = `<p style="margin:0 0 6px"><b>Remove these ${lineCount(stale.length)} from your stash list?</b> <span class="muted">For what you sold or used up. A line counted again in the meantime is kept.</span></p>
         <p class="small" style="margin:0 0 8px">${staleList(stale)}</p>
         <div class="bar" style="margin:0"><button type="button" class="btn primary" data-confirm-remove>Remove ${lineCount(stale.length)}</button><button type="button" class="btn ghost" data-back>Cancel</button></div>`;
@@ -1424,7 +1569,7 @@ async function viewStash(main) {
     const r = d.round, stale = r.not_recounted > 0, show = only && stale ? d.rows.filter(x => !x.counted) : d.rows;
     // The lines still to count come first while any remain, then the dearest.
     const rows = [...show].sort((a, b) => (a.counted - b.counted) || ((b.value ?? -1) - (a.value ?? -1)));
-    const better = x => !x.best ? '<span class="dim">neither trades steadily</span>' : x.best_by == null ? `${marketTag(x.best)} <span class="dim">the only one trading steadily</span>` : `${marketTag(x.best)} pays ${plainPct(x.best_by, 1)} more`;
+    const better = x => !x.best ? `<span class="dim">${game.markets.length === 2 ? 'neither' : 'none'} trades steadily</span>` : x.best_by == null ? `${marketTag(x.best)} <span class="dim">the only one trading steadily</span>` : `${marketTag(x.best)} pays ${plainPct(x.best_by, 1)} more`;
     // How many hours of the better market's volume the line is: selling it all at once pushes a thin market.
     const volume = x => x.value == null || !x.best ? '' : x.thin ? `<div class="small gold" title="More than three hours of that market's volume: selling it all will push the price">thin market${x.hours != null ? ` · ${dur(x.hours)} of volume` : ''}</div>` : `<div class="small muted" title="How many hours of the better market’s volume this holding is">${dur(x.hours)} of volume</div>`;
     const count = x => x.counted
@@ -1437,9 +1582,8 @@ async function viewStash(main) {
       { h: 'Item', l: 1, f: x => itemCell(x, x.note ? esc(x.note) : ''), s: x => x.name },
       { h: 'Units', f: x => fmt(x.units), s: x => x.units },
       { h: 'Counted', l: 1, f: count, s: x => (x.counted ? 1e12 : 0) + (x.counted_ago ?? 0), title: 'Counted since your last snapshot, and when you last set the line: typed, pasted, or copied in game with the stack check' },
-      { h: 'Worth', f: x => x.value == null ? money(null) : `<span title="${esc(`Low ${fmt(x.low)} c to high ${fmt(x.high)} c: how sure the model is of the value now. Not what a sale will fetch`)}">${money(x.value)}</span>`, s: x => x.value, title: 'Units at fair value. Hover a value for its low and high' },
-      { h: 'Chaos market', f: x => money(x.chaos?.value), s: x => x.chaos?.value, title: 'Units at the Chaos market’s own price' },
-      { h: 'Divine market', f: x => money(x.divine?.value), s: x => x.divine?.value, title: 'Units at the Divine market’s own price, converted at the current Divine price' },
+      { h: 'Worth', f: x => x.value == null ? money(null) : `<span title="${esc(`Low ${fmt(x.low)} ${game.ref.letter} to high ${fmt(x.high)} ${game.ref.letter}: how sure the model is of the value now. Not what a sale will fetch`)}">${money(x.value)}</span>`, s: x => x.value, title: 'Units at fair value. Hover a value for its low and high' },
+      ...game.order.map(m => ({ h: `${m.word} market`, f: x => money(x[m.key]?.value), s: x => x[m.key]?.value, title: `Units at the ${m.word} market’s own price${m === game.ref ? '' : `, converted at the current ${m.word} price`}` })),
       { h: 'Better market', l: 1, f: x => x.value == null ? '' : better(x) + volume(x), s: x => x.best_by, title: 'The market that pays more for the line, and how many hours of its volume the line is' },
       { h: '', f: acts },
     ], rows, { onRow: x => openItem(x.id), empty: d.rows.length ? 'No line left to count.' : 'Nothing in your stash list yet.' }));
@@ -1449,10 +1593,10 @@ async function viewStash(main) {
   let looking = false;
   const refresh = async () => {
     looking = true;
-    try { d = await api(withLeague('/api/stash')); state.bridge = d.bridge; drawAll(); }
+    try { d = await api(withLeague('/api/stash')); priced(d); drawAll(); }
     catch (err) { toast(err.message, true); } finally { looking = false; }
   };
-  const recount = async (how, items, words) => { await recountStash(how, items, words); await refresh(); };
+  const recount = async (how, items, words, round) => { await recountStash(how, items, words, round); await refresh(); };
   const set = async (item, units) => { try { await api('/api/stash', { league: state.league, item, units }); } catch (err) { return toast(err.message, true); } await refresh(); return true; };
 
   setForm.onsubmit = async e => {
@@ -1477,25 +1621,25 @@ async function viewStash(main) {
   roundBox.addEventListener('change', e => { if (e.target.matches('[data-only]')) { only = e.target.checked; store('stashOnlyStale', only ? '1' : '0'); drawTable(); } });
   roundBox.addEventListener('click', e => {
     const rest = e.target.closest('[data-rest]')?.dataset.rest;
-    if (rest === 'unchanged') recount('unchanged', d.round.stale.map(r => r.id), n => `${lineCount(n)} counted as unchanged.`);
-    if (rest === 'remove') { asking = 'remove'; drawAsk(); ask.scrollIntoView({ block: 'nearest' }); }
+    if (rest === 'unchanged') recount('unchanged', d.round.stale.map(r => r.id), n => `${lineCount(n)} counted as unchanged.`, d.round.snapshot);
+    if (rest === 'remove') { setAsk('remove'); drawAsk(); ask.scrollIntoView({ block: 'nearest' }); }
   });
   const snap = async left => {
     try {
       await api('/api/snapshot', { league: state.league, note: snapForm.elements.note.value.trim(), ...(left ? { left } : {}) });
       toast(left === 'keep' ? 'Snapshot taken, with the lines not recounted kept as they were.' : left === 'remove' ? 'Snapshot taken, after removing the lines not recounted.' : 'Snapshot taken.');
-      snapForm.elements.note.value = ''; asking = null; route();
+      snapForm.elements.note.value = ''; setAsk(null); route();
     } catch (err) { toast(err.message, true); refresh(); }
   };
   snapForm.onsubmit = e => {
     e.preventDefault();
     // With lines not recounted the snapshot asks first; it never decides for you.
-    if (d.round.not_recounted) { asking = 'snapshot'; drawAsk(); ask.scrollIntoView({ block: 'nearest' }); } else snap('');
+    if (d.round.not_recounted) { setAsk('snapshot'); drawAsk(); ask.scrollIntoView({ block: 'nearest' }); } else snap('');
   };
   ask.addEventListener('click', e => {
     const b = e.target.closest('button'); if (!b) return;
-    if (b.dataset.back != null) { asking = null; drawAsk(); }
-    else if (b.dataset.confirmRemove != null) { asking = null; drawAsk(); recount('remove', d.round.stale.map(r => r.id), n => `Removed ${lineCount(n)}.`); }
+    if (b.dataset.back != null) { setAsk(null); drawAsk(); }
+    else if (b.dataset.confirmRemove != null) { setAsk(null); drawAsk(); recount('remove', d.round.stale.map(r => r.id), n => `Removed ${lineCount(n)}.`, d.round.snapshot); }
     else if (b.dataset.left != null) snap(b.dataset.left);
   });
   drawAll();
@@ -1518,15 +1662,20 @@ async function viewStash(main) {
 // Your worth over time, from the snapshots you take. Each was valued at its own hour, so an amount in
 // Divines uses that hour's Divine price; the rates between two come from the server (`wealth.chart_rows`).
 const WEALTH_RANGES = [[24, '24 hours'], [168, '7 days'], [720, '30 days'], [0, 'All']];
-const atHour = (v, bridge) => v == null ? '<span class="dim">–</span>' : state.unit === 'divine' && bridge ? `${fmt(v / bridge)}${CUR.d}` : `${fmt(v)}${CUR.c}`;
+// `bridge` is what one Divine was worth in the reference currency at the snapshot's hour, as the snapshot
+// stored it. A worth is shown in the reference currency, or in Divines when the top bar says so; where the
+// reference currency is the Divine there is only the one.
+const inStore = () => game.vsStore && state.unit === game.store.key;
+const atHour = (v, bridge) => v == null ? '<span class="dim">–</span>' : inStore() && bridge ? `${fmt(v / bridge)}${CUR[game.store.letter]}` : `${fmt(v)}${CUR[game.ref.letter]}`;
 const carried = r => r.not_recounted == null ? '<span class="dim" title="Taken by an earlier version of the desk, which did not keep this">–</span>'
   : r.not_recounted ? `<span class="gold" title="Lines carried over from the snapshot before without being counted again: their units may be old">${r.not_recounted}</span>` : '<span class="muted">0</span>';
 const snapLabel = r => `${new Date(r.t * 1000).toLocaleString()}${r.kind === 'auto' ? ' · automatic, older version' : ''}${r.note ? ' · ' + r.note : ''}`;
 function wealthPanel(snaps) {
   const range = WEALTH_RANGES.some(([h]) => h === +stored('wealthRange', '')) ? +stored('wealthRange', '') : 0;
-  const p = panel('Worth over time', 'c12', `<div class="seg" id="wrange">${WEALTH_RANGES.map(([h, l]) => `<button type="button" data-h="${h}" class="${h === range ? 'on' : ''}">${l}</button>`).join('')}</div>`, `<p>Your worth at each snapshot you took, valued once at its own hour and never again. In Divines, each snapshot uses its own hour’s Divine price.</p>
-    <ul><li><b>Had you held Divines instead</b>: the worth at the first snapshot shown, turned into Divines at that hour and held.</li>
-    <li><b>Gained per hour</b>: between each snapshot and the one before, green for a gain and red for a loss, in the top bar’s unit. When the Divine rises faster than your stash, the Chaos rate can be a gain and the Divine rate a loss; the table shows both.</li>
+  const p = panel('Worth over time', 'c12', `<div class="seg" id="wrange">${WEALTH_RANGES.map(([h, l]) => `<button type="button" data-h="${h}" class="${h === range ? 'on' : ''}">${l}</button>`).join('')}</div>`, `<p>Your worth at each snapshot you took, valued once at its own hour and never again.${game.vsStore ? ' In Divines, each snapshot uses its own hour’s Divine price.' : ` It is counted in ${game.ref.plural}, whatever unit the top bar shows.`}</p>
+    <ul>${game.vsStore ? `<li><b>Had you held Divines instead</b>: the worth at the first snapshot shown, turned into Divines at that hour and held.</li>
+    <li><b>Gained per hour</b>: between each snapshot and the one before, green for a gain and red for a loss, in the top bar’s unit. When the Divine rises faster than your stash, the Chaos rate can be a gain and the Divine rate a loss; the table shows both.</li>`
+      : '<li><b>Gained per hour</b>: between each snapshot and the one before, green for a gain and red for a loss.</li>'}
     <li>A gold dot marks a snapshot that carried lines over not recounted: their units may be old.</li></ul>
     <p>Tick two snapshots in the table to see what changed between them.</p>`);
   const out = document.createElement('div'); out.className = 'body'; p.append(out);
@@ -1544,29 +1693,30 @@ function wealthPanel(snaps) {
     out.innerHTML = '<p class="note" style="margin:0">No snapshot in this range. Pick a longer one.</p>';
     return p;
   }
-  const div = state.unit === 'divine', inUnit = (v, bridge) => v == null || (div && !bridge) ? null : div ? v / bridge : v;
+  const vs = game.vsStore, div = inStore(), inUnit = (v, bridge) => v == null || (div && !bridge) ? null : div ? v / bridge : v;
+  const R = game.ref, S = game.store, U = div ? S : R;  // U: the currency this panel's amounts are shown in
   // "Had I held Divines instead": the worth at the first snapshot shown, turned into Divines at its Divine price.
   const first = shown[0], last = shown[shown.length - 1];
   const divines = first.value != null && first.bridge ? first.value / first.bridge : null;
   const held = r => divines == null || !r.bridge ? null : divines * r.bridge;
   const change = last.value != null && first.value != null ? inUnit(last.value, last.bridge) - inUnit(first.value, first.bridge) : null;
   const versus = held(last) == null || last.value == null ? null : inUnit(last.value - held(last), last.bridge);
-  const signed = v => signedIn(v, div ? 'divine' : 'chaos');
+  const signed = v => signedIn(v, U.key);
   const marked = shown.filter(r => r.not_recounted > 0);
   const rateKey = div ? 'per_hour_divine' : 'per_hour', rated = shown.filter(r => r[rateKey] != null);
   out.innerHTML = `<div class="kpis" style="margin-bottom:10px">
       <div class="kpi"><span>Worth at the last snapshot</span><b>${atHour(last.value, last.bridge)}</b></div>
       <div class="kpi" title="From the first snapshot in this range to the last, each valued at its own hour"><span>Change</span><b>${signed(change)}</b></div>
-      <div class="kpi" title="Against turning the worth at the first snapshot in this range into Divine Orbs and holding them"><span>Against holding Divines</span><b>${signed(versus)}</b></div>
+      ${vs ? `<div class="kpi" title="Against turning the worth at the first snapshot in this range into Divine Orbs and holding them"><span>Against holding Divines</span><b>${signed(versus)}</b></div>` : ''}
     </div>
     <h3 class="sub3">Worth</h3>
-    <div class="legend"><span><i style="background:var(--fair)"></i>Your worth</span><span><i style="background:var(--divine)"></i>Had you held Divines instead</span>${marked.length ? '<span><i style="background:var(--gold);height:7px;width:7px;border-radius:50%"></i>Lines carried over not recounted</span>' : ''}</div>
+    <div class="legend"><span><i style="background:var(--fair)"></i>Your worth</span>${vs ? '<span><i style="background:var(--divine)"></i>Had you held Divines instead</span>' : ''}${marked.length ? '<span><i style="background:var(--gold);height:7px;width:7px;border-radius:50%"></i>Lines carried over not recounted</span>' : ''}</div>
     <div id="wchart"></div>
-    <h3 class="sub3" title="Between each snapshot and the one before: the change in worth over the hours between them, green for a gain and red for a loss. ${div ? 'In Divines each end is turned at its own Divine price, so it can show a loss where the Chaos rate shows a gain. ' : ''}The top bar switches between Chaos and Divines">Gained per hour, between snapshots, in ${div ? 'Divines' : 'Chaos'}</h3>
+    <h3 class="sub3" title="Between each snapshot and the one before: the change in worth over the hours between them, green for a gain and red for a loss. ${div ? 'In Divines each end is turned at its own Divine price, so it can show a loss where the Chaos rate shows a gain. ' : ''}${vs ? 'The top bar switches between Chaos and Divines' : ''}">Gained per hour, between snapshots, in ${U.plural}</h3>
     <div id="wrate"></div>
     ${last.unpriced ? `<p class="note">${last.unpriced} item${last.unpriced === 1 ? ' had' : 's had'} no price at the last snapshot and ${last.unpriced === 1 ? 'is' : 'are'} not counted.</p>` : ''}
     <h3 class="sub3" style="margin-top:14px" title="Tick two to see what changed between them">Snapshots</h3>`;
-  const yf = x => fmt(x) + (div ? ' d' : ' c');
+  const yf = x => `${fmt(x)} ${U.letter}`;
   if (shown.length === 1) {
     // One point makes no line: say so rather than draw a dot on an empty time axis.
     $('.legend', out).remove();
@@ -1574,9 +1724,9 @@ function wealthPanel(snaps) {
   } else drawChart($('#wchart', out), {
     series: [
       { label: 'Your worth', color: css('--fair'), x: shown.map(r => r.t), y: shown.map(r => inUnit(r.value, r.bridge)), width: 2 },
-      { label: 'Had you held Divines', color: css('--divine'), x: shown.map(r => r.t), y: shown.map(r => inUnit(held(r), r.bridge)), dash: [5, 4] },
+      ...(vs ? [{ label: 'Had you held Divines', color: css('--divine'), x: shown.map(r => r.t), y: shown.map(r => inUnit(held(r), r.bridge)), dash: [5, 4] }] : []),
       ...(marked.length ? [{ label: 'Not recounted', color: css('--gold'), x: marked.map(r => r.t), y: marked.map(r => inUnit(r.value, r.bridge)), dots: true, radius: 4.5 }] : []),
-    ], yFormat: yf, tickFormat: tick(div ? 'd' : 'c'), height: 240,
+    ], yFormat: yf, tickFormat: tick(U.letter), height: 240,
   });
   // A step for each interval: flat from one snapshot to the next at the rate between them.
   if (!rated.length) {
@@ -1589,9 +1739,9 @@ function wealthPanel(snaps) {
       return { x, y };
     };
     // One series, in the top bar's unit, as every other figure on the page; the table keeps both.
-    const st = steps(rateKey), u = div ? 'd/h' : 'c/h';
+    const st = steps(rateKey), u = `${U.letter}/h`;
     drawChart($('#wrate', out), {
-      series: [{ label: div ? 'Divines per hour' : 'Chaos per hour', color: css('--muted'), signs: { up: css('--up'), down: css('--down') }, x: st.x, y: st.y, width: 2.5 }],
+      series: [{ label: `${U.plural} per hour`, color: css('--muted'), signs: { up: css('--up'), down: css('--down') }, x: st.x, y: st.y, width: 2.5 }],
       yFormat: x => fmt(x) + ' ' + u, tickFormat: tick(u), zero: true, height: 200,
     });
   }
@@ -1599,10 +1749,10 @@ function wealthPanel(snaps) {
   let picked = shown.slice(-2).map(r => r.id);
   const list = table([
     { h: 'When', l: 1, f: r => `${new Date(r.t * 1000).toLocaleString()}${r.kind === 'auto' ? '<div class="muted small" title="An earlier version of the desk took a snapshot each hour by itself">automatic, older version</div>' : ''}`, s: r => r.t },
-    { h: 'Worth', f: r => atHour(r.value, r.bridge), s: r => r.value, title: 'At fair value at the hour the snapshot was taken, and in Divines at that hour’s Divine price' },
+    { h: 'Worth', f: r => atHour(r.value, r.bridge), s: r => r.value, title: `At fair value at the hour the snapshot was taken${vs ? ', and in Divines at that hour’s Divine price' : ''}` },
     { h: 'Change', f: r => signed(div ? r.change_divine : r.change), s: r => r.change, title: 'From the snapshot before, each at its own hour' },
-    { h: 'Chaos / h', f: r => perHour(r.per_hour, 'chaos'), s: r => r.per_hour, title: 'The change in Chaos from the snapshot before, per hour between them. None under a quarter of an hour' },
-    { h: 'Divine / h', f: r => perHour(r.per_hour_divine, 'divine'), s: r => r.per_hour_divine, title: 'The change in Divines from the snapshot before, each end at its own Divine price, per hour between them' },
+    { h: `${R.word} / h`, f: r => perHour(r.per_hour, R.key), s: r => r.per_hour, title: `The change in ${R.plural} from the snapshot before, per hour between them. None under a quarter of an hour` },
+    ...(vs ? [{ h: 'Divine / h', f: r => perHour(r.per_hour_divine, S.key), s: r => r.per_hour_divine, title: 'The change in Divines from the snapshot before, each end at its own Divine price, per hour between them' }] : []),
     { h: 'Not recounted', f: carried, s: r => r.not_recounted, title: 'Lines this snapshot carried over from the one before without a new count' },
     { h: 'Note', l: 1, f: r => esc(r.note) },
     { h: 'Compare', f: r => `<input type="checkbox" data-pick="${r.id}" ${picked.includes(r.id) ? 'checked' : ''} aria-label="Compare this snapshot">`, title: 'Tick two snapshots to see what changed between them' },
@@ -1640,7 +1790,7 @@ async function snapshotChanges(out, a, b, signed, inUnit) {
   try { r = await api(`/api/snapshot_diff?${new URLSearchParams({ a, b })}`); }
   catch (err) { out.innerHTML = `<div class="empty">${esc(err.message)}</div>`; return; }
   const later = r.now.bridge, at = v => signed(inUnit(v, later));
-  const units = v => v == null ? '<span class="dim" title="A trade keeps its price in Chaos, not which currency paid, so the Chaos Orb and Divine Orb lines are not split">not split</span>' : v === 0 ? '<span class="dim">0</span>' : (v > 0 ? '+' : '') + itemCount(v);
+  const units = v => v == null ? `<span class="dim" title="A trade keeps its price in ${game.ref.plural}, not which currency paid, so the ${andList(game.order.map(m => m.name))} lines are not split">not split</span>` : v === 0 ? '<span class="dim">0</span>' : (v > 0 ? '+' : '') + itemCount(v);
   const cols = [
     { h: 'Item', l: 1, f: x => itemCell(x), s: x => x.name },
     { h: 'Then', f: x => itemCount(x.units_then), s: x => x.units_then }, { h: 'Now', f: x => itemCount(x.units_now), s: x => x.units_now },
@@ -1657,16 +1807,16 @@ async function snapshotChanges(out, a, b, signed, inUnit) {
   };
   const missing = { then: 'at the earlier snapshot', now: 'at the later snapshot', 'then and now': 'at either snapshot' };
   const carry = [r.then, r.now].filter(s => s.not_recounted > 0);
-  out.innerHTML = `<div class="ttl" style="margin:0 0 8px"><h2>What changed <span class="muted small" style="font-weight:400">${esc(snapLabel(r.then))} → ${esc(snapLabel(r.now))}</span></h2>${about('What changed', `<p>Item by item, from the earlier snapshot to the later one, at the later snapshot’s prices (and in Divines at its Divine price).</p>
-      <ul><li><b>Prices moved</b>: the units you held then, times how far each price moved.</li><li><b>You hold more or less</b>: the change in units. It splits into <b>your recorded trades</b> (bought minus sold in the Ledger between the two), <b>everything else</b> (loot, trades you did not record, items used), and the Chaos and Divine Orbs, which are not split.</li></ul>
+  out.innerHTML = `<div class="ttl" style="margin:0 0 8px"><h2>What changed <span class="muted small" style="font-weight:400">${esc(snapLabel(r.then))} → ${esc(snapLabel(r.now))}</span></h2>${about('What changed', `<p>Item by item, from the earlier snapshot to the later one, at the later snapshot’s prices${game.vsStore ? ' (and in Divines at its Divine price)' : ''}.</p>
+      <ul><li><b>Prices moved</b>: the units you held then, times how far each price moved.</li><li><b>You hold more or less</b>: the change in units. It splits into <b>your recorded trades</b> (bought minus sold in the Ledger between the two), <b>everything else</b> (loot, trades you did not record, items used), and the ${andList(game.order.map(m => m.word))} Orbs, which are not split.</li></ul>
       <p>Recording a trade never changes your stash: only a count does. ${r.trades} recorded trade${r.trades === 1 ? '' : 's'} between the two.</p>`)}</div>
     <div class="kpis" style="margin-bottom:10px">
-      <div class="kpi" title="From the earlier snapshot to the later one, over the items priced at both. In Divines, every amount here uses the later snapshot’s Divine price, so it can differ from the chart’s change, which values each end at its own"><span>Change in worth</span><b>${at(r.change)}</b>${r.per_hour != null ? `<div class="muted small">${at(r.per_hour)} an hour</div>` : ''}</div>
+      <div class="kpi" title="From the earlier snapshot to the later one, over the items priced at both.${game.vsStore ? ' In Divines, every amount here uses the later snapshot’s Divine price, so it can differ from the chart’s change, which values each end at its own' : ''}"><span>Change in worth</span><b>${at(r.change)}</b>${r.per_hour != null ? `<div class="muted small">${at(r.per_hour)} an hour</div>` : ''}</div>
       <div class="kpi" title="The units you held at the earlier snapshot, times how far each price moved by the later one"><span>Prices moved</span><b>${at(r.prices_moved)}</b></div>
-      <div class="kpi" title="The change in units, at the later snapshot’s prices: recorded trades, everything else, and the change in Chaos and Divine Orbs"><span>You hold more or less</span><b>${at(r.held_more)}</b></div>
+      <div class="kpi" title="The change in units, at the later snapshot’s prices: recorded trades, everything else, and the change in ${andList(game.order.map(m => m.word))} Orbs"><span>You hold more or less</span><b>${at(r.held_more)}</b></div>
       <div class="kpi" title="Bought minus sold in the ${r.trades} trade${r.trades === 1 ? '' : 's'} you recorded between the two, at the later prices"><span>Of it, your recorded trades</span><b>${at(r.traded_worth)}</b></div>
       <div class="kpi" title="Loot, trades you did not record, things bought outside the exchange, items used: what the recorded trades do not explain, at the later prices"><span>Of it, everything else</span><b>${at(r.other_worth)}</b></div>
-      <div class="kpi" title="Chaos Orbs and Divine Orbs are not split: a trade keeps its price in Chaos, not which currency paid"><span>Of it, Chaos and Divine Orbs</span><b>${at(r.anchors_worth)}</b></div>
+      <div class="kpi" title="${andList(game.order.map(m => `${m.name}s`))} are not split: a trade keeps its price in ${game.ref.plural}, not which currency paid"><span>Of it, ${andList(game.order.map(m => m.word))} Orbs</span><b>${at(r.anchors_worth)}</b></div>
       <div class="kpi" title="Time between the two snapshots"><span>Time between</span><b>${dur(r.hours)}</b></div>
     </div>
     ${carry.length ? `<p class="note">${carry.map(s => `The ${s === r.then ? 'earlier' : 'later'} snapshot carried ${lineCount(s.not_recounted)} over not recounted`).join('; ')}: their units may be old, so part of this change may be missing.</p>` : ''}
@@ -1681,16 +1831,23 @@ async function snapshotChanges(out, a, b, signed, inUnit) {
 // them, so a count is finished in the window that sits over the game: "The rest are unchanged", and
 // "Remove the rest…", which names the lines and asks first. It never decides for you. It looks every
 // three seconds, so a Ctrl+C in game shows at once.
+// The question before lines are removed outlives the panel that asks it: news from the desk draws the
+// window again, and a stack copied in game to check one of the lines is such news. It belongs to one
+// count round of one league, and ends when that round does.
+let hoAsking = null;
 function stashCountPanel() {
   const p = panel('Stash', '', '<span class="muted small" data-sum></span>', '<p>How many lines of your stash list you counted since your last snapshot, and the next ones still to count. A Ctrl+C over a stack in game shows here within a few seconds.</p><p>For the lines you did not copy: <b>The rest are unchanged</b> counts them at the units they hold, and <b>Remove the rest…</b> takes them off the list (for what you sold or used up) after showing you which. Once every line is counted, take a snapshot here.</p>');
   const body = document.createElement('div'); body.className = 'body small'; p.append(body);
-  // `last` is the count as drawn; `asking` is the question before lines are removed.
-  let key = null, busy = false, last = null, asking = false;
+  // `last` is the count as drawn; `wanted` is a look asked for while another was on its way.
+  let key = null, busy = false, last = null, wanted = false;
   const draw = r => {
     last = r;
     $('[data-sum]', p).textContent = r.lines ? `${r.counted} of ${r.lines} counted` : '';
     const n = r.not_recounted, done = r.lines ? Math.round(r.counted / r.lines * 100) : 0;
-    if (!n) asking = false;  // a copy in game counted the last of them in the meantime
+    // The question ends when a copy in game counted the last of the lines, and when a snapshot taken
+    // or deleted elsewhere began another round: the lines it named are not the rest any more.
+    if (hoAsking && (!n || hoAsking.league !== r.league || hoAsking.snapshot !== r.snapshot)) hoAsking = null;
+    const asking = !!hoAsking;
     if (!r.lines) { body.innerHTML = '<p class="muted" style="margin:0">Your stash list is empty. Hover a stack in game and press Ctrl+C.</p>'; return; }
     if (asking) {
       // Every line it would remove, by name, as the Stash page asks. Drawn again when the count changes.
@@ -1708,9 +1865,12 @@ function stashCountPanel() {
       ${r.paused ? '<p class="muted" style="margin:6px 0 0">Snapshots pause while you practise.</p>' : n ? '' : '<div class="bar" style="margin:8px 0 0"><button type="button" class="btn small" data-snap>Take a snapshot</button></div>'}`;
   };
   const load = async force => {
-    if (busy) return; busy = true;
+    // A look after a click must not be lost to the timer's look that is still on its way: that one
+    // may carry the count from before the click, and the button would stay off.
+    if (busy) { wanted ||= !!force; return; }
+    busy = true;
     try { const r = await api(withLeague('/api/stash_round')); if (force || r.key !== key) { key = r.key; draw(r); } }
-    finally { busy = false; }
+    finally { busy = false; if (wanted) { wanted = false; load(true).catch(() => {}); } }
   };
   body.addEventListener('click', async e => {
     const b = e.target.closest('button'); if (!b || b.disabled) return;
@@ -1720,12 +1880,12 @@ function stashCountPanel() {
       try { await api('/api/snapshot', { league: state.league }); toast('Snapshot taken.'); } catch (err) { toast(err.message, true); }
     } else if (b.dataset.rest === 'unchanged') {
       b.disabled = true;
-      await recountStash('unchanged', rest(), n => `${lineCount(n)} counted as unchanged.`);
-    } else if (b.dataset.rest === 'remove') { asking = true; return draw(last); }
-    else if (b.dataset.back != null) { asking = false; return draw(last); }
+      await recountStash('unchanged', rest(), n => `${lineCount(n)} counted as unchanged.`, last.snapshot);
+    } else if (b.dataset.rest === 'remove') { hoAsking = { league: last.league, snapshot: last.snapshot }; return draw(last); }
+    else if (b.dataset.back != null) { hoAsking = null; return draw(last); }
     else if (b.dataset.confirmRemove != null) {
-      b.disabled = true; asking = false;
-      await recountStash('remove', rest(), n => `Removed ${lineCount(n)}.`);
+      b.disabled = true; hoAsking = null;
+      await recountStash('remove', rest(), n => `Removed ${lineCount(n)}.`, last.snapshot);
     } else return;
     load(true).catch(() => {});
   });
@@ -1798,12 +1958,14 @@ function findItem(text) {
 // and drawn as buttons in the hideout window, where they are what the panel is for.
 function orderActions(d, look = 'btn ghost') {
   // `b` is the button that asked: it is off until the page is drawn again, so a double click in the
-  // small hideout window records once.
+  // small hideout window records once. It comes back on only when the desk refused: after a recorded
+  // answer the draw that follows replaces it, and that draw may still be on its way when `route`
+  // returns, because a newer one took over.
   const post = async (path, body, b) => {
     if (b) { if (b.disabled) return; b.disabled = true; }
-    try { await api(path, { league: state.league, ...body }); await route(); }
-    catch (err) { toast(err.message, true); }
-    finally { if (b?.isConnected) b.disabled = false; }
+    try { await api(path, { league: state.league, ...body }); }
+    catch (err) { toast(err.message, true); if (b?.isConnected) b.disabled = false; return; }
+    await route();
   };
   // The second half of a flip. A buy order knows the sell order its plan pairs it with (`then_sell`).
   // What can go on offer is what the ledger holds of the item, less what your open sell orders already
@@ -1842,7 +2004,7 @@ function orderActions(d, look = 'btn ghost') {
   // cancelled and the new one points back at it. The plan's ratio is filled in, but you may have posted another.
   const repostButton = r => {
     if (r.advice !== 're-price' || !r.suggest) return '';
-    const currency = r.market === 'divine' ? 'Divine' : 'Chaos', left = r.units - r.filled;
+    const currency = wordOf(r.market), left = r.units - r.filled;
     const ask = { item: r.item, name: r.name, side: r.side, market: r.market, currency, currency_units: r.suggest.currency_units, item_units: r.suggest.item_units, units: left, editable: true,
       title: 'Order you re-posted', extra: { repost: r.id },
       lead: `Recording this marks your order at ${ratioWords(r.side, r.item_units, r.currency_units, currency)} as cancelled, and records the new one in its place. Change the ratio if you posted another one.` };
@@ -1861,7 +2023,7 @@ function orderActions(d, look = 'btn ghost') {
     if (b.dataset.fill) {
       const row = d.orders.find(r => r.id === +b.dataset.fill);
       const n = await askLine(`Filled: ${row.name}`, 'How many items filled?', b.dataset.left, { number: true, button: 'Record',
-        note: `Your order ${row.side === 'buy' ? 'buying' : 'selling'} at ${ratioWords(row.side, row.item_units, row.currency_units, row.market === 'divine' ? 'Divine' : 'Chaos')}. The matching trade is added to your Ledger.` });
+        note: `Your order ${row.side === 'buy' ? 'buying' : 'selling'} at ${ratioWords(row.side, row.item_units, row.currency_units, wordOf(row.market))}. The matching trade is added to your Ledger.` });
       if (n != null && !(+n > 0)) toast('Nothing recorded: a fill needs a count above zero.', true);
       if (+n > 0) api('/api/order', { league: state.league, fill: +b.dataset.fill, units: +n }).then(a => {
         route();
@@ -1882,11 +2044,11 @@ const needsYou = orders => orders.filter(r => r.advice !== 'keep' || r.proposed_
 async function viewLedger(main) {
   if (!state.summary) await loadDesk();
   const d = await api(withLeague('/api/ledger', { share: state.share }));
-  state.bridge = d.bridge; renderTop();
-  const names = state.market.map(r => r.name);
+  priced(d); renderTop();
+  const names = state.market.map(r => r.name), R = game.ref, others = game.markets.slice(1);
   main.innerHTML = `${pageHead('Ledger', `<p>Record the orders you post and the trades you make, with the Gold they cost. The desk learns each item’s Gold fee from them, and says when an order should be re-priced, cancelled or collected. Everything is stored only on this machine.</p>
       <ul><li>Give the price as a price each, or as the order’s two amounts (“40 items for 3 Divine”); typing one fills the other. An order needs whole numbers on both sides, and the ratio helper under the form finds them.</li>
-      <li>The ledger counts in Chaos: a trade in the Divine market is stored at today’s Divine price.</li>
+      <li>The ledger counts in ${R.plural}: a trade in the ${others.length === 1 ? `${others[0].word} market is stored at today’s ${others[0].word} price` : `${orList(others.map(m => m.word))} market is stored at that currency’s price today`}.</li>
       <li>“Show all” opens the finished orders and every trade; fix a trade with ✎. Recording a trade never changes your stash: count it on the Stash page.</li></ul>`)}
     <section class="panel" id="rform" style="margin-bottom:14px"><header><h2 id="rhead">Record an order or a trade</h2><span class="muted small" id="rlock" hidden></span></header>
       <form class="body" autocomplete="off" style="display:grid;gap:10px">
@@ -1894,7 +2056,7 @@ async function viewLedger(main) {
         <div class="seg" id="rkind" title="An order still on the exchange, or a trade that already happened">${[['order', 'Still open (an order)'], ['trade', 'Already done (a trade)']].map(([k, l]) => `<button type="button" data-k="${k}">${l}</button>`).join('')}</div>
         <label class="f">Item<input type="text" name="what" list="items" placeholder="Start typing…" style="width:240px"><datalist id="items">${names.map(n => `<option value="${esc(n)}">`).join('')}</datalist></label>
         <div class="seg" id="rside"><button type="button" data-s="buy"></button><button type="button" data-s="sell"></button></div>
-        <div class="seg" id="rmkt" title="The market you trade in: the item's Chaos market or its Divine market, which pay different prices"><button type="button" data-m="chaos">Chaos</button><button type="button" data-m="divine">Divine</button></div></div>
+        <div class="seg" id="rmkt" title="The market you trade in: the item's ${orList(game.order.map((m, i) => `${i ? 'its ' : ''}${m.word} market`))}, which pay different prices">${game.order.map(m => `<button type="button" data-m="${m.key}">${m.word}</button>`).join('')}</div></div>
       <div class="bar" style="margin:0">
         <label class="f" title="What one item costs, in the market's currency. The desk works out the whole-number ratio the exchange takes"><span>Price each<span data-cur></span></span><input type="number" name="price" min="0" step="any" style="width:110px"></label>
         <span class="muted small" style="align-self:center;padding-bottom:6px">or</span>
@@ -1908,11 +2070,11 @@ async function viewLedger(main) {
     <div class="grid" id="g"></div>`;
   // The item field is not named `item`: that is the form's own elements.item() method.
   const form = $('#rform form', main), f = form.elements, sum = $('[data-sum]', form);
-  let kind = stored('ledgerKind', 'order') === 'trade' ? 'trade' : 'order', side = 'buy', market = 'chaos';
+  let kind = stored('ledgerKind', 'order') === 'trade' ? 'trade' : 'order', side = 'buy', market = game.base.key;
   let last = null;  // 'price' or 'amounts': whichever the player typed last decides the other
   let editing = null;  // the trade loaded into the form by its ✎ button
   let asked = 0, timer = null;  // the newest ratio question; an older answer arriving late is dropped
-  const currency = () => market === 'divine' ? 'Divine' : 'Chaos';
+  const currency = () => wordOf(market);
   const draw = () => {
     main.querySelectorAll('#rkind button').forEach(b => b.classList.toggle('on', b.dataset.k === kind));
     main.querySelectorAll('#rside button').forEach(b => {
@@ -1920,7 +2082,7 @@ async function viewLedger(main) {
       b.textContent = kind === 'order' ? (b.dataset.s === 'buy' ? 'Buying' : 'Selling') : (b.dataset.s === 'buy' ? 'Bought' : 'Sold');
     });
     main.querySelectorAll('#rmkt button').forEach(b => b.classList.toggle('on', b.dataset.m === market));
-    $('[data-cur]', form).innerHTML = market === 'divine' ? CUR.d : CUR.c;
+    $('[data-cur]', form).innerHTML = curOf(market);
     $('[data-curword]', form).innerHTML = curWord(currency());
     $('[data-note]', form).hidden = kind === 'order';  // an order keeps no note
     explain();
@@ -1932,15 +2094,16 @@ async function viewLedger(main) {
     const lines = [];
     if (kind === 'order') {
       if (iu > 0 && cu > 0 && Number.isInteger(iu) && Number.isInteger(cu)) {
-        lines.push(`Records an order ${side === 'buy' ? 'buying' : 'selling'} at ${esc(ratioWords(side, iu, cu, currency()))}, ${fmt(cu / iu)}${market === 'divine' ? CUR.d : CUR.c} each.`);
+        lines.push(`Records an order ${side === 'buy' ? 'buying' : 'selling'} at ${esc(ratioWords(side, iu, cu, currency()))}, ${fmt(cu / iu)}${curOf(market)} each.`);
         if (units > 0) lines.push(ratioSum(side, cu, iu, units, currency(), name));
       } else if (iu > 0 || cu > 0) lines.push('<span class="down">An order needs whole numbers on both sides: the exchange takes no fractions.</span>');
     } else if (each > 0) {
-      const chaos = market === 'divine' ? each * (d.bridge || 0) : each;
-      lines.push(market === 'divine'
-        ? `The ledger counts in Chaos: ${fmt(each)}${CUR.d} each is stored as ${fmt(chaos)}${CUR.c} each, at today's Divine price of ${fmt(d.bridge)}${CUR.c}.`
-        : `Stored as ${fmt(chaos)}${CUR.c} each.`);
-      if (units > 0) lines.push(`In all: ${side === 'buy' ? 'you paid' : 'you got'} ${fmt(each * units)}${market === 'divine' ? CUR.d : CUR.c} for ${itemCount(units)} ${esc(name)}.`);
+      // A trade is stored in the reference currency: one in another market at today's price of that market's currency.
+      const rate = market === R.key ? 1 : rateOf(market) || 0, kept = each * rate;
+      lines.push(market !== R.key
+        ? `The ledger counts in ${R.plural}: ${fmt(each)}${curOf(market)} each is stored as ${fmt(kept)}${CUR[R.letter]} each, at today's ${wordOf(market)} price of ${fmt(rate || null)}${CUR[R.letter]}.`
+        : `Stored as ${fmt(kept)}${CUR[R.letter]} each.`);
+      if (units > 0) lines.push(`In all: ${side === 'buy' ? 'you paid' : 'you got'} ${fmt(each * units)}${curOf(market)} for ${itemCount(units)} ${esc(name)}.`);
     }
     sum.innerHTML = lines.join(' ');
   };
@@ -1979,7 +2142,9 @@ async function viewLedger(main) {
   // The market's fair value as a hint, never as a value: an order's price is what you posted.
   f.what.addEventListener('change', () => {
     const row = state.market.find(r => r.name === f.what.value);
-    f.price.placeholder = row && market === 'chaos' && row.chaos != null ? `market ${fmt(row.chaos)}` : '';
+    // In the everyday market only, and in that market's own currency, as the price is typed.
+    const rate = rateOf(market);
+    f.price.placeholder = row && market === game.base.key && row[market] != null && rate ? `market ${fmt(row[market] / rate)}` : '';
   });
   $('#rkind', main).onclick = e => { const k = e.target.dataset.k; if (k && !editing) { kind = k; store('ledgerKind', k); draw(); } };
   $('#rside', main).onclick = e => { const s = e.target.dataset.s; if (s && !e.target.disabled) { side = s; draw(); } };
@@ -1991,13 +2156,13 @@ async function viewLedger(main) {
   };
   // A ratio chosen in the helper fills the two amounts and the market; the item, side and count stay yours.
   ratioHelper($('#rform .rh', main), r => {
-    if (editing) return toast('A trade being edited keeps its Chaos price: save or cancel it first.', true);
+    if (editing) return toast(`A trade being edited keeps its ${R.word} price: save or cancel it first.`, true);
     market = r.market; f.iu.value = r.item_units; f.cu.value = r.currency_units; last = 'amounts'; ++asked; fromAmounts(); draw();
     (f.what.value.trim() ? f.units : f.what).focus();
   });
-  // ✎ loads a trade. A trade is stored in Chaos each with no market, so it is edited as a Chaos price.
+  // ✎ loads a trade. A trade is stored in the reference currency each with no market, so it is edited as a price in it.
   const editTrade = tr => {
-    editing = tr; kind = 'trade'; side = tr.side; market = 'chaos'; last = 'price'; ++asked;
+    editing = tr; kind = 'trade'; side = tr.side; market = R.key; last = 'price'; ++asked;
     $('#rhead', main).textContent = `Edit the trade from ${new Date(tr.t * 1000).toLocaleString()}`;
     f.what.value = tr.name; f.units.value = tr.units; f.price.value = tr.price; f.iu.value = ''; f.cu.value = '';
     f.gold.value = tr.gold ?? ''; f.note.value = tr.note || '';
@@ -2006,8 +2171,8 @@ async function viewLedger(main) {
     [f.iu, f.cu, ...main.querySelectorAll('#rkind button, #rmkt button')].forEach(el => { el.disabled = true; });
     $('#rlock', main).hidden = false;
     $('#rlock', main).textContent = fromOrder
-      ? 'Filled from an order: its item, side and units follow the order, and the order holds the Gold. The price is in Chaos each.'
-      : 'The price is in Chaos each, as the ledger stores it.';
+      ? `Filled from an order: its item, side and units follow the order, and the order holds the Gold. The price is in ${R.plural} each.`
+      : `The price is in ${R.plural} each, as the ledger stores it.`;
     $('[data-go]', form).textContent = 'Save changes'; $('[data-cancel]', form).hidden = false;
     draw();
     $('#rform', main).scrollIntoView({ block: 'start', behavior: 'smooth' });
@@ -2039,7 +2204,7 @@ async function viewLedger(main) {
     } else {
       if (!(price >= 0) || f.price.value === '' && !(iu > 0 && cu > 0)) return toast('Type the price each, or the two amounts.', true);
       body = { item, side, units, price, market, gold: optional(f.gold.value), note: f.note.value };
-      done = a => toast(`Recorded: ${side === 'buy' ? 'bought' : 'sold'} ${itemCount(units)} ${name} at ${fmt(a.trade.price)} Chaos each${market === 'divine' ? ` (${fmt(price)} Divine each at today's Divine price)` : ''}.`);
+      done = a => toast(`Recorded: ${side === 'buy' ? 'bought' : 'sold'} ${itemCount(units)} ${name} at ${fmt(a.trade.price)} ${R.word} each${market !== R.key ? ` (${fmt(price)} ${wordOf(market)} each at today's ${wordOf(market)} price)` : ''}.`);
     }
     const path = body.path || '/api/trade'; delete body.path;
     // Enter in a field recorded this: the hands are on the keys, so the next record starts in the item
@@ -2064,7 +2229,7 @@ async function viewLedger(main) {
     <li>✕ deletes an order recorded by mistake; its fills stay as trades.</li></ul>`);
   const ot = table([
     { h: 'Item', l: 1, f: r => esc(r.name) }, { h: 'Side', l: 1, f: r => r.side === 'buy' ? 'Buying' : 'Selling' },
-    { h: 'Ratio', l: 1, f: r => `${r.item_units} for ${r.currency_units} ${curWord(r.market === 'divine' ? 'Divine' : 'Chaos')}${acts.repostLine(r)}` },
+    { h: 'Ratio', l: 1, f: r => `${r.item_units} for ${r.currency_units} ${curWord(wordOf(r.market))}${acts.repostLine(r)}` },
     { h: 'Age', f: r => `<span title="How long this order has stood at its ratio">${dur(r.age / 3600)}</span>${r.listed != null ? `<div class="muted small" title="Counted from the first order you re-posted into this one">listed ${dur(r.listed / 3600)} in all</div>` : ''}`, s: r => r.age, title: 'How long each order has stood at its ratio, by the desk’s clock. Click to put the oldest first' },
     { h: 'Each', f: r => money(r.price) }, { h: 'Filled', f: r => `${fmt(r.filled)} / ${fmt(r.units)}${acts.proposedLine(r)}` },
     { h: 'Gold', f: r => r.gold == null ? '–' : fmt(r.gold) },
@@ -2088,12 +2253,12 @@ async function viewLedger(main) {
   done.append(table([
     { h: 'Updated', l: 1, f: r => new Date(r.updated * 1000).toLocaleString(), s: r => r.updated }, { h: 'Item', l: 1, f: r => esc(r.name) },
     { h: 'Side', l: 1, f: r => r.side === 'buy' ? 'Buying' : 'Selling' },
-    { h: 'Ratio', l: 1, f: r => `${r.item_units} for ${r.currency_units} ${curWord(r.market === 'divine' ? 'Divine' : 'Chaos')}` },
+    { h: 'Ratio', l: 1, f: r => `${r.item_units} for ${r.currency_units} ${curWord(wordOf(r.market))}` },
     { h: 'Filled', f: r => `${fmt(r.filled)} / ${fmt(r.units)}` }, { h: 'Gold', f: r => r.gold == null ? '–' : fmt(r.gold) },
     { h: 'Status', l: 1, f: r => STATUS[r.status] || esc(r.status) }, { h: '', f: delButton },
   ], d.history, { empty: 'No cancelled or collected order yet.' }));
   done.addEventListener('click', e => { const b = e.target.closest('[data-delorder]'); if (b) post('/api/order', { delete: +b.dataset.delorder }, b); });
-  const tr = panel('Trades', 'c12', exportLink('trades'), '<p>Every trade you recorded, the newest first. Prices are in Chaos each, as the ledger stores them, also for a trade in the Divine market. ✎ corrects a trade, ✕ deletes it. A trade that came from an order fill keeps the order’s item, side and units.</p>');
+  const tr = panel('Trades', 'c12', exportLink('trades'), `<p>Every trade you recorded, the newest first. ${game.ref === game.base ? `Prices are in ${R.plural} each, as the ledger stores them, also for a trade in the ${others[0].word} market.` : `The ledger stores every price in ${R.plural} each, also for a trade in another market. Shown in ${orList(others.map(m => m.word))}, a price is turned at today’s rate, so it moves with that currency.`} ✎ corrects a trade, ✕ deletes it. A trade that came from an order fill keeps the order’s item, side and units.</p>`);
   const tt = table([
     { h: 'When', l: 1, f: r => new Date(r.t * 1000).toLocaleString() }, { h: 'Item', l: 1, f: r => esc(r.name) },
     { h: 'Side', l: 1, f: r => r.side === 'buy' ? 'Bought' : 'Sold' }, { h: 'Units', f: r => fmt(r.units) }, { h: 'Price', f: r => money(r.price) },
@@ -2128,43 +2293,43 @@ async function openItem(id, hours = 168) {
   if (turn !== itemTurn || drawer.hidden) return;  // another item was opened, or the panel closed, while this one loaded
   const s = d.series, row = (state.market || []).find(r => r.id === s.id) || {};
   drawer.dataset.item = s.id;  // so a recorded order knows whether this panel shows its item
-  const div = state.unit === 'divine', conv = (arr) => arr.map((v, i) => v == null ? null : div ? v / s.bridge[i] : v);
-  const yf = x => fmt(x) + (div ? ' d' : ' c');
+  const conv = arr => inSeries(arr, s), L = seriesLetter(s), S = game.store, B = game.base;
+  const yf = x => `${fmt(x)} ${L}`;
+  // Past leagues' curves come in two currencies: in Divines when the top bar says so, and in the everyday one otherwise.
+  const curveIn = state.unit === S.key ? S : B, curveKey = curveIn === S ? 'price_div' : 'price';
   drawer.innerHTML = `<button class="btn ghost close" title="Close (Esc)">✕</button>
     <div class="item" style="margin-bottom:4px">${icon(s.id)}<h1>${esc(s.name)}</h1>${about(s.name, `<p><b>Fair value</b> is the model’s estimate of the item’s price now. “Model sure within” says how sure it is of the value now; it is not a forecast, and single trades often land outside.</p>
       ${row.move != null ? `<p>The model reads this item as moving about ±${(row.move * 100).toFixed(1)}% an hour for real, with prints bouncing ±${(row.noise * 100).toFixed(1)}% around that.</p>` : ''}
-      <p><b>vs Chaos</b> and <b>vs Divine</b> are what its two markets pay; the figure next to vs Divine is how much more the Divine market pays. The chart shows each market’s hourly average and the value traded.</p>
+      <p>${andList(game.order.map(m => `<b>vs ${m.word}</b>`))} are what its ${game.markets.length === 2 ? 'two' : game.markets.length} markets pay; the figure next to vs ${S.word} is how much more the ${S.word} market pays${game.markets.length === 2 ? '' : ` than the ${B.word} market`}. The chart shows each market’s hourly average and the value traded.</p>
       <p>Each flip plan shows the orders to post; “Posted…” records one in your Ledger. The last chart lines this league up with past leagues on the same league day.</p>`)}</div>
     <div class="muted" style="margin-bottom:12px">${esc(s.category)}${d.meta.set ? ` · ${d.meta.set.need} turn into ${d.meta.set.gives} ${esc(d.meta.set.reward)}` : ''}</div>
     <div class="kpis">
-      <div class="kpi"><span>Fair value</span><b>${money(row.price)}</b><i>${pct(row.change_24h)}</i>${halfRange(row) != null ? `<div class="muted small" title="How sure the model is about the value now. Not a forecast: single trades often land outside. Range ${fmt(row.fair_low)} to ${fmt(row.fair_high)} Chaos.">model sure within ${plusMinus(halfRange(row))}</div>` : ''}</div>
-      <div class="kpi"><span>vs Chaos</span><b>${money(row.chaos)}</b></div>
-      <div class="kpi"><span>vs Divine</span><b>${money(row.divine)}</b><i>${pct(row.premium)}</i></div>
+      <div class="kpi"><span>Fair value</span><b>${money(row.price)}</b><i>${pct(row.change_24h)}</i>${halfRange(row) != null ? `<div class="muted small" title="How sure the model is about the value now. Not a forecast: single trades often land outside. Range ${fmt(row.fair_low)} to ${fmt(row.fair_high)} ${game.ref.plural}.">model sure within ${plusMinus(halfRange(row))}</div>` : ''}</div>
+      ${game.order.map(m => `<div class="kpi"><span>vs ${m.word}</span><b>${money(row[m.key])}</b>${m === S ? `<i>${pct(row.premium)}</i>` : ''}</div>`).join('\n      ')}
       <div class="kpi"><span>Traded 24h</span><b>${money(row.value_24h)}</b></div>
     </div>
     ${row.move != null && row.z != null && Math.abs(row.z) >= 2 ? `<p class="note">The latest print was ${Math.abs(row.z).toFixed(1)} deviations ${row.z > 0 ? 'above' : 'below'} what the model expected.</p>` : ''}
     <div class="bar"><div class="seg" id="rg">${[[48, '2 days'], [168, '7 days'], [720, '30 days']].map(([h, l]) => `<button data-h="${h}" class="${h === hours ? 'on' : ''}">${l}</button>`).join('')}</div>
       <span class="grow"></span><button class="btn" id="watchBtn">${row.watched ? '★ Watching' : '☆ Watch'}</button></div>
-    <div class="legend"><span><i style="background:var(--fair)"></i>Fair value</span><span title="How sure the model is about the value now. Not a forecast: single trades often land outside."><i style="background:color-mix(in srgb,var(--fair) 25%,transparent);height:8px"></i>How sure the model is</span><span><i style="background:var(--chaos)"></i>Chaos market, hourly average</span><span><i style="background:var(--divine)"></i>Divine market, hourly average</span><span><i style="background:color-mix(in srgb,var(--vol) 19%,transparent)"></i>Value traded</span></div>
+    <div class="legend"><span><i style="background:var(--fair)"></i>Fair value</span><span title="How sure the model is about the value now. Not a forecast: single trades often land outside."><i style="background:color-mix(in srgb,var(--fair) 25%,transparent);height:8px"></i>How sure the model is</span>${game.order.map(m => `<span><i style="background:var(--${m.key})"></i>${m.word} market, hourly average</span>`).join('')}<span><i style="background:color-mix(in srgb,var(--vol) 19%,transparent)"></i>Value traded</span></div>
     <div id="pc"></div>
     <h2 style="margin:18px 0 8px">Flip plans</h2><div class="orders" id="plans"></div>
     ${d.conversions.length ? `<h2 style="margin:18px 0 8px">Sets</h2><div class="orders">${d.conversions.map(c => `<div class="order"><b>${c.need} ${esc(c.name)}</b> → ${c.gives} ${esc(c.reward)}<div class="big">${pct(c.margin)}</div><span class="muted small">Costs ${money(c.cost)}, worth ${money(c.proceeds)}</span></div>`).join('')}</div>` : ''}
-    <h2 style="margin:18px 0 8px">Same league day, past leagues <span class="muted" style="font-weight:400">(${div ? 'in Divine' : 'in Chaos'})</span></h2><div id="lgl"></div><div id="lc"></div>`;
+    <h2 style="margin:18px 0 8px">Same league day, past leagues <span class="muted" style="font-weight:400">(in ${curveIn.word})</span></h2><div id="lgl"></div><div id="lc"></div>`;
   drawChart($('#pc', drawer), {
     series: [
       { label: 'Fair value', color: css('--fair'), x: s.t, y: conv(s.fair), width: 2, bridge: true },
-      { label: 'Chaos market', color: css('--chaos'), x: s.t, y: conv(s.chaos), dots: true },
-      { label: 'Divine market', color: css('--divine'), x: s.t, y: conv(s.divine), dots: true },
+      ...game.order.map(m => ({ label: `${m.word} market`, color: css(`--${m.key}`), x: s.t, y: conv(s[m.key]), dots: true })),
     ], band: { label: 'Model sure within', x: s.t, lo: conv(s.fair_low), hi: conv(s.fair_high), color: css('--fair') + '26' },
-    bars: { x: s.t, y: s.value }, yFormat: yf, tickFormat: tick(div ? 'd' : 'c'), height: 300,
+    bars: { x: s.t, y: s.value }, yFormat: yf, tickFormat: tick(L), height: 300,
   });
   $('#plans', drawer).innerHTML = d.flips.length ? d.flips.map(p => `<div class="order">${marketTag(p.kind)}
       <div class="big">≈ ${money(p.profit_per_hour)} <span class="muted small">/ hour · ${pct(p.margin)} margin</span></div>
       <div class="num small plan-orders"><div>Buy: ${order(p.buy_order, true)}${postedLine(p, 'buy', d.orders)}</div><div>Sell: ${order(p.sell_order, false)}${postedLine(p, 'sell', d.orders)}</div></div>
-      <div class="muted small" style="margin-top:5px">${plainPct(p.reach)} of recent volume traded beyond these levels · ${fmt(p.units_per_hour)} units/hour · one lot every ${dur(p.hours_per_lot)}<br>${p.replay ? `Replayed over the last 7 days: ${p.replay.vs_divine != null ? `${pct(p.replay.vs_divine, 0)} against holding Divines, ` : ''}${pct(p.replay.return, 0)} in Chaos${replayRate(p.replay) ? ` (${replayRate(p.replay)})` : ''}, ${p.replay.sales} sale${p.replay.sales === 1 ? '' : 's'}` : 'Replayed over the last 7 days: no fills'}${p.warning ? `<br><span class="gold">⚠ ${esc(p.warning)}</span>` : ''}${p.slow ? `<br><span class="gold">⚠ ${esc(p.slow)}</span>` : ''}</div></div>`).join('')
+      <div class="muted small" style="margin-top:5px">${plainPct(p.reach)} of recent volume traded beyond these levels · ${fmt(p.units_per_hour)} units/hour · one lot every ${dur(p.hours_per_lot)}<br>${p.replay ? `Replayed over the last 7 days: ${game.vsStore && p.replay.vs_divine != null ? `${pct(p.replay.vs_divine, 0)} against holding ${S.plural}, ` : ''}${pct(p.replay.return, 0)} in ${game.ref.plural}${replayRate(p.replay) ? ` (${replayRate(p.replay)})` : ''}, ${p.replay.sales} sale${p.replay.sales === 1 ? '' : 's'}` : 'Replayed over the last 7 days: no fills'}${p.warning ? `<br><span class="gold">⚠ ${esc(p.warning)}</span>` : ''}${p.slow ? `<br><span class="gold">⚠ ${esc(p.slow)}</span>` : ''}</div></div>`).join('')
     : '<div class="muted">Not enough steady two-sided trading to plan a flip.</div>';
   const cur = Object.keys(curve.curve);
-  if (cur.length) $('#lgl', drawer).innerHTML = leagueChart($('#lc', drawer), curve.curve, state.league, div ? 'price_div' : 'price', yf);
+  if (cur.length) $('#lgl', drawer).innerHTML = leagueChart($('#lc', drawer), curve.curve, state.league, curveKey, x => `${fmt(x)} ${curveIn.letter}`);
   else $('#lc', drawer).innerHTML = '<div class="muted">No league history for this item.</div>';
   $('.close', drawer).onclick = closeDrawer;
   $('#rg', drawer).onclick = e => { const h = +e.target.dataset.h; if (h) openItem(id, h); };
@@ -2179,12 +2344,12 @@ function closeDrawer() { itemTurn++; $('#drawer').hidden = true; $('#drawer').in
 // wires it, calling onPick({ item_units, currency_units, market }) when the player chooses a ratio. Its
 // fields are not form fields of the page around it, so Enter in them never submits anything.
 function ratioHelperHtml() {
-  const cur = localStorage.rhCur === 'divine' ? 'divine' : 'chaos';
+  const cur = (game.by[localStorage[gameKey('rhCur')]] || game.base).key;
   return `<details class="rh"${localStorage.rhOpen === '1' ? ' open' : ''}><summary>Ratio helper <span class="muted small">a price each → the ratio to type</span></summary>
     <div class="row"><label class="f">Price each<input type="number" name="rp" min="0" step="any" placeholder="9.5"></label>
-      <div class="seg" data-rc title="The price is in Chaos or in Divines">${[['chaos', 'Chaos'], ['divine', 'Divine']].map(([k, l]) => `<button type="button" data-v="${k}" class="${cur === k ? 'on' : ''}">${l}</button>`).join('')}</div></div>
+      <div class="seg" data-rc title="The price is ${orList(game.order.map(m => `in ${m.plural}`))}">${game.order.map(m => `<button type="button" data-v="${m.key}" class="${cur === m.key ? 'on' : ''}">${m.word}</button>`).join('')}</div></div>
     <div class="row"><label class="f">I hold (optional)<input type="number" name="rh" min="1" step="1" placeholder="items"></label>
-      <label class="f">I can pay (optional)<input type="number" name="rpay" min="1" step="1" placeholder="${cur === 'divine' ? 'Divines' : 'Chaos'}"></label></div>
+      <label class="f">I can pay (optional)<input type="number" name="rpay" min="1" step="1" placeholder="${game.by[cur].plural}"></label></div>
     <div data-rout></div></details>`;
 }
 function ratioHelper(box, onPick) {
@@ -2192,14 +2357,15 @@ function ratioHelper(box, onPick) {
   const field = name => $(`input[name="${name}"]`, box);
   let answer = null, choices = [], pick = null, lots = 1, asked = 0, timer = null;
   const cur = () => $('[data-rc] .on', box).dataset.v;
-  const unit = () => (cur() === 'divine' ? CUR.d : CUR.c);
+  const unit = () => curOf(cur());
   const off = e => Math.abs(e) < 0.0005 ? 'exactly what you typed' : `${(Math.abs(e) * 100).toFixed(1)}% ${e > 0 ? 'over' : 'under'} what you typed`;
   const render = () => {
     if (!answer) return;
     if (!pick) { out.innerHTML = `<p class="muted">${esc(answer.note)}</p>`; return; }
     const c = pick.currency_units * lots, n = pick.item_units * lots, o = { currency_units: c, item_units: n, currency: pick.currency };
     const most = pick.max_lots;
-    const each = cur() === 'divine' && state.bridge ? ` <span class="muted small">(about ${fmt(pick.price * state.bridge)}${CUR.c} at today’s Divine price)</span>` : '';
+    const rate = cur() === game.ref.key ? null : rateOf(cur());
+    const each = rate ? ` <span class="muted small">(about ${fmt(pick.price * rate)}${CUR[game.ref.letter]} at today’s ${wordOf(cur())} price)</span>` : '';
     out.innerHTML = `<div class="rhpair"><span><b>${c}</b> ${curWord(pick.currency)} <button type="button" class="btn ghost" data-copy="${c}" title="Copy ${c}">Copy</button></span>
         <span class="dim">for</span><span><b>${n}</b> items <button type="button" class="btn ghost" data-copy="${n}" title="Copy ${n}">Copy</button></span></div>
       <p class="small">Buying, type <b>${order(o, true)}</b>. Selling, type <b>${order(o, false)}</b>.</p>
@@ -2236,8 +2402,8 @@ function ratioHelper(box, onPick) {
     const b = e.target.closest('button'); if (!b) return;
     if (b.closest('[data-rc]')) {
       b.parentNode.querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b));
-      localStorage.rhCur = b.dataset.v;
-      field('rpay').placeholder = b.dataset.v === 'divine' ? 'Divines' : 'Chaos';
+      localStorage[gameKey('rhCur')] = b.dataset.v;
+      field('rpay').placeholder = game.by[b.dataset.v].plural;
       ask();
     } else if (b.dataset.copy) {
       navigator.clipboard.writeText(b.dataset.copy).then(() => toast(`Copied ${b.dataset.copy}.`), () => toast('Could not copy: the browser refused.', true));
@@ -2292,19 +2458,21 @@ const searchStringOpen = () => $('#ss') && !$('#ss').hidden;
 // -------------------------------------------------------------------- tour
 // A short first-visit walk through the pages. Each step opens the page it talks about, so the
 // panel sits in a corner instead of covering the desk. Seen once, it stays away until `?` asks.
+// The colour of the ring around each currency's orb, in a word (style.css draws the rings).
+const RING = { c: 'copper', d: 'blue', ex: 'teal' };
 const TOUR = [
   { title: 'Welcome to Vaal Street', body: `<p>A trading desk for the Currency Exchange, built from the hourly history GGG publishes. Everything runs on this machine.</p>
     <p>Two things to know before you trade:</p><ul>
     <li>The desk is one to two hours behind the game: an hour’s prices come out only after it ends. Check the live ratio in game before you commit.</li>
     <li>Flips are <b>resting orders</b>: you post a buy below the market and an offer above it, then wait for other players. A round usually takes hours, not minutes.</li></ul>` },
-  { page: 'desk', title: 'Desk', body: `<p>The hour at a glance: the orders that need something from you, the best flips, sets worth completing, what moved, and your watchlist.</p>
-    <p>The top bar shows the league, its day, and how old the latest hour is. Switch prices between Chaos and Divine there. Every price shows its orb: a copper ring is Chaos, a blue ring is Divine.</p>` },
-  { page: 'markets', title: 'Markets', body: `<p>Every traded item with its fair value and how sure the model is (±%). Most items have a Chaos market and a Divine market, and they pay different prices.</p>
+  { page: 'desk', title: 'Desk', body: () => `<p>The hour at a glance: the orders that need something from you, the best flips, ${poe1() ? 'sets worth completing' : 'conversions worth making'}, what moved, and your watchlist.</p>
+    <p>The top bar shows the league, its day, and how old the latest hour is. Switch prices between ${andList(game.order.map(m => m.word))} there. Every price shows its orb: ${game.order.map(m => `a ${RING[m.letter]} ring is ${m.word}`).join(', ')}.</p>` },
+  { page: 'markets', title: 'Markets', body: () => `<p>Every traded item with its fair value and how sure the model is (±%). Most items have ${andList(game.order.map(m => `${/^[AEIOU]/.test(m.word) ? 'an' : 'a'} ${m.word} market`))}, and they pay different prices.</p>
     <p>Click an item for its chart and its flip plans. Star it to put it on your watchlist and in the hideout window. Press <kbd>/</kbd> to search.</p>` },
-  { page: 'flips', title: 'Flips', body: `<p>Ranked plans with the exact orders to post. Enter your purse to get a session plan.</p>
-    <ul><li>Judge a plan by its <b>last 7 days against holding Divines</b>, not by its promised profit per hour, which is a ceiling.</li>
-    <li>Gold is often the real limit: rank by Chaos per 1,000 Gold, or set a Gold budget.</li></ul>` },
-  { page: 'arbitrage', title: 'Arbitrage', body: `<p>Things that turn into something dearer: card sets, shards and splinters, three-for-one essence and oil upgrades, and round trips through item-for-item markets.</p>
+  { page: 'flips', title: 'Flips', body: () => `<p>Ranked plans with the exact orders to post. Enter your purse to get a session plan.</p>
+    <ul><li>Judge a plan by its <b>last 7 days${game.vsStore ? ` against holding ${game.store.plural}` : ''}</b>, not by its promised profit per hour, which is a ceiling.</li>
+    <li>Gold is often the real limit: rank by ${game.ref.plural} per 1,000 Gold, or set a Gold budget.</li></ul>` },
+  { page: 'arbitrage', title: 'Arbitrage', body: () => `<p>${poe1() ? 'Things that turn into something dearer: card sets, shards and splinters, three-for-one essence and oil upgrades, and round trips through item-for-item markets.' : 'Things that turn into something dearer, and round trips through item-for-item markets.'}</p>
     <p>Mark ✓ or ✗ once you tried one in game, and add your own recipes and vendor prices at the bottom.</p>` },
   { page: 'ledger', title: 'Ledger', body: `<p>Record the orders you post and the trades you make, with the Gold they cost, in one form: type a price each or the two amounts of the order. This is what makes the desk yours:</p>
     <ul><li>It learns each item’s Gold fee from your records.</li><li>It tells you when an order should be re-priced, cancelled or collected.</li></ul><p>Orders still to deal with stay on top. “Show all” opens the finished orders and every trade; fix a trade with ✎. Recording a trade never changes your stash: that is the next page.</p>` },
@@ -2328,7 +2496,7 @@ function openTour(step = 0) {
   if (s.page && !location.hash.startsWith(`#/${s.page}`)) location.hash = `#/${s.page}`;
   host.hidden = false;
   host.innerHTML = `<header><h2>${esc(s.title)}</h2><span class="grow"></span><span class="muted small">${tourStep + 1} of ${TOUR.length}</span><button type="button" class="btn ghost" data-x title="Close (Esc)">✕</button></header>
-    <div class="body">${s.body}</div>
+    <div class="body">${typeof s.body === 'function' ? s.body() : s.body}</div>
     <footer>${tourStep ? '<button type="button" class="btn" data-back>Back</button>' : '<button type="button" class="btn ghost" data-x>Skip</button>'}<span class="grow"></span>
       <button type="button" class="btn primary" data-next>${last ? 'Done' : 'Next'}</button></footer>`;
   host.onclick = e => {
@@ -2389,7 +2557,9 @@ async function refreshPracticeResult() {
 }
 function resultLine(r) {
   if (!r) return '';
-  return `Practice profit <b class="${r.profit >= 0 ? 'up' : 'down'}">${fmt(r.profit)} c</b> over ${r.hours} h · holding Divines with ${fmt(r.bankroll)} c: <b>${fmt(r.hold_divines)} c</b> · you are <b class="${r.vs_divines >= 0 ? 'up' : 'down'}">${r.vs_divines >= 0 ? '+' : ''}${fmt(r.vs_divines)} c</b> against it`;
+  const L = game.ref.letter;  // the banner stays plain text
+  return `Practice profit <b class="${r.profit >= 0 ? 'up' : 'down'}">${fmt(r.profit)} ${L}</b> over ${r.hours} h`
+    + (game.vsStore ? ` · holding ${game.store.plural} with ${fmt(r.bankroll)} ${L}: <b>${fmt(r.hold_divines)} ${L}</b> · you are <b class="${r.vs_divines >= 0 ? 'up' : 'down'}">${r.vs_divines >= 0 ? '+' : ''}${fmt(r.vs_divines)} ${L}</b> against it` : ` on a bankroll of ${fmt(r.bankroll)} ${L}`);
 }
 function drawPractice() {
   let bar = $('#practice');
@@ -2422,12 +2592,13 @@ async function stopPractice() {
 function showPracticeEnd(r) {
   if (!r) return;
   const box = document.createElement('div'); box.className = 'panel pend';
+  const C = CUR[game.ref.letter], S = game.store.plural, vs = game.vsStore;
   box.innerHTML = `<header><h2>Practice over: ${esc(r.league)}, ${r.hours} hours</h2><span class="grow"></span><button class="btn ghost" data-x>✕</button></header>
     <div class="body"><div class="kpis" style="margin-bottom:8px">
-      <div class="kpi"><span>Practice profit</span><b class="${r.profit >= 0 ? 'up' : 'down'}">${fmt(r.profit)}${CUR.c}</b><i class="muted">${pct(r.return)}</i></div>
-      <div class="kpi"><span>Holding Divines instead</span><b>${fmt(r.hold_divines)}${CUR.c}</b><i class="muted">${fmt(r.divine_then)} → ${fmt(r.divine_now)}${CUR.c}</i></div>
-      <div class="kpi"><span>Against holding Divines</span><b class="${r.vs_divines >= 0 ? 'up' : 'down'}">${r.vs_divines >= 0 ? '+' : ''}${fmt(r.vs_divines)}${CUR.c}</b></div></div>
-      <p class="muted small" style="margin:0">${r.trades} practice trade${r.trades === 1 ? '' : 's'}; ${fmt(r.realized)}${CUR.c} realised, ${fmt(r.unrealized)}${CUR.c} in open positions at fair value. Holding Divines assumes a bankroll of ${fmt(r.bankroll)}${CUR.c}. ${r.unbought ? `Sales of items you never bought in this practice (${fmt(r.unbought)}${CUR.c}) are not counted.` : ''} ${r.unpriced?.length ? `${r.unpriced.length} position${r.unpriced.length === 1 ? ' has' : 's have'} no price and ${r.unpriced.length === 1 ? 'is' : 'are'} counted at cost. ` : ''}Your real ledger was not touched. You are back on the live market.</p></div>`;
+      <div class="kpi"><span>Practice profit</span><b class="${r.profit >= 0 ? 'up' : 'down'}">${fmt(r.profit)}${C}</b><i class="muted">${pct(r.return)}</i></div>${vs ? `
+      <div class="kpi"><span>Holding ${S} instead</span><b>${fmt(r.hold_divines)}${C}</b><i class="muted">${fmt(r.divine_then)} → ${fmt(r.divine_now)}${C}</i></div>
+      <div class="kpi"><span>Against holding ${S}</span><b class="${r.vs_divines >= 0 ? 'up' : 'down'}">${r.vs_divines >= 0 ? '+' : ''}${fmt(r.vs_divines)}${C}</b></div>` : ''}</div>
+      <p class="muted small" style="margin:0">${r.trades} practice trade${r.trades === 1 ? '' : 's'}; ${fmt(r.realized)}${C} realised, ${fmt(r.unrealized)}${C} in open positions at fair value. ${vs ? `Holding ${S} assumes a bankroll of ${fmt(r.bankroll)}${C}.` : `The return is on a bankroll of ${fmt(r.bankroll)}${C}.`} ${r.unbought ? `Sales of items you never bought in this practice (${fmt(r.unbought)}${C}) are not counted.` : ''} ${r.unpriced?.length ? `${r.unpriced.length} position${r.unpriced.length === 1 ? ' has' : 's have'} no price and ${r.unpriced.length === 1 ? 'is' : 'are'} counted at cost. ` : ''}Your real ledger was not touched. You are back on the live market.</p></div>`;
   box.querySelector('[data-x]').onclick = () => box.remove();
   document.body.append(box);
 }
@@ -2435,19 +2606,19 @@ function showPracticeEnd(r) {
 function rehearsePanel() {
   const p = panel('Rehearse a past league', 'c12', '', `<p>Practise a league start: the desk plays a past league forward as if it were live, using only prices published by then. Every page shows what the desk would have shown at that hour, under a violet PRACTICE banner.</p>
     <p>The clock moves when you step it, or by itself at the speed you set. Practice trades, orders and the stash go to a separate file, emptied when the next practice starts; your real ledger is never touched.</p>
-    <p>When you stop, the desk compares your practice profit with holding Divines worth the amount you set here.</p>`);
+    <p>${game.vsStore ? `When you stop, the desk compares your practice profit with holding ${game.store.plural} worth the amount you set here.` : 'When you stop, the desk shows your practice profit, and what it comes to on the bankroll you set here.'}</p>`);
   const leagues = (state.status.leagues || []).filter(l => l.hours >= 24);
   const form = document.createElement('form'); form.className = 'body bar'; form.style.margin = '0'; form.autocomplete = 'off';
   form.innerHTML = `<label class="f">League<select name="league">${leagues.map(l => `<option value="${esc(l.league)}">${esc(l.league)}${l.family ? ` · ${esc(familyWord(l.family))}` : ''}</option>`).join('')}</select></label>
     <label class="f">Start on league day<input type="number" name="start_day" value="0" min="0" step="1"></label>
     <label class="f">Clock<select name="speed">${SPEEDS.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select></label>
-    <label class="f" title="Only used to size the comparison with holding Divines">Compare with holding Divines worth (c)<input type="number" name="bankroll" value="1000" min="1" step="any"></label>
+    <label class="f" title="${game.vsStore ? `Only used to size the comparison with holding ${game.store.plural}` : 'Only used to say the practice profit as a return'}">${game.vsStore ? `Compare with holding ${game.store.plural} worth` : 'Bankroll'} (${game.ref.letter})<input type="number" name="bankroll" value="${sized(1000)}" min="${Math.min(1, sized(1))}" step="any"></label>
     <button class="btn primary" title="Your real ledger is never touched">Start practice</button>`;
   form.onsubmit = async e => {
     e.preventDefault();
     const v = k => form.elements[k].value;
     try {
-      const r = await api('/api/rehearsal', { league: v('league'), start_day: +v('start_day') || 0, speed: +v('speed'), bankroll: +v('bankroll') || 1000 });
+      const r = await api('/api/rehearsal', { league: v('league'), start_day: +v('start_day') || 0, speed: +v('speed'), bankroll: +v('bankroll') || sized(1000) });
       if (r.previous) showPracticeEnd(r.previous);
       practiceResult = r.result; practiceFrom(r);
       toast(`Practice started: ${practiceTime(r)}.`);
@@ -2578,18 +2749,21 @@ function fold(p, key, shut = false) {
 }
 // The hideout window is for a trading session next to the game: the stash count, what your orders need,
 // a short list of plans and the watchlist, as sections the player closes and puts in their own order. While it is open, Ctrl+C in game counts stacks (see watchScreen). Details live on the desk's own pages.
-const HO_LIQUID = [[0, 'any'], [20, '20+'], [100, '100+'], [500, '500+']];
+// How much a plan must turn over in an hour to be listed: the choices were set in PoE 1 Chaos, and are
+// shown and compared in the game's own reference currency (`sized`). The choice itself is kept as the
+// level it names, so it means the same in both games.
+const HO_LIQUID = [0, 20, 100, 500];
 async function viewHideout(main) {
   const [d, f, led] = await Promise.all([loadDesk(), api(withLeague('/api/flips', { share: state.share, ...bankQuery() })), api(withLeague('/api/ledger', { share: state.share }))]);
   const s = d.summary, watched = d.market.filter(r => r.watched);
-  main.innerHTML = `<div class="hotop"><div class="kpi"><span>${esc(s.league)}${s.league_day == null ? '' : ' · day ' + s.league_day} · ${state.practice ? 'practice' : ago(s.as_of + 3600)}</span><b data-divfrac role="button" tabindex="0" title="Parts of a Divine in Chaos, and a converter">Divine ${fmt(s.bridge)}${CUR.c}</b><i>${pct(s.bridge_change_24h)}</i></div></div>`;
+  main.innerHTML = `<div class="hotop"><div class="kpi"><span>${esc(s.league)}${s.league_day == null ? '' : ' · day ' + s.league_day} · ${state.practice ? 'practice' : ago(s.as_of + 3600)}</span><b data-divfrac role="button" tabindex="0" title="Parts of a ${game.store.word} in ${game.base.word}, and a converter">${game.store.word} ${fmt(s.bridge)}${CUR[game.base.letter]}</b><i>${pct(s.bridge_change_24h)}</i></div></div>`;
 
   // Orders: the ones that need something from you first; the rest are counted, not listed.
   const orders = led.orders || [], act = needsYou(orders), fine = orders.length - act.length;
   const op = panel('Orders', '', `<span class="muted small">${orders.length ? `${act.length} to act on · ${fine} fine` : 'none recorded'}</span>`, '<p>The orders you recorded that need something from you: re-price, cancel or collect, or check in game because the desk thinks more of it has filled. Click the advice for its reason. The buttons record what you did in game (a fill, a re-price, a cancel, or that you collected); nothing is sent to the game. The orders that are fine are only counted.</p>');
   const acts = orderActions(led, 'btn small');
-  op.insertAdjacentHTML('beforeend', `<div class="body small hoorders">${act.map(r => `<div class="hoo"><div><b>${esc(r.name)}</b> <span class="muted">${r.side === 'buy' ? 'buying' : 'selling'} ${esc(ratioWords(r.side, r.item_units, r.currency_units, r.market === 'divine' ? 'Divine' : 'Chaos'))} · ${itemCount(r.filled)} of ${itemCount(r.units)} filled</span></div>
-      <div>${adviceWord(r)}${r.suggest ? ` <span class="muted">→ ${ratioWords(r.side, r.suggest.item_units, r.suggest.currency_units, curWord(r.market === 'divine' ? 'Divine' : 'Chaos'))}</span>` : ''}</div>
+  op.insertAdjacentHTML('beforeend', `<div class="body small hoorders">${act.map(r => `<div class="hoo"><div><b>${esc(r.name)}</b> <span class="muted">${r.side === 'buy' ? 'buying' : 'selling'} ${esc(ratioWords(r.side, r.item_units, r.currency_units, wordOf(r.market)))} · ${itemCount(r.filled)} of ${itemCount(r.units)} filled</span></div>
+      <div>${adviceWord(r)}${r.suggest ? ` <span class="muted">→ ${ratioWords(r.side, r.suggest.item_units, r.suggest.currency_units, curWord(wordOf(r.market)))}</span>` : ''}</div>
       <div class="muted why" hidden>${esc(adviceWhy(r))}</div>${acts.proposedLine(r)}${acts.buttons(r, false)}</div>`).join('')
     || `<p class="muted" style="margin:0">${orders.length ? 'Nothing to do: every order you recorded is fine where it is.' : 'Record an order with the screen check’s record key, or “Posted…” on a plan, and the desk says here when to re-price, cancel or collect it.'}</p>`}</div>`);
   op.addEventListener('click', e => {
@@ -2604,11 +2778,11 @@ async function viewHideout(main) {
   const opt = { sort: localStorage.hoSort === 'hour' ? 'hour' : 'margin', liquid: +(localStorage.hoLiquid ?? 100), rows: +(localStorage.hoRows || 6) };
   const bar = document.createElement('div'); bar.className = 'bar small hobar';
   bar.innerHTML = `<label title="Which plans come first">Sort <select data-ho="sort"><option value="margin">margin</option><option value="hour">per hour</option></select></label>
-    <label title="Chaos an hour: how much of the item, at the buy price, the plan expects you to turn over in an hour. Thin items look good on paper and then do not fill.">Volume <select data-ho="liquid">${HO_LIQUID.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select></label>
+    <label title="${game.ref.plural} an hour: how much of the item, at the buy price, the plan expects you to turn over in an hour. Thin items look good on paper and then do not fill.">Volume <select data-ho="liquid">${HO_LIQUID.map(v => `<option value="${v}">${v ? `${sized(v)}+` : 'any'}</option>`).join('')}</select></label>
     <label title="How many plans to list">Show <select data-ho="rows">${[4, 6, 10].map(n => `<option value="${n}">${n}</option>`).join('')}</select></label>`;
   const list = document.createElement('div');
   const drawFlips = () => {
-    const pass = f.flips.filter(r => (r.flow_value || 0) >= opt.liquid);
+    const pass = f.flips.filter(r => (r.flow_value || 0) >= sized(opt.liquid));
     pass.sort((x, y) => opt.sort === 'margin' ? (y.margin || 0) - (x.margin || 0) : (y.profit_per_hour || 0) - (x.profit_per_hour || 0));
     list.replaceChildren(table([
       { h: 'Item', l: 1, f: r => `<b>${esc(r.name)}</b><span class="sub">Buy ${order(r.buy_order, true)}</span><span class="sub">Sell ${order(r.sell_order, false)}</span>` },
@@ -2668,6 +2842,9 @@ async function route(opts) {
     main.classList.remove('enter');  // this message is redrawn on every poll; it should not fade in each time
     const s = state.status;
     main.innerHTML = `<div class="empty"><h1 style="margin-bottom:8px">Fetching market history</h1>${esc(s?.sync?.error || s?.sync?.message || 'Starting…')}<br><span class="dim">The first sync downloads the last two weeks of exchange hours. This takes a few minutes.</span></div>`;
+    // A game with no history yet has no league, price or unit to show: its bar holds the game switch
+    // alone, so the player can go back to the other game while this one downloads.
+    if (!state.hideout && game && topShown !== gameSwitch()) { topShown = gameSwitch(); $('#top').innerHTML = topShown; bindTop(); }
     return;
   }
   let view = viewHideout;
@@ -2711,7 +2888,12 @@ async function route(opts) {
 }
 async function poll(first) {
   try {
+    // Which game the desk shows, and what its currencies are, before anything is drawn.
+    if (!game) { setGame(await api('/api/game')); showIcons(); }
     const s = await api('/api/status');
+    // The desk was switched to the other game in another window. The hideout window has no switch of
+    // its own and follows the desk the same way.
+    if (s.game && s.game !== game.realm) return leave();
     const changed = s.generation !== state.generation || s.ready !== state.status?.ready;
     // Something was recorded elsewhere: another window, or the screen check's record key. The page is
     // drawn again, but not under a form you are typing in; that waits for the next look. Only a field
@@ -2722,10 +2904,14 @@ async function poll(first) {
     const field = at?.tagName === 'TEXTAREA' || (at?.tagName === 'INPUT' && !['checkbox', 'radio', 'range', 'button', 'submit', 'file', 'color'].includes(at.type));
     const typing = wrote && (!!$('form.pend') || field);
     if (!typing) state.writes = s.writes;
+    // The hideout window has no league list of its own. It shows the league chosen in the main window,
+    // which is also the league the screen check counts a copied stack into.
+    const moved = state.hideout && !!s.league && !!state.league && s.league !== state.league;
+    if (moved) { state.league = s.league; state.summary = null; }
     state.status = s; state.league ||= s.league; state.generation = s.generation;
-    if (changed || wrote) forget();
+    if (changed || wrote || moved) forget();
     if (changed) showIcons();
-    if (first || changed || (wrote && !typing)) await route(); else if (!state.hideout && state.summary) renderTop(true);
+    if (first || changed || moved || (wrote && !typing)) await route(); else if (!state.hideout && state.summary) renderTop(true);
     else if (!s.ready) route();
   } catch (err) { if (first) $('#main').innerHTML = `<div class="empty">${esc(err.message)}</div>`; }
 }

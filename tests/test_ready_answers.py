@@ -18,7 +18,7 @@ import pytest
 
 from conftest import HOUR, ITEM, NEW, OLD, all_hours, write_raw
 from vaalstreet import backtest, db
-from vaalstreet.desk import PATIENCE, PLAN_LEGS, Desk
+from vaalstreet.desk import PATIENCE, Desk
 from vaalstreet.ingest import ingest
 from vaalstreet.leagues import LeagueBook
 from vaalstreet.ledger import Ledger
@@ -144,8 +144,7 @@ def test_the_replay_sorts_each_markets_windows_once(con, archive_root, monkeypat
     monkeypatch.setattr(backtest, "rolling_weighted_quantiles",
                         lambda a, w, window, qs, **k: asked.append(list(qs)) or real(a, w, window, qs, **k))
     desk.replay()
-    legs = {leg for _, *legs in PLAN_LEGS for leg in legs}
-    assert len(asked) == len(legs) == 2
+    assert len(asked) == len(desk.game.legs) == 2
     assert all(sorted(qs) == sorted({level for reach in PATIENCE for level in (reach, 1 - reach)}) for qs in asked)
 
 
@@ -166,7 +165,7 @@ def test_the_page_and_the_sync_thread_work_a_replay_out_once(con, archive_root, 
         t.start()
     for t in threads:
         t.join(60)
-    assert len(runs) == len(PLAN_LEGS) * len(PATIENCE) and got[0] is got[1]
+    assert len(runs) == len(desk.game.plans) * len(PATIENCE) and got[0] is got[1]
 
 
 # ----------------------------------------------------------------- league
@@ -332,13 +331,16 @@ def test_a_refresh_during_a_rehearsal_prepares_the_live_desk_with_the_real_ledge
 
 def test_a_long_download_prepares_only_its_last_chunk(archive_root, tmp_path, monkeypatch):
     """A backfill indexes 48 hours at a time. Each chunk is shown at once, as before; only the last one,
-    which is the whole of an hourly sync, waits for its desk to be ready."""
+    which is the whole of an hourly sync, waits for its desk to be ready. The hours here are PoE 1's;
+    the other game, which every round of the sync looks at too, has nothing new."""
     from vaalstreet import server
 
     app = _app(archive_root, tmp_path)
     monkeypatch.setattr(server.items, "is_current", lambda *a, **k: True)
     monkeypatch.setattr(server.archive, "latest_published", lambda: 0)
     monkeypatch.setattr(server.archive, "have", lambda *a, **k: set())
+    monkeypatch.setattr(server.db, "has_data", lambda *a, **k: True)
+    monkeypatch.setattr(app, "_warm", lambda: None)
     monkeypatch.setattr(server.archive, "archive_hours", lambda root, realm, chunk, **k: len(chunk))
     monkeypatch.setattr(server, "ingest", lambda *a, **k: None)
     steps = []
@@ -347,7 +349,8 @@ def test_a_long_download_prepares_only_its_last_chunk(archive_root, tmp_path, mo
     for hours, want in ((1, ["prepared"]), (48, ["prepared"]), (49, ["shown at once", "prepared"]),
                         (130, ["shown at once", "shown at once", "prepared"])):
         steps.clear()
-        monkeypatch.setattr(server.archive, "missing", lambda *a, hours=hours, **k: list(range(hours)))
+        monkeypatch.setattr(server.archive, "missing",
+                            lambda root, realm, *a, hours=hours, **k: list(range(hours)) if realm == "poe1" else [])
         app.sync_once()
         assert steps == want and app.sync_state["error"] is None
 

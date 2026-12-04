@@ -220,6 +220,22 @@ def flat_root(tmp_path_factory):
     return build_archive(tmp_path_factory.mktemp("flat"), NEW_ONLY, divine_slope=0.0)
 
 
+@pytest.fixture(scope="session")
+def poe2_root(tmp_path_factory):
+    """A Path of Exile 2 archive alone: three markets per item, counted in Divines (tests/poe2.py)."""
+    from poe2 import build_poe2
+
+    return build_poe2(tmp_path_factory.mktemp("poe2"))
+
+
+@pytest.fixture(scope="session")
+def both_root(tmp_path_factory):
+    """One data folder with both games: PoE 1's New league and the PoE 2 archive."""
+    from poe2 import build_poe2
+
+    return build_poe2(build_archive(tmp_path_factory.mktemp("both"), NEW_ONLY))
+
+
 @pytest.fixture()
 def con(archive_root):
     from vaalstreet.db import connect
@@ -234,8 +250,11 @@ def serve(root, tmp_path, monkeypatch):
     from vaalstreet.ledger import Ledger
     from vaalstreet.server import App, make_handler
 
+    from vaalstreet.games import POE2
+
     app = App(root, sync=False)
     app.ledger = Ledger(tmp_path)  # keep the shared fixture clean
+    app._ledgers["poe2"] = Ledger(tmp_path, game=POE2)  # ...whichever game a test switches to
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app))
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     yield f"http://127.0.0.1:{httpd.server_port}"
@@ -250,6 +269,11 @@ def server(archive_root, tmp_path, monkeypatch):
 @pytest.fixture()
 def flat_server(flat_root, tmp_path, monkeypatch):
     yield from serve(flat_root, tmp_path, monkeypatch)
+
+
+@pytest.fixture()
+def both_server(both_root, tmp_path, monkeypatch):
+    yield from serve(both_root, tmp_path, monkeypatch)
 
 
 def call(url, body=None, headers=None):

@@ -32,9 +32,6 @@ import re
 
 from vaalstreet import pricing
 from vaalstreet.desk import LOT_WINDOW, PATIENCE, RATIO_TOLERANCE, Desk, _num
-from vaalstreet.ingest import ANCHORS
-
-MARKETS = {"chaos": "r", "divine": "b"}
 # A market is trusted only if it printed in at least this share of the last day's hours and
 # within the last few hours; the same bar decides whether the market table quotes it.
 MIN_ACTIVE = 0.25
@@ -54,9 +51,10 @@ MAX_UNDER = 0.10
 def resolve(desk: Desk, item: str) -> str:
     """The item id for an id or a (case-insensitive) name; a LookupError lists close names."""
     item = item.strip()
-    ref, _ = ANCHORS[desk.realm]
-    if item == ref or item.casefold() == "chaos orb":
-        return ref
+    ref = desk.game.ref
+    # The reference currency has no price of its own in the archive, so it is not in the panel.
+    if item == ref.item or item.casefold() == ref.name.casefold():
+        return ref.item
     try:
         return desk.panel.items[desk.panel.index(item)]
     except KeyError:
@@ -68,13 +66,13 @@ def resolve(desk: Desk, item: str) -> str:
 
 
 _RATIO = re.compile(
-    r"^\s*(\d+(?:\.\d+)?)\s*(?:items?)?\s*(?:[:=/]|for|per)\s*(\d+(?:\.\d+)?)\s*(chaos|divines?|c|d)?\s*$", re.I)
+    r"^\s*(\d+(?:\.\d+)?)\s*(?:items?)?\s*(?:[:=/]|for|per)\s*(\d+(?:\.\d+)?)\s*(chaos|divines?|exalted|exalts?|ex|c|d)?\s*$", re.I)
 
 
 def parse_ratio(text: str, market: str | None = None) -> tuple[float, float]:
     """(item units, currency units) from text with the item side first.
 
-    Accepts "64:1", "64 = 1 divine", "64 items for 1 divine" and "1 item = 140 chaos".
+    Accepts "64:1", "64 = 1 divine", "64 items for 1 divine", "1 item = 140 chaos" and "1 = 30 exalted".
     A currency word that contradicts `market` is an error, so a reversed ratio is caught.
     """
     m = _RATIO.match(text or "")
@@ -83,14 +81,14 @@ def parse_ratio(text: str, market: str | None = None) -> tuple[float, float]:
     items, currency, word = float(m.group(1)), float(m.group(2)), (m.group(3) or "").lower()
     if items <= 0 or currency <= 0:
         raise ValueError("Both sides of the ratio must be more than zero.")
-    named = "divine" if word.startswith("d") else "chaos" if word else None
+    named = "divine" if word.startswith("d") else "exalted" if word.startswith("e") else "chaos" if word else None
     if named and market and named != market:
         raise ValueError(f"The ratio names {named.title()} but the market is {market.title()}.")
     return items, currency
 
 
-def ratio_helper(price: float, currency: str = "chaos", max_items: float | None = None,
-                 max_currency: float | None = None) -> dict:
+def ratio_helper(price: float, currency: str | None = None, max_items: float | None = None,
+                 max_currency: float | None = None, currencies: tuple[str, ...] = ("chaos", "divine")) -> dict:
     """The whole-number ratio to type for a price per item, for the Ledger's ratio helper and `vaalstreet ratio`.
 
     The exchange takes whole numbers on both sides, so 9.5 Chaos each has to be typed as "19 Chaos
@@ -98,7 +96,8 @@ def ratio_helper(price: float, currency: str = "chaos", max_items: float | None 
     chosen currency, so a Divine price gives a ratio in Divines and needs no Divine price. `max_items`
     (the items you hold) and `max_currency` (what you can pay) cap the ratio, and each choice's
     `max_lots` says how many times it fits them (None without caps). A ValueError is a question that makes no sense; caps too small
-    for any ratio are a fair question, answered with no ratio and a `note`.
+    for any ratio are a fair question, answered with no ratio and a `note`. `currencies` are the
+    game's markets, the first being the one assumed when none is given.
     """
     def positive(value, what: str) -> float | None:
         if value is None or value == "":
@@ -114,9 +113,9 @@ def ratio_helper(price: float, currency: str = "chaos", max_items: float | None 
     price = positive(price, "The price")
     if price is None:
         raise ValueError("Give a price per item.")
-    currency = str(currency or "chaos").lower()
-    if currency not in MARKETS:
-        raise ValueError("The currency must be chaos or divine.")
+    currency = str(currency or currencies[0]).lower()
+    if currency not in currencies:
+        raise ValueError(f"The currency must be {' or '.join(currencies)}.")
     max_items, max_currency = positive(max_items, "Items you hold"), positive(max_currency, "What you can pay")
     caps = {"max_items": max_items or math.inf, "max_currency": max_currency or math.inf}
     choices = pricing.ratio_choices(price, **caps)
@@ -205,7 +204,8 @@ def read_holdings(desk: Desk, text: str) -> tuple[dict[str, dict], list[dict]]:
 
 def stash_value(desk: Desk, holdings: dict[str, float]) -> dict:
     """Value each holding at fair value with a range, per market, and against that market's volume."""
-    ref, bridge_id = ANCHORS[desk.realm]
+    game = desk.game
+    ref = game.ref.item
     rows, unpriced = [], 0
     total = {"value": 0.0, "low": 0.0, "high": 0.0, "best": 0.0}
     for item_id, units in holdings.items():
@@ -224,9 +224,8 @@ def stash_value(desk: Desk, holdings: dict[str, float]) -> dict:
         markets = {}
         if item_id not in (ref,):
             i = desk.panel.index(item_id)
-            for name, key in MARKETS.items():
-                leg = desk.legs[key]
-                if item_id == bridge_id and name == "divine":
+            for name, leg in ((m.key, desk.legs[m.leg]) for m in game.markets):
+                if item_id == game.market(name).item:  # a currency has no market against itself
                     continue
                 price = float(leg.fair[-1, i])
                 if not (math.isfinite(price) and leg.active[i] >= MIN_ACTIVE and leg.age[i] < MAX_AGE):
@@ -234,11 +233,12 @@ def stash_value(desk: Desk, holdings: dict[str, float]) -> dict:
                 flow = float(leg.flow[i])
                 markets[name] = {"price": _num(price), "value": _num(units * price),
                                  "volume_per_hour": _num(flow), "hours": _num(units / flow, 3) if flow > 0 else None}
-        row["chaos"], row["divine"] = markets.get("chaos"), markets.get("divine")
+        row.update({m.key: markets.get(m.key) for m in game.markets})
         if markets:
             best = max(markets, key=lambda k: markets[k]["price"])
             row["best"] = best
-            other = next((k for k in markets if k != best), None)
+            # Against the next best market: with two markets, the other one.
+            other = max((k for k in markets if k != best), key=lambda k: markets[k]["price"], default=None)
             if other:
                 row["best_by"] = _num(markets[best]["price"] / markets[other]["price"] - 1, 4)
             row["hours"] = markets[best]["hours"]
@@ -249,7 +249,8 @@ def stash_value(desk: Desk, holdings: dict[str, float]) -> dict:
         rows.append(row)
     rows.sort(key=lambda r: -(r.get("value") or 0))
     return {
-        "league": desk.league, "bridge": _num(desk.bridge), "rows": rows, "unpriced": unpriced,
+        "league": desk.league, "game": game.realm, "bridge": _num(desk.store_price), "rates": desk.rates,
+        "rows": rows, "unpriced": unpriced,
         # Summing every line's low (and every high) treats all the errors as pointing the same way at once.
         # Real errors partly cancel across items, so the true range of the total is narrower: this one is
         # deliberately wide, the safe side for a player deciding what a stash can fund.
@@ -257,11 +258,18 @@ def stash_value(desk: Desk, holdings: dict[str, float]) -> dict:
     }
 
 
+def _counted_in(ref) -> str:
+    """Why the reference currency gets no sell order."""
+    if ref.plural == ref.word:
+        return f"{ref.word} is what the desk counts in; there is nothing to sell it for."
+    return f"{ref.plural} are what the desk counts in; there is nothing to sell them for."
+
+
 def _sell_in(desk: Desk, i: int, market: str, units: float, reach: float, level: float,
              share: float) -> dict:
     """One line's sell order in one market at one level, or why there is none."""
-    leg = desk.legs[MARKETS[market]]
-    word = market.title()
+    leg = desk.leg_of(market)
+    word = desk.game.market(market).word
     out: dict = {"market": market}
     if not math.isfinite(level):
         return out | {"why": f"The {word} market has not traded enough in the last two days to set a price."}
@@ -269,12 +277,12 @@ def _sell_in(desk: Desk, i: int, market: str, units: float, reach: float, level:
     # As a flip's order: the smallest whole-number ratio near the level, here capped at the units held,
     # since a sell order can never ask for more items than you have.
     held = math.floor(units + 1e-9)
-    order = desk._order(level, market == "divine", max_items=held)
+    order = desk._order(level, market, max_items=held)
     if order is not None and order["exact"] > level * (1 + RATIO_TOLERANCE):
         # The nearest ratio these few items can state asks more than the level. Round the price down instead.
-        order = desk._order(level, market == "divine", max_items=held, at_most=True)
+        order = desk._order(level, market, max_items=held, at_most=True)
     if order is None:
-        need = desk._order(level, market == "divine")
+        need = desk._order(level, market)
         return out | {"why": f"You hold {units:g}; the {word} market's order at this price sells "
                              f"{need['item_units']} at a time." if need else f"Too few to post in the {word} market."}
     if order["exact"] < level * (1 - MAX_UNDER):
@@ -303,23 +311,24 @@ def stash_plan(desk: Desk, holdings: dict[str, float], reach: float = DEFAULT_RE
 
     The level is a flip plan's sell level at the same patience (`Desk._level`): the price at or above
     which `reach` of the market's units traded over the last two days. A higher `reach` sells faster
-    and for less. Each line is planned in its Chaos market and its Divine market apart, since those are
-    different prices, and the market whose order brings in more for the whole line is recommended. A
+    and for less. Each line is planned in each of its markets apart (Chaos and Divine in PoE 1), since
+    those are different prices, and the market whose order brings in more for the whole line is recommended. A
     market that does not trade steadily (the bar `stash_value` uses) gets no order.
 
     The order is cut to the line: units posted are whole lots of its ratio, and the rest is left over.
     With only a few items the ratio cannot always state the level; then it asks a little less, never
     more (see `MAX_UNDER`), and `off_level` says by how much.
     Time is the units posted over the units per hour your share of the flow gets at the level. Lines
-    worth less than `min_value` Chaos at fair value are left out, and counted in `skipped` so the page
-    can say so.
+    worth less than `min_value` (in reference currency) at fair value are left out, and counted in
+    `skipped` so the page can say so.
     """
     if reach not in PATIENCE:
         raise ValueError(f"reach must be one of {', '.join(f'{r:g}' for r in PATIENCE)}.")
     if not (min_value >= 0 and math.isfinite(min_value)):
         raise ValueError("The minimum must be zero or more.")
-    ref, bridge_id = ANCHORS[desk.realm]
-    levels = {m: desk._level(desk.legs[k], "sell", reach)[1] for m, k in MARKETS.items()}
+    game = desk.game
+    ref = game.ref.item
+    levels = {m.key: desk._level(desk.legs[m.leg], "sell", reach)[1] for m in game.markets}
     rows, skipped = [], {"lines": 0, "value": 0.0}
     total = {"plan": 0.0, "worth": 0.0, "planned_worth": 0.0}
     for item_id, units in holdings.items():
@@ -335,22 +344,22 @@ def stash_plan(desk: Desk, holdings: dict[str, float], reach: float = DEFAULT_RE
                 skipped["value"] += worth
                 continue
         if item_id == ref:
-            rows.append(row | {"why": "Chaos is what the desk counts in; there is nothing to sell it for."})
+            rows.append(row | {"why": _counted_in(game.ref)})
             continue
         if worth is None:
             rows.append(row | {"why": f"No price in {desk.league}, so no level to sell at."})
             continue
         i = desk.panel.index(item_id)
         markets = {}
-        for market, key in MARKETS.items():
-            leg = desk.legs[key]
-            if item_id == bridge_id and market == "divine":
+        for market, leg in ((m.key, desk.legs[m.leg]) for m in game.markets):
+            if item_id == game.market(market).item:
                 continue
             if not (math.isfinite(float(leg.fair[-1, i])) and leg.active[i] >= MIN_ACTIVE and leg.age[i] < MAX_AGE):
-                markets[market] = {"market": market, "why": f"The {market.title()} market does not trade steadily."}
+                markets[market] = {"market": market,
+                                   "why": f"The {game.market(market).word} market does not trade steadily."}
                 continue
             markets[market] = _sell_in(desk, i, market, units, reach, float(levels[market][i]), float(share))
-        row["chaos"], row["divine"] = markets.get("chaos"), markets.get("divine")
+        row.update({m.key: markets.get(m.key) for m in game.markets})
         able = [m for m in markets.values() if "order" in m]
         if not able:
             reasons = [m["why"] for m in markets.values()]
@@ -358,7 +367,7 @@ def stash_plan(desk: Desk, holdings: dict[str, float], reach: float = DEFAULT_RE
             continue
         best = max(able, key=lambda m: m["value"])
         row["best"] = best["market"]
-        other = next((m for m in able if m is not best), None)
+        other = max((m for m in able if m is not best), key=lambda m: m["value"], default=None)
         if other:
             row["other"] = other["market"]
             row["best_by"] = _num(best["value"] / other["value"] - 1, 4) if other["value"] else None
@@ -368,7 +377,7 @@ def stash_plan(desk: Desk, holdings: dict[str, float], reach: float = DEFAULT_RE
     # The planned lines first, the largest sale first; then the lines that could not be planned.
     rows.sort(key=lambda r: (0, -r[r["best"]]["value"]) if r.get("best") else (1, -(r.get("worth") or 0)))
     return {
-        "league": desk.league, "bridge": _num(desk.bridge), "reach": reach, "min_value": min_value,
+        "league": desk.league, "bridge": _num(desk.store_price), "rates": desk.rates, "reach": reach, "min_value": min_value,
         "rows": rows, "skipped": {"lines": skipped["lines"], "value": _num(skipped["value"])},
         "total": {k: _num(v) for k, v in total.items()},
     }

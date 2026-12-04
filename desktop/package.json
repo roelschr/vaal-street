@@ -1,6 +1,6 @@
 {
   "name": "vaal-street-desktop-dev",
-  "version": "2.3.0-dev.3",
+  "version": "2.4.0-dev.1",
   "description": "Vaal Street as one Windows app: the desk, its hideout window and the screen check",
   "private": true,
   "license": "MIT",
@@ -49,6 +49,7 @@
   },
   "overrides": {
     "minimatch@9": "^11.0.1",
-    "minimatch@10": "^11.0.1"
+    "minimatch@10": "^11.0.1",
+    "tar@7": "^8.0.2"
   }
 }

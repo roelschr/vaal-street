@@ -27,13 +27,14 @@ import numpy as np
 
 from vaalstreet import db
 from vaalstreet.desk import Desk, _num
+from vaalstreet.games import game as game_of
 from vaalstreet.leagues import LeagueBook
 from vaalstreet.ledger import Ledger
 
 HOUR = 3600
 DAY = 24 * HOUR
 PRACTICE_FILE = "rehearsal.sqlite"
-DEFAULT_BANKROLL = 1000.0  # Chaos; only used to size the "just hold Divines" comparison
+DEFAULT_BANKROLL = 1000.0  # PoE 1 Chaos (a game scales it by its unit); only sizes the "just hold Divines" comparison
 
 
 def league_hours(con: duckdb.DuckDBPyConnection, league: str) -> tuple[int, int]:
@@ -80,7 +81,7 @@ class Rehearsal:
         if not (math.isfinite(speed) and speed >= 0):
             raise ValueError("speed must be zero (step by hand) or a number of game hours per real minute.")
         if not (math.isfinite(bankroll) and bankroll > 0):
-            raise ValueError("bankroll must be a positive number of Chaos.")
+            raise ValueError("bankroll must be a positive number.")
         self.root, self.realm, self.league = root, realm, league
         self.first, self.last, self.start = first, last, start - (start - first) % HOUR
         self.speed, self.bankroll = float(speed), float(bankroll)
@@ -94,8 +95,9 @@ class Rehearsal:
         path = ledger_path or root / PRACTICE_FILE
         path.unlink(missing_ok=True)  # every rehearsal starts with an empty practice ledger
         # Stamped inside the hour just published, so fills line up with the hour's volume.
-        self.ledger = Ledger(path.parent, path=path, clock=lambda: self.hour + HOUR - 1)
-        self.start_bridge = self.desk().bridge
+        self.ledger = Ledger(path.parent, path=path, clock=lambda: self.hour + HOUR - 1, game=game_of(realm))
+        # What a Divine was worth at the start, in the currency the practice ledger counts in.
+        self.start_bridge = self.desk().store_rate
 
     # ------------------------------------------------------------------ clock
     @property
@@ -194,17 +196,18 @@ class Rehearsal:
         profit = realized + value - cost
         if not math.isfinite(self.start_bridge):
             # No Divine price yet at the start hour: compare from the first one the rehearsal saw.
-            seen = desk.panel.bridge[(desk.panel.hours >= self.start) & np.isfinite(desk.panel.bridge)]
+            held = desk.panel.rates[desk.game.market(desk.game.store).leg]
+            seen = held[(desk.panel.hours >= self.start) & np.isfinite(held)]
             if len(seen):
                 self.start_bridge = float(seen[0])
-        divine = self.bankroll * (desk.bridge / self.start_bridge - 1)
+        divine = self.bankroll * (desk.store_rate / self.start_bridge - 1)
         hours = (self.hour - self.start) // HOUR
         return {
             "league": self.league, "start": self.start, "hour": self.hour, "hours": hours,
             "bankroll": self.bankroll, "profit": _num(profit), "realized": _num(realized),
             "unrealized": _num(value - cost), "return": _num(profit / self.bankroll, 4),
             "unbought": _num(unbought),
-            "divine_then": _num(self.start_bridge), "divine_now": _num(desk.bridge),
+            "divine_then": _num(self.start_bridge), "divine_now": _num(desk.store_rate),
             "hold_divines": _num(divine), "vs_divines": _num(profit - divine),
             "trades": len(self.ledger.trades(self.league)), "unpriced": unpriced,
         }

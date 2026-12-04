@@ -42,6 +42,7 @@ from vaalstreet.archive import retry_after, user_agent
 from vaalstreet.paths import ninja_file
 
 DEFAULT_BASE_URL = "https://poe.ninja"
+REALMS = ("poe1",)  # the economy endpoints asked here are PoE 1's; PoE 2 gets no outside prices
 LEAGUES = "/poe1/api/economy/leagues"
 EXCHANGE = "/poe1/api/economy/exchange/current/overview"
 STASH_ITEMS = "/poe1/api/economy/stash/current/item/overview"

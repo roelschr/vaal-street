@@ -66,14 +66,16 @@ from typing import Callable, Iterable
 
 from vaalstreet.check import parse_ratio
 
-CURRENCIES = {"chaosorb": "chaos", "divineorb": "divine"}
-CHAOS, DIVINE = "Chaos Orb", "Divine Orb"
+# The currencies an order can be priced in, as (name, market), the one the desk counts in first.
+# These are PoE 1's; the desk says which the game on screen has (`DeskClient.names`).
+CURRENCIES = (("Chaos Orb", "chaos"), ("Divine Orb", "divine"))
 # Ctrl+Alt+C is the game's own "copy item with advanced details", and the listener does not swallow
 # keys (the game sees every press too), so the default stays clear of the game's bindings.
 DEFAULT_RECORD_HOTKEY = "<ctrl>+<alt>+<f10>"
 RECORD_AGAIN_SECONDS = 60.0  # the same order read again this soon is the same press repeated, not a second order
 STATE_SECONDS = 20.0  # how often the companion tells the desk it is still there
 DEFAULT_DESK = "http://localhost:3000"
+GAME_HEADER = "X-Vaal-Game"  # the desk's own name for it (`server.GAME_HEADER`); the companion does not import the server
 SETTINGS_FILE = "screen.json"
 # A name is accepted only if it is this close to a known item, and clearly closer than the next
 # best one: "Orb of Alteration" and "Orb of Augmentation" must never be confused.
@@ -105,7 +107,7 @@ class DeskUnreachable(RuntimeError):
 @dataclasses.dataclass
 class Reading:
     item: str
-    market: str  # "chaos" or "divine": the currency the offer is priced in
+    market: str  # "chaos" or "divine" (in PoE 2 also "exalted"): the currency the offer is priced in
     side: str  # "buy": you give currency for the item; "sell": you give the item for currency
     item_units: float
     currency_units: float
@@ -245,17 +247,21 @@ def _find_items(lines: list[str], want_at: int, have_at: int, names: list[str],
 
 
 def parse_screen(text: str | Iterable[str], names: Iterable[str],
-                 corrections: dict[str, str] | None = None) -> Reading:
+                 corrections: dict[str, str] | None = None,
+                 currencies: Iterable[tuple[str, str]] | None = None) -> Reading:
     """One offer from the recognised text of the exchange window.
 
     `names` are the desk's item names for the league, `corrections` the player's own (see
-    `match_name`). Raises ScreenError with a plain message whenever a part cannot be read with
-    confidence.
+    `match_name`), `currencies` the game's (`CURRENCIES`, PoE 1's, when none are given). Raises
+    ScreenError with a plain message whenever a part cannot be read with confidence.
     """
+    currencies = [tuple(c) for c in (currencies or CURRENCIES)]
+    by_key = {_key(name): market for name, market in currencies}
+    order = [market for _, market in currencies]
     # Recognition returns some punctuation in its full-width form ("1：2"); fold it to the plain one.
     lines = [unicodedata.normalize("NFKC", ln) for ln in (text.splitlines() if isinstance(text, str) else list(text))
              if ln.strip()]
-    names = list(dict.fromkeys([CHAOS, DIVINE, *names]))
+    names = list(dict.fromkeys([*(name for name, _ in currencies), *names]))
     want_at, have_at = _label(lines, "iwant"), _label(lines, "ihave")
     if want_at is None or have_at is None:
         raise ScreenError("Couldn't find the \"I Want\" and \"I Have\" labels. Check the captured area covers the "
@@ -302,17 +308,21 @@ def parse_screen(text: str | Iterable[str], names: Iterable[str],
         _, want_units, have_units = rows[0]
 
     # The window reads want : have. Whichever side is Chaos or Divine is the market's currency;
-    # Divine against Chaos is the Divine Orb's own Chaos market.
-    want_cur, have_cur = CURRENCIES.get(_key(want)), CURRENCIES.get(_key(have))
+    # Divine against Chaos is the Divine Orb's own Chaos market. In general, of two currencies the
+    # one the desk lists first is the market and the other is the item: an Exalted Orb against a
+    # Divine in PoE 2 is the Exalted Orb's Divine market.
+    want_cur, have_cur = by_key.get(_key(want)), by_key.get(_key(have))
     if want_cur and have_cur:
-        item, market, side = DIVINE, "chaos", "buy" if want_cur == "divine" else "sell"
+        market = min(want_cur, have_cur, key=order.index)
+        item, side = (have, "sell") if market == want_cur else (want, "buy")
     elif have_cur:
         item, market, side = want, have_cur, "buy"
     elif want_cur:
         item, market, side = have, want_cur, "sell"
     else:
-        raise ScreenError(f"Neither side is Chaos or Divine ({want} for {have}); the desk only records orders "
-                          "priced in Chaos or Divine.")
+        words = " or ".join(m.title() for m in order)
+        raise ScreenError(f"Neither side is {words} ({want} for {have}); the desk only records orders "
+                          f"priced in {words}.")
     item_side, money_side = (want_units, have_units) if side == "buy" else (have_units, want_units)
     ratio = f"{item_side:g}:{money_side:g}"
     item_units, currency_units = parse_ratio(ratio, market)  # the same rules as a ratio typed on the desk
@@ -384,11 +394,18 @@ class DeskClient:
         self.league = league
         self.timeout = timeout
         self.corrections: dict[str, str] = {}  # the player's own, refreshed with every `names()`
+        self.currencies: list[tuple[str, str]] | None = None  # the game's, likewise; None from an older desk
+        self.game: str | None = None  # the game the desk shows, as it last said
 
-    def _call(self, path: str, body: dict | None = None) -> dict:
+    def _call(self, path: str, body: dict | None = None, mine: bool = False) -> dict:
+        """One request. `mine` marks one that reads or writes a game's own records (a worth, a stash
+        line, an order): it names the game the desk last said it shows, and the desk refuses it if the
+        player has switched games since, so what was read in one game never lands in the other's ledger."""
         data = None if body is None else json.dumps(body).encode()
-        req = urllib.request.Request(self.base_url + path, data=data,
-                                     headers={"Content-Type": "application/json"} if data else {})
+        headers = {"Content-Type": "application/json"} if data else {}
+        if mine and self.game:
+            headers[GAME_HEADER] = self.game
+        req = urllib.request.Request(self.base_url + path, data=data, headers=headers)
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                 return json.loads(resp.read())
@@ -406,20 +423,24 @@ class DeskClient:
         query = "?" + urllib.parse.urlencode({"league": self.league}) if self.league else ""
         out = self._call("/api/names" + query)
         self.corrections = dict(out.get("corrections") or {})  # an older desk sends none
+        self.currencies = [tuple(c) for c in out["currencies"]] if out.get("currencies") else None
+        self.game = out.get("game") or self.game
         return out["league"], out["names"]
 
     def worth(self, item: str, units: float) -> dict:
         """What a holding is worth, for the stack check. Nothing is saved on the desk."""
         query = {"item": item, "units": f"{units:g}"} | ({"league": self.league} if self.league else {})
-        return self._call("/api/worth?" + urllib.parse.urlencode(query))
+        return self._call("/api/worth?" + urllib.parse.urlencode(query), mine=True)
 
     def hideout_open(self) -> bool:
         """Whether the desk wants the companion's keys read now: true while a hideout window is open."""
-        return self._call("/api/hideout").get("open") is True
+        out = self._call("/api/hideout")
+        self.game = out.get("game") or self.game
+        return out.get("open") is True
 
     def set_stash(self, item: str, units: float, league: str) -> dict:
         """Set one line of the stash list (the stack check); answers with the list, valued."""
-        return self._call("/api/stash", {"league": league, "item": item, "units": units})
+        return self._call("/api/stash", {"league": league, "item": item, "units": units}, mine=True)
 
     def order(self, reading: "Reading", league: str) -> dict:
         """Record the order a reading shows, with its amounts, in the Ledger (the record key)."""
@@ -428,7 +449,8 @@ class DeskClient:
         common = math.gcd(items, money)
         return self._call("/api/order", {"league": league, "item": reading.item, "side": reading.side,
                                          "market": reading.market, "item_units": items // common,
-                                         "currency_units": money // common, "units": items, "gold": reading.gold})
+                                         "currency_units": money // common, "units": items, "gold": reading.gold},
+                          mine=True)
 
     def state(self, state: str, message: str | None = None, **keys) -> dict:
         """Tell the desk what the screen check is doing: waiting, listening, reading, or off and why."""
@@ -555,7 +577,7 @@ def handle_press(capture: Callable[[], object], recognise: Callable[[object], li
     del image
     league, names = desk.names()
     try:
-        reading = parse_screen(lines, names, getattr(desk, "corrections", None))
+        reading = parse_screen(lines, names, getattr(desk, "corrections", None), getattr(desk, "currencies", None))
     except ScreenError as err:
         say(f"  {err}")
         # The console quotes the text that matched no name; the desk is not sent recognised text.

@@ -6,6 +6,14 @@ page (https://poedb.tw/us/Currency_Exchange), without saying where its numbers c
 checked against orders placed in game in November 2026: 13 Stacked Decks cost 455 Gold and one
 Eldritch Exalted Orb cost 525, exactly what the page says.
 
+Path of Exile 2 has a list of its own, on the same site's page for that game
+(https://poe2db.tw/us/Currency_Exchange): 120 for an Exalted Orb, 160 for a Chaos Orb, 800 for a
+Divine Orb. Read in December 2026, it named every one of the 668 items PoE 2's exchange traded. Its
+numbers have not been checked against an order placed in PoE 2, and the rule that turns a fee into
+an order's Gold (`desk.Costs.order`) was read off PoE 1 orders, so in PoE 2 both are an assumption
+until an order's Gold says otherwise. Everything below holds for both pages; each game's table is
+kept apart, and a game's page is asked for only while the desk shows that game.
+
 This module fetches that one page, reads the item names and their numbers, and keeps the answer
 in the data directory. It is a source like the exchange digests: the page as poedb served it is
 kept next to the table read from it, so a fix to the reader (`VERSION`) reaches an existing
@@ -54,6 +62,9 @@ from vaalstreet.paths import fees_file, fees_page
 
 DEFAULT_URL = "https://poedb.tw/us/Currency_Exchange"
 CREDIT = "Gold fees from poedb.tw"
+# Each game's page, on poedb's site for that game. The same rules hold for both.
+URLS = {"poe1": DEFAULT_URL, "poe2": "https://poe2db.tw/us/Currency_Exchange"}
+CREDITS = {"poe1": CREDIT, "poe2": "Gold fees from poe2db.tw"}
 VERSION = 1  # bump when `parse` learns something new: tables are read again from the kept page
 MIN_ITEMS = 200  # the real page lists about a thousand; far fewer means the page changed shape
 RETRY_AFTER = 6 * 3600  # seconds to wait after a failed fetch before asking again
@@ -80,6 +91,7 @@ class Table:
     checked: int | None = None
     error: str | None = None
     stale: bool = False
+    credit: str = CREDIT  # whose page the table was read from, shown wherever the table is
 
     def __post_init__(self) -> None:
         self._by_name = {name.casefold(): gold for name, gold in self.fees.items()}
@@ -92,7 +104,7 @@ class Table:
 
     def status(self) -> dict:
         return {"items": len(self), "fetched": self.fetched, "league": self.league, "checked": self.checked,
-                "error": self.error, "stale": self.stale, "credit": CREDIT}
+                "error": self.error, "stale": self.stale, "credit": self.credit}
 
 
 def parse(page: str, min_items: int | None = None) -> dict[str, float]:
@@ -178,7 +190,7 @@ def load(root: Path, realm: str = "poe1", league: str | None = None) -> Table:
     stored = _stored(root, realm)
     stale = bool(stored.get("fees")) and league is not None and stored.get("league") != league
     return Table(stored.get("fees") or {}, stored.get("fetched"), stored.get("league"), stored.get("checked"),
-                 stored.get("error"), stale)
+                 stored.get("error"), stale, CREDITS.get(realm, CREDIT))
 
 
 def by_item(root: Path, realm: str = "poe1") -> dict[str, float]:
@@ -205,10 +217,11 @@ def due(root: Path, realm: str, league: str | None, now: float | None = None) ->
     return not stored.get("fees") or (league is not None and stored.get("league") != league)
 
 
-def refresh(root: Path, realm: str = "poe1", league: str | None = None, *, url: str = DEFAULT_URL,
+def refresh(root: Path, realm: str = "poe1", league: str | None = None, *, url: str | None = None,
             force: bool = False, min_items: int | None = None, clock: Callable[[], float] = time.time) -> Table:
     """Fetch the page if it is due (or `force`), and return the table now on disk. Never raises:
-    a failure keeps the old table and records why in `error`."""
+    a failure keeps the old table and records why in `error`. With no `url`, the game's own page."""
+    url = url or URLS[realm]
     if not force and not due(root, realm, league, clock()):
         return load(root, realm, league)
     now = int(clock())

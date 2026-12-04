@@ -7,17 +7,20 @@
 orientation GGG publishes (`item_a|item_b`). A ratio is published as a pair of
 whole numbers: `ratio_*_a` units of item_a per `ratio_*_b` units of item_b.
 
-`prices` has one row per item, league and hour in which the item traded against
-the realm's reference currency (Chaos Orb in PoE1, Exalted Orb in PoE2) or its
-bridge (Divine Orb). Columns:
+`prices` has one row per item, league and hour in which the item traded against one of
+the game's currencies (`games.py`): Chaos and Divine in PoE 1; Divine, Exalted and Chaos in PoE 2.
+Every figure is in the game's reference currency, Chaos in PoE 1 and Divines in PoE 2. Columns:
 
-    price            VWAP across both legs in reference currency (one leg only when the
-                     two disagree by more than 3x, which means one printed a joke trade)
+    price            VWAP across the item's markets in reference currency (a market more than
+                     3x away from the one that moved the most units is left out: it printed a
+                     joke trade)
     volume, value    units traded, and their value in reference currency
-    bridge           value of one bridge currency (Divine) that hour
-    r_*              the direct leg against the reference currency
-    b_*              the leg against the bridge, converted at that hour's bridge rate
-      *_price        leg VWAP            *_lo / *_hi       lowest/highest executed ratio
+    bridge           value of one unit of the second market's currency that hour (the Divine in
+                     Chaos in PoE 1, the Exalted in Divines in PoE 2)
+    c_rate           PoE 2 only: the same for the third market's currency (the Chaos Orb in Divines)
+    r_*              the market against the reference currency
+    b_*, c_*         the other markets, converted at that hour's rate above
+      *_price        market VWAP         *_lo / *_hi       lowest/highest executed ratio
       *_volume       item units traded   *_stock_lo/_hi    item units on offer (asks)
                                          *_bid_lo/_hi      quote on offer for the item (bids), in reference currency
 
@@ -34,17 +37,14 @@ from typing import Callable
 
 import duckdb
 
+from vaalstreet.games import CHAOS, DIVINE, EXALTED, GAMES, Game  # noqa: F401  (the ids are imported from here too)
 from vaalstreet.paths import REALMS, markets_dir, prices_dir, raw_dir
 
-_CURRENCY = "Metadata/Items/Currency/"
-CHAOS = _CURRENCY + "CurrencyRerollRare"
-DIVINE = _CURRENCY + "CurrencyModValues"
-EXALTED = _CURRENCY + "CurrencyAddModToRare"
-# realm -> (reference currency, bridge currency)
-ANCHORS = {"poe1": (CHAOS, DIVINE), "poe2": (EXALTED, DIVINE)}
-
-# Bump when the definition of `prices` changes: existing derived files are then rebuilt from `markets`.
+# Bump a game's version when the definition of its `prices` changes: its derived files are then rebuilt
+# from `markets`, and the other game's are left alone. PoE 1's stamp is the file `VERSION`, as it always
+# was; PoE 2's is `VERSION.poe2`, so an install that only ever held PoE 1 rebuilds nothing.
 PRICES_VERSION = "2"
+PRICES_VERSIONS = {"poe1": PRICES_VERSION, "poe2": "3"}
 
 _MAP = "MAP(VARCHAR, UBIGINT)"
 _DIGEST_COLUMNS = (
@@ -96,57 +96,110 @@ SELECT hour, league, item_b, item_a,
 FROM {markets}
 """
 
-_PRICES = """
-WITH legs AS ({legs}),
-bridge AS (
+_LEG_COLUMNS = ("price", "lo", "hi", "volume", "stock_lo", "stock_hi", "bid_lo", "bid_hi")
+
+
+def rate_column(leg: str) -> str:
+    """The `prices` column that holds a converted market's rate: `bridge` for the second market, as it
+    has always been called, and `<leg>_rate` for any further one."""
+    return "bridge" if leg == "b" else f"{leg}_rate"
+
+
+def prices_sql(game: Game, legs: str) -> tuple[str, dict]:
+    """The query that derives `prices` for a game, and its parameters. `legs` is a query for the
+    `legs` view (`LEGS_SQL`).
+
+    One block per market of the game. The reference market's figures are as published; each other
+    market's are converted at the same hour's direct rate between its currency and the reference,
+    and an hour without that rate gives that market no price. A currency is priced in the other
+    markets like any item, but never in its own.
+
+    The headline price is the VWAP across the markets that agree. In PoE 1 an item's markets never
+    honestly disagree by a factor of three; when they do, one of them printed a joke trade. So the
+    market that moved the most units leads (the earlier one on a tie), and a market more than 3x
+    away from it is left out of the headline price, volume and value. Its own columns keep what it
+    printed.
+
+    In PoE 2 the same rule does a second job, and does it less cleanly. A Divine is hundreds of
+    Exalted there, and a player who buys a few cheap items with one pays many times the price in
+    bulk: over the first week of two leagues an item under 10 Exalted cost a median 5 to 8 times as
+    much in its Divine market as in its Exalted market. Measured on Runes of Aldur and Forbidden
+    Rites, two of an item's markets were more than 3x apart in 41% and 47% of the item-hours that
+    had two markets (holding under 2% of the value traded). The market that moved the most units
+    was then the Exalted one in 78% and 62% of them, and that one was the cheapest 97% of the
+    time, so the headline is the price in bulk. In the rest a dearer market moved more units and
+    the headline is its price. For a thinly traded item the headline therefore jumps more than in
+    PoE 1: it moved more than 2x from one hour to the next in 17% and 22% of item-hours, against
+    5% to 8% in PoE 1, on under 0.1% of the value in either game; for the most traded quarter of
+    items the two games are alike. Two other leaders were tried on that history (the smallest
+    coin's market, and the cheapest market, each when it moved at least a third of the busiest
+    one's units): neither cut the jumps or helped fair value predict, because the jumps are each
+    market's own. So the rule stays the one PoE 1 has. Each market keeps its own price, which is
+    what a flip between two markets is measured on.
+    """
+    ref, others = game.ref, game.others
+    keys = [m.leg for m in game.markets]
+    params = {"ref": ref.item} | {f"q_{m.leg}": m.item for m in others}
+    ctes = [f"legs AS ({legs})"]
+    for m in others:
+        ctes.append(f"""rate_{m.leg} AS (
     SELECT hour, league, price AS rate FROM legs
-    WHERE item = $bridge AND quote = $ref AND volume > 0 AND volume_quote > 0
-),
-r AS (SELECT * FROM legs WHERE quote = $ref AND item <> $ref),
-b AS (
-    SELECT l.*, g.rate FROM legs l JOIN bridge g USING (hour, league)
-    WHERE l.quote = $bridge AND l.item NOT IN ($ref, $bridge)
-),
-joined AS (
-    SELECT coalesce(r.hour, b.hour) AS hour, coalesce(r.league, b.league) AS league,
-           coalesce(r.item, b.item) AS item, g.rate AS bridge,
-           coalesce(r.volume, 0) AS r_volume, coalesce(r.volume_quote, 0) AS r_value,
+    WHERE item = $q_{m.leg} AND quote = $ref AND volume > 0 AND volume_quote > 0
+)""")
+    ctes.append("r AS (SELECT * FROM legs WHERE quote = $ref AND item <> $ref)")
+    for m in others:
+        ctes.append(f"""{m.leg} AS (
+    SELECT l.*, g.rate FROM legs l JOIN rate_{m.leg} g USING (hour, league)
+    WHERE l.quote = $q_{m.leg} AND l.item NOT IN ($ref, $q_{m.leg})
+)""")
+    ctes.append("keys AS (" + " UNION ".join(f"SELECT hour, league, item FROM {k}" for k in keys) + ")")
+    cols = ["k.hour AS hour, k.league AS league, k.item AS item"]
+    cols += [f"g_{m.leg}.rate AS {rate_column(m.leg)}" for m in others]
+    cols.append("""coalesce(r.volume, 0) AS r_volume, coalesce(r.volume_quote, 0) AS r_value,
            CASE WHEN r.volume > 0 AND r.volume_quote > 0 THEN r.price END AS r_price,
            CASE WHEN r.volume > 0 THEN r.price_lo END AS r_lo, CASE WHEN r.volume > 0 THEN r.price_hi END AS r_hi,
            r.stock_lo AS r_stock_lo, r.stock_hi AS r_stock_hi,
-           r.quote_stock_lo AS r_bid_lo, r.quote_stock_hi AS r_bid_hi,
-           coalesce(b.volume, 0) AS b_volume, coalesce(b.volume_quote * b.rate, 0) AS b_value,
-           CASE WHEN b.volume > 0 AND b.volume_quote > 0 THEN b.price * b.rate END AS b_price,
-           CASE WHEN b.volume > 0 THEN b.price_lo * b.rate END AS b_lo,
-           CASE WHEN b.volume > 0 THEN b.price_hi * b.rate END AS b_hi,
-           b.stock_lo AS b_stock_lo, b.stock_hi AS b_stock_hi,
-           b.quote_stock_lo * b.rate AS b_bid_lo, b.quote_stock_hi * b.rate AS b_bid_hi
-    FROM r FULL JOIN b ON r.hour = b.hour AND r.league = b.league AND r.item = b.item
-    LEFT JOIN bridge g ON g.hour = coalesce(r.hour, b.hour) AND g.league = coalesce(r.league, b.league)
-)
-SELECT hour, league, item,
-       CAST(CASE WHEN use_r AND use_b THEN (r_value + b_value) / (r_volume + b_volume)
-                 WHEN use_r THEN r_price ELSE b_price END AS DOUBLE) AS price,
-       CAST(CASE WHEN use_r THEN r_volume ELSE 0 END + CASE WHEN use_b THEN b_volume ELSE 0 END AS UBIGINT) AS volume,
-       CAST(CASE WHEN use_r THEN r_value ELSE 0 END + CASE WHEN use_b THEN b_value ELSE 0 END AS DOUBLE) AS value,
-       bridge,
-       r_price, r_lo, r_hi, CAST(r_volume AS UBIGINT) AS r_volume,
-       r_stock_lo, r_stock_hi, CAST(r_bid_lo AS DOUBLE) AS r_bid_lo, CAST(r_bid_hi AS DOUBLE) AS r_bid_hi,
-       b_price, b_lo, b_hi, CAST(b_volume AS UBIGINT) AS b_volume,
-       b_stock_lo, b_stock_hi, CAST(b_bid_lo AS DOUBLE) AS b_bid_lo, CAST(b_bid_hi AS DOUBLE) AS b_bid_hi
-FROM (
-    -- The two markets of an item never honestly disagree by a factor of three. When they do, one of
-    -- them printed a joke trade; the headline price then follows the market that moved more units.
-    SELECT *,
-           r_price IS NOT NULL AND (b_price IS NULL OR greatest(r_price, b_price) <= 3 * least(r_price, b_price)
-                                    OR r_volume >= b_volume) AS use_r,
-           b_price IS NOT NULL AND (r_price IS NULL OR greatest(r_price, b_price) <= 3 * least(r_price, b_price)
-                                    OR b_volume > r_volume) AS use_b
-    FROM joined
-    WHERE r_price IS NOT NULL OR b_price IS NOT NULL
-)
-ORDER BY league, item, hour
-"""
+           r.quote_stock_lo AS r_bid_lo, r.quote_stock_hi AS r_bid_hi""")
+    for m in others:
+        b = m.leg
+        cols.append(f"""coalesce({b}.volume, 0) AS {b}_volume, coalesce({b}.volume_quote * {b}.rate, 0) AS {b}_value,
+           CASE WHEN {b}.volume > 0 AND {b}.volume_quote > 0 THEN {b}.price * {b}.rate END AS {b}_price,
+           CASE WHEN {b}.volume > 0 THEN {b}.price_lo * {b}.rate END AS {b}_lo,
+           CASE WHEN {b}.volume > 0 THEN {b}.price_hi * {b}.rate END AS {b}_hi,
+           {b}.stock_lo AS {b}_stock_lo, {b}.stock_hi AS {b}_stock_hi,
+           {b}.quote_stock_lo * {b}.rate AS {b}_bid_lo, {b}.quote_stock_hi * {b}.rate AS {b}_bid_hi""")
+    joins = "".join(f"\n    LEFT JOIN {k} ON {k}.hour = k.hour AND {k}.league = k.league AND {k}.item = k.item" for k in keys)
+    joins += "".join(f"\n    LEFT JOIN rate_{m.leg} g_{m.leg} ON g_{m.leg}.hour = k.hour AND g_{m.leg}.league = k.league"
+                     for m in others)
+    ctes.append("joined AS (\n    SELECT " + ",\n           ".join(cols) + "\n    FROM keys k" + joins + "\n)")
+
+    # The market that moved the most units: it leads the headline price. Earlier markets win a tie.
+    def leads(i: int) -> str:
+        k = keys[i]
+        beats = [f"({j}_price IS NULL OR {k}_volume {'>=' if n > i else '>'} {j}_volume)"
+                 for n, j in enumerate(keys) if n != i]
+        return " AND ".join([f"{k}_price IS NOT NULL"] + beats)
+
+    lead = "CASE " + " ".join(f"WHEN {leads(i)} THEN {k}_price" for i, k in enumerate(keys)) + " END"
+    use = ",\n           ".join(
+        f"{k}_price IS NOT NULL AND greatest({k}_price, lead) <= 3 * least({k}_price, lead) AS use_{k}" for k in keys)
+    alone = " ".join(
+        "WHEN " + " AND ".join(f"{'' if j == k else 'NOT '}use_{j}" for j in keys) + f" THEN {k}_price" for k in keys)
+
+    def total(column: str) -> str:
+        return " + ".join(f"CASE WHEN use_{k} THEN {k}_{column} ELSE 0 END" for k in keys)
+
+    out = [f"CAST(CASE {alone} ELSE ({total('value')}) / ({total('volume')}) END AS DOUBLE) AS price",
+           f"CAST({total('volume')} AS UBIGINT) AS volume", f"CAST({total('value')} AS DOUBLE) AS value"]
+    out += [rate_column(m.leg) for m in others]
+    for k in keys:
+        out.append(f"{k}_price, {k}_lo, {k}_hi, CAST({k}_volume AS UBIGINT) AS {k}_volume,\n       "
+                   f"{k}_stock_lo, {k}_stock_hi, CAST({k}_bid_lo AS DOUBLE) AS {k}_bid_lo, CAST({k}_bid_hi AS DOUBLE) AS {k}_bid_hi")
+    any_price = " OR ".join(f"{k}_price IS NOT NULL" for k in keys)
+    query = ("WITH " + ",\n".join(ctes) + "\nSELECT hour, league, item,\n       " + ",\n       ".join(out)
+             + f"\nFROM (\n    SELECT *,\n           {use}\n    FROM (SELECT *, {lead} AS lead FROM joined WHERE {any_price})\n)"
+             + "\nORDER BY league, item, hour\n")
+    return query, params
 
 
 def _write(con: duckdb.DuckDBPyConnection, query: str, target: Path, params: dict | None = None) -> None:
@@ -185,19 +238,24 @@ def ingest_month(con: duckdb.DuckDBPyConnection, root: Path, realm: str, month_d
         con.execute("DROP TABLE fresh")
         markets.with_name("hours.json").write_text(json.dumps(sorted(done | set(new))))
     if markets.exists() and (new or not prices.exists()):
-        ref, bridge = ANCHORS[realm]
-        legs = LEGS_SQL.format(markets=f"read_parquet('{markets.as_posix()}')")
-        _write(con, _PRICES.format(legs=legs), prices, {"ref": ref, "bridge": bridge})
+        query, params = prices_sql(GAMES[realm], LEGS_SQL.format(markets=f"read_parquet('{markets.as_posix()}')"))
+        _write(con, query, prices, params)
     return len(new)
+
+
+def _stamp(root: Path, realm: str) -> Path:
+    """Where a game's `prices` version is written (see `PRICES_VERSIONS`)."""
+    return prices_dir(root) / ("VERSION" if realm == "poe1" else f"VERSION.{realm}")
 
 
 def ingest(root: Path, log: Callable[[str], None] | None = print) -> dict[str, int]:
     """Bring Parquet up to date with the raw archive. Returns hours added per realm."""
     added: dict[str, int] = {}
-    stamp = prices_dir(root) / "VERSION"
-    if prices_dir(root).exists() and (not stamp.exists() or stamp.read_text().strip() != PRICES_VERSION):
-        for stale in prices_dir(root).glob("realm=*/month=*/data.parquet"):
-            stale.unlink()
+    for realm in REALMS:
+        stamp = _stamp(root, realm)
+        if not stamp.exists() or stamp.read_text().strip() != PRICES_VERSIONS[realm]:
+            for stale in (prices_dir(root) / f"realm={realm}").glob("month=*/data.parquet"):
+                stale.unlink()
     con = duckdb.connect(config={"threads": INGEST_THREADS})
     con.execute("SET TimeZone = 'UTC'")
     try:
@@ -215,9 +273,9 @@ def ingest(root: Path, log: Callable[[str], None] | None = print) -> dict[str, i
                 if count and log:
                     log(f"[{realm}] {month_dir.name}: +{count} hours")
             added[realm] = total
-        if added:
+            stamp = _stamp(root, realm)
             stamp.parent.mkdir(parents=True, exist_ok=True)
-            stamp.write_text(PRICES_VERSION)
+            stamp.write_text(PRICES_VERSIONS[realm])
     finally:
         con.close()
     return added
