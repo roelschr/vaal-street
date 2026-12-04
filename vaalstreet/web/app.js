@@ -4,18 +4,41 @@ const $ = (sel, root = document) => root.querySelector(sel);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const state = {
   status: null, league: null, bridge: null, unit: localStorage.unit || 'chaos', share: +(localStorage.share || 0.1),
-  generation: -1, filters: { q: '', category: '', minValue: 1000, watched: false, kind: 'all', minMargin: 0.03, capital: localStorage.bankroll || '', goldBudget: localStorage.goldBudget || '', rankBy: 'profit' },
+  generation: -1, filters: { q: '', category: '', minValue: 1000, watched: false, capital: localStorage.bankroll || '', goldBudget: localStorage.goldBudget || '',
+    // The Flips page's choices stay as you left them, like the bankroll: which plans, the smallest margin, the ranking.
+    kind: ['chaos', 'divine', 'cross'].includes(localStorage.flipKind) ? localStorage.flipKind : 'all',
+    minMargin: +localStorage.flipMinMargin >= 0 && localStorage.flipMinMargin ? +localStorage.flipMinMargin : 0.03,
+    rankBy: ['gold', 'own'].includes(localStorage.flipRank) ? localStorage.flipRank : 'profit' },
   league_view: { horizon: 7, unit: 'divine' }, hideout: new URLSearchParams(location.search).has('hideout'),
 };
 // Series colours for charts that compare many lines; the tokens live in style.css.
 const palette = () => ['--s1', '--s2', '--s3', '--s4', '--s5', '--s6', '--s7', '--s8'].map(css);
 
 // ---------------------------------------------------------------- plumbing
+// The answers this window last got, by request. A redraw that asks the desk nothing new (prices in the
+// other currency, a table's other view) reads them again instead of asking: see `route`. They are kept
+// no longer than the page waits between two looks at the desk, and dropped as soon as this window
+// learns that something changed: it wrote, another window wrote, a new hour or practice hour came, or
+// the screen check recorded something. So a redraw from them never shows less than the page already did.
+const answers = new Map(), ANSWER_SECONDS = 20, ANSWERS_KEPT = 16;
+const NOT_KEPT = /^\/api\/(status|readings|hideout|stash_round|ratio|rehearsal|names)\b/;  // looks at the desk's state, and arithmetic
+const forget = () => answers.clear();
+let again = 0;  // the redraw (a turn of `route`) that may read `answers`
 async function api(path, body) {
+  if (!body && again) {
+    const kept = answers.get(path);
+    if (kept && performance.now() - kept.t < ANSWER_SECONDS * 1000) return kept.data;
+  }
   const opts = body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {};
   const res = await fetch(path, opts);
   const data = await res.json().catch(() => ({ error: res.statusText }));
   if (!res.ok) throw new Error(data.error || res.statusText);
+  // A hideout window says it is open every few seconds; that changes nothing a page shows.
+  if (body) { if (!path.startsWith('/api/hideout')) forget(); }
+  else if (!NOT_KEPT.test(path)) {
+    answers.delete(path); answers.set(path, { data, t: performance.now() });
+    if (answers.size > ANSWERS_KEPT) answers.delete(answers.keys().next().value);
+  }
   practiceFrom(data);
   // This window wrote to the ledger: it draws itself again, and tells the desk's other windows to look.
   // Only an answer to a write: the status the page reads also carries the count.
@@ -135,25 +158,52 @@ function showIcons() {
     .finally(() => { iconsTrying = false; });
 }
 
+// One redraw a frame, however fast the keys or the clicks come.
+const soon = fn => { let due = false; return () => { if (!due) { due = true; requestAnimationFrame(() => { due = false; fn(); }); } }; };
+// What you chose on a table (the column it is sorted by, how far "show more" went), by the table's name,
+// so that a redraw for a new hour, a recorded order, a search or another currency keeps it.
+const tableChoice = new Map();
+// A long table draws the rows a window shows first and the rest a frame later, so that a key typed into
+// a search box is answered at once. Not while the page is scrolled: a redraw must not move what you read.
+const FIRST_ROWS = 60;
 // A sortable table. cols: [{h, f(row)->html, s(row)->sortable value, l: left-aligned, title}]
-function table(cols, rows, { sort = null, desc = true, onRow = null, limit = 200, empty = 'Nothing to show.', dense = false } = {}) {
+// `id` names the table so that its sort and length are remembered (see tableChoice).
+function table(cols, rows, { sort = null, desc = true, onRow = null, limit = 200, empty = 'Nothing to show.', dense = false, id = null } = {}) {
   const wrap = document.createElement('div'); wrap.className = dense ? 'tw dense' : 'tw';
-  let shown = limit;
+  let shown = limit, data = rows, pass = 0;
+  const kept = id ? tableChoice.get(id) : null;
+  // A choice made on other columns (the table changed shape) is not this table's.
+  if (kept && cols[kept.sort]?.s && plain(cols[kept.sort].h) === kept.h) { sort = kept.sort; desc = kept.desc; }
+  if (kept) shown = Math.max(limit, kept.shown);
+  const keep = () => { if (id) tableChoice.set(id, { sort, desc, shown, h: sort == null ? null : plain(cols[sort].h) }); };
+  const body = (from, to) => data.slice(from, to).map((r, n) => `<tr class="${onRow ? 'click' : ''}" data-n="${from + n}">${cols.map(c => `<td class="${c.l ? 'l' : 'num'}">${c.f(r)}</td>`).join('')}</tr>`).join('');
   const render = () => {
-    const data = sort == null ? rows : [...rows].sort((a, b) => {
+    const turn = ++pass;
+    data = sort == null ? rows : [...rows].sort((a, b) => {
       const x = cols[sort].s(a), y = cols[sort].s(b);
       if (x == null) return 1; if (y == null) return -1;
       return (typeof x === 'string' ? x.localeCompare(y) : x - y) * (desc ? -1 : 1);
     });
     if (!data.length) { wrap.innerHTML = `<div class="empty">${empty}</div>`; return; }
+    const all = Math.min(shown, data.length), first = all > FIRST_ROWS && !(document.querySelector('#main')?.scrollTop > 0) ? FIRST_ROWS : all;
     wrap.innerHTML = `<table><thead><tr>${cols.map((c, i) => `<th class="${c.l ? 'l ' : ''}${c.s ? 'sort ' : ''}${i === sort ? 'sorted' : ''}" data-i="${i}" title="${esc(c.title || '')}">${c.h}${i === sort ? (desc ? ' ↓' : ' ↑') : ''}</th>`).join('')}</tr></thead>
-      <tbody>${data.slice(0, shown).map((r, n) => `<tr class="${onRow ? 'click' : ''}" data-n="${n}">${cols.map(c => `<td class="${c.l ? 'l' : 'num'}">${c.f(r)}</td>`).join('')}</tr>`).join('')}</tbody></table>
+      <tbody>${body(0, first)}</tbody></table>
       ${data.length > shown ? `<div class="empty"><button class="btn" data-more>Show ${Math.min(200, data.length - shown)} more (${data.length} in all)</button></div>` : ''}`;
-    wrap.querySelectorAll('th.sort').forEach(th => th.onclick = () => { const i = +th.dataset.i; if (sort === i) desc = !desc; else { sort = i; desc = true; } render(); });
-    if (onRow) wrap.querySelectorAll('tbody tr').forEach(tr => tr.onclick = e => { if (!e.target.closest('button,a,input')) onRow(data[+tr.dataset.n]); });
-    const more = wrap.querySelector('[data-more]'); if (more) more.onclick = () => { shown += 200; render(); };
     wrap.dispatchEvent(new CustomEvent('rendered'));
+    if (first < all) requestAnimationFrame(() => {
+      if (turn !== pass) return;  // drawn again meanwhile
+      wrap.querySelector('tbody').insertAdjacentHTML('beforeend', body(first, all));
+      wrap.dispatchEvent(new CustomEvent('rendered'));
+    });
   };
+  // One listener for the whole table: its rows come and go with every redraw.
+  wrap.addEventListener('click', e => {
+    const th = e.target.closest('th.sort');
+    if (th) { const i = +th.dataset.i; if (sort === i) desc = !desc; else { sort = i; desc = true; } keep(); render(); return; }
+    if (e.target.closest('[data-more]')) { shown += 200; keep(); render(); return; }
+    const tr = onRow && !e.target.closest('button,a,input') ? e.target.closest('tbody tr[data-n]') : null;
+    if (tr) onRow(data[+tr.dataset.n]);
+  });
   render();
   return wrap;
 }
@@ -258,10 +308,15 @@ function bridgeFlash(sm) {
   if (!sm || prev.key !== key || prev.v == null || sm.bridge == null || sm.bridge === prev.v) return '';
   return sm.bridge > prev.v ? 'flash-up' : 'flash-down';
 }
-function renderTop() {
-  const s = state.status, sync = s.sync, sm = state.summary, flash = bridgeFlash(sm);
+// The top bar is written only when what it shows changed. The page looks at the desk every 20 seconds,
+// and writing the bar each time closed the league list under the pointer and cut the Divine's flash short.
+// `idle` is that look, with nothing new to draw: it also leaves the bar alone while the league list has
+// the focus, since the minute that passed is no reason to close a list you are choosing from.
+let topShown = null;
+function renderTop(idle = false) {
+  const s = state.status, sync = s.sync, sm = state.summary, flashed = bridgeFlash(sm);
   const leagues = (s.leagues || []).filter(l => l.kind !== 'variant' || l.league === state.league).slice(0, 40);
-  $('#top').innerHTML = `
+  const bar = flash => `
     <select id="leagueSel" title="${state.practice ? 'Stop the practice to change league' : 'League'}" ${state.practice ? 'disabled' : ''}>${leagues.map(l => `<option value="${esc(l.league)}" ${l.league === state.league ? 'selected' : ''}>${esc(l.league)}${l.family ? ` · ${esc(familyWord(l.family))}` : ''}</option>`).join('')}</select>
     ${sm ? `<div class="stat orb" data-divfrac role="button" tabindex="0" title="Parts of a Divine in Chaos, and a converter"><i class="ci d big"></i><div><b${flash ? ` class="${flash}"` : ''}>${fmt(sm.bridge)}${CUR.c} ${pct(sm.bridge_change_24h)}</b><span>Divine Orb</span></div></div>
     <div class="stat" title="${sm.league_day == null ? 'The archive does not reach back to this league’s first hour.' : ''}"><b>Day ${sm.league_day ?? '–'}</b><span>of league</span></div>
@@ -271,10 +326,19 @@ function renderTop() {
     <div class="sync" title="${esc(sync.error || '')}"><span class="dot ${sync.error ? 'err' : sync.running ? 'busy' : ''}"></span>${esc(sync.error ? 'Sync failed' : sync.message)}</div>
     <div class="seg" id="unitSeg" title="Show prices in Chaos or Divine"><button class="${state.unit === 'chaos' ? 'on' : ''}" data-u="chaos" title="Prices in Chaos"><i class="ci c"></i><span class="kt">Chaos</span></button><button class="${state.unit === 'divine' ? 'on' : ''}" data-u="divine" title="Prices in Divine"><i class="ci d"></i><span class="kt">Divine</span></button></div>
     <button class="btn" id="hideoutBtn" title="Compact always-on-top view (H)">${BI.hideout}Hideout</button>`;
-  $('#leagueSel').onchange = async e => { state.league = e.target.value; await api('/api/league', { league: state.league }); state.summary = null; route(); };
-  $('#unitSeg').onclick = e => { const u = e.target.closest('[data-u]')?.dataset.u; if (u) { state.unit = localStorage.unit = u; route(); } };
-  $('#hideoutBtn').onclick = openHideout;
+  const now = bar('');  // without the flash, which is a moment and not a state
+  if (now !== topShown && !(idle && document.activeElement?.id === 'leagueSel')) {
+    topShown = now;
+    $('#top').innerHTML = bar(flashed);
+    bindTop();
+  }
   if ($('#dfrac') && !$('#dfrac').hidden) drawFractions();  // a new hour or practice step moves the Divine price
+}
+function bindTop() {
+  $('#leagueSel').onchange = async e => { state.league = e.target.value; await api('/api/league', { league: state.league }); state.summary = null; route(); };
+  // The other currency is the same answers shown differently: the page is drawn again from what it has.
+  $('#unitSeg').onclick = e => { const u = e.target.closest('[data-u]')?.dataset.u; if (u && u !== state.unit) { state.unit = localStorage.unit = u; route({ again: true }); } };
+  $('#hideoutBtn').onclick = openHideout;
 }
 
 // ------------------------------------------------------- parts of a Divine
@@ -329,8 +393,20 @@ async function loadDesk() {
   return d;
 }
 
+// A part of a page that fills in when its answer comes. In its first seconds after a start the desk is
+// still working out the plans, the round trips and the league figures; a page then opens on what is
+// ready and says, where the answer will go, what it is waiting for.
+function later(place, promise, draw, waiting) {
+  place.className = 'empty wait'; place.textContent = waiting;
+  promise.then(v => place.replaceWith(...[draw(v)].flat().filter(Boolean))).catch(err => { place.className = 'empty'; place.textContent = err.message; });
+}
 async function viewDesk(main) {
-  const [d, f, a, lg] = await Promise.all([loadDesk(), api(withLeague('/api/flips', { share: state.share, limit: 40, ...bankQuery() })), api(withLeague('/api/arbitrage', { share: state.share, ...bankQuery() })), api(withLeague('/api/league', { horizon: 7, unit: 'divine' }))]);
+  const asked = [api(withLeague('/api/flips', { share: state.share, limit: 40, ...bankQuery() })), api(withLeague('/api/arbitrage', { share: state.share, ...bankQuery() })), api(withLeague('/api/league', { horizon: 7, unit: 'divine' }))];
+  for (const p of asked) p.catch(() => {});  // each failure is shown where its answer would go
+  const d = await loadDesk();
+  // The four answers usually come together; the others get a moment before the page opens without them.
+  await Promise.race([Promise.allSettled(asked), new Promise(done => setTimeout(done, 150))]);
+  const [flipsAsked, setsAsked, leagueAsked] = asked;
   renderTop();
   const s = d.summary, liquid = d.market.filter(r => r.value_24h > 20000 && r.active > 0.8 && r.change_24h != null);
   const movers = [...liquid].sort((x, y) => y.change_24h - x.change_24h);
@@ -345,24 +421,24 @@ async function viewDesk(main) {
       <div class="kpi"><span>Latest hour</span><b>${ago(s.as_of + 3600)}</b></div>
     </div><div class="grid" id="g"></div>`;
   const g = $('#g', main);
+  const place = () => document.createElement('div');
 
   const flips = panel(+state.filters.capital > 0 ? `Best flips for ${fmt(+state.filters.capital)}${CUR.c}` : 'Best flips right now', 'c7', '<a href="#/flips">All flips →</a>');
-  flips.append(table([
+  later(flips.appendChild(place()), flipsAsked, f => table([
     { h: 'Item', l: 1, f: r => itemCell(r, `${marketTag(r.kind)}${flipWarn(r)}`) },
     { h: 'Buy order', f: r => order(r.buy_order, true), title: 'Currency you pay, for how many items' },
     { h: 'Sell order', f: r => order(r.sell_order, false), title: 'Items you give, for how much currency' },
     { h: 'Margin', f: r => pct(r.margin) },
     { h: 'Est. / hour', f: r => money(r.profit_per_hour) },
-  ], f.flips.slice(0, 8), { onRow: r => openItem(r.id), empty: 'No market is liquid enough for a plan yet.' }));
+  ], f.flips.slice(0, 8), { onRow: r => openItem(r.id), empty: 'No market is liquid enough for a plan yet.' }), 'Working out this hour’s flip plans…');
   g.append(flips);
 
   const sets = panel(+state.filters.capital > 0 ? `Conversions within ${fmt(+state.filters.capital)}${CUR.c}` : 'Sets worth completing', 'c5', '<a href="#/arbitrage">All conversions →</a>');
-  sets.append(table([
+  later(sets.appendChild(place()), setsAsked, a => table([
     { h: 'Set', l: 1, f: r => itemCell(r, `${r.need} → ${r.gives} ${esc(r.reward)}`) },
     { h: 'Cost', f: r => money(r.cost) }, { h: 'Worth', f: r => money(r.proceeds) }, { h: 'Margin', f: r => pct(r.margin) },
-  ], a.conversions.filter(r => r.margin > 0.02 && (r.value_24h || 0) >= 2000 && (r.reward_value_24h ?? Infinity) >= 2000 && (!(+state.filters.capital > 0) || r.cost <= +state.filters.capital)).sort((x, y) => (+state.filters.capital > 0 ? y.margin - x.margin : y.profit_per_hour - x.profit_per_hour)).slice(0, 8), { onRow: r => openItem(r.id), empty: 'No set is currently cheaper than its reward.' }));
+  ], a.conversions.filter(r => r.margin > 0.02 && (r.value_24h || 0) >= 2000 && (r.reward_value_24h ?? Infinity) >= 2000 && (!(+state.filters.capital > 0) || r.cost <= +state.filters.capital)).sort((x, y) => (+state.filters.capital > 0 ? y.margin - x.margin : y.profit_per_hour - x.profit_per_hour)).slice(0, 8), { onRow: r => openItem(r.id), empty: 'No set is currently cheaper than its reward.' }), 'Working out this hour’s conversions…');
   g.append(sets);
-
   const mv = (title, rows) => {
     const p = panel(title, 'c4');
     p.append(table([{ h: 'Item', l: 1, f: r => itemCell(r) }, { h: 'Price', f: r => money(r.price) }, { h: '24h', f: r => pct(r.change_24h) }], rows, { onRow: r => openItem(r.id) }));
@@ -376,8 +452,10 @@ async function viewDesk(main) {
     { onRow: r => openItem(r.id), empty: 'Star an item in Markets to pin it here and in Hideout mode.' }));
   g.append(w);
 
-  const pb = lg.playbook.items.filter(r => r.traded_now && (r.value_now || 0) >= 5000);
-  if (pb.length && !lg.truncated) {
+  // What past leagues did from this day on: two more panels, added when the league figures are there.
+  leagueAsked.then(lg => {
+    const pb = lg.playbook.items.filter(r => r.traded_now && (r.value_now || 0) >= 5000);
+    if (!pb.length || lg.truncated) return;
     const cols = [
       { h: 'Item', l: 1, f: r => itemCell(r) },
       { h: 'Typical move', f: r => pct(r.median, 0), title: 'Median over the next 7 days in past leagues, priced in Divine' },
@@ -388,7 +466,7 @@ async function viewDesk(main) {
     up.append(table(cols, pb.filter(r => r.median > 0).slice(0, 6), { onRow: r => openItem(r.id) }));
     down.append(table(cols, pb.filter(r => r.median < 0).reverse().slice(0, 6), { onRow: r => openItem(r.id) }));
     g.append(up, down);
-  }
+  }, err => g.insertAdjacentHTML('beforeend', `<div class="empty c12">Past leagues: ${esc(err.message)}</div>`));
 }
 
 async function viewMarkets(main) {
@@ -426,7 +504,7 @@ async function viewMarkets(main) {
       { h: 'Traded 24h', f: r => money(r.value_24h), s: r => r.value_24h },
       { h: 'Bids vs offers', f: r => r.imbalance == null ? '–' : `<span class="meter" title="${r.imbalance > 0 ? 'More Chaos bidding than items offered' : 'More items offered than Chaos bidding'}"><i style="left:${r.imbalance > 0 ? 50 : 50 + r.imbalance * 50}%;width:${Math.abs(r.imbalance) * 50}%;background:var(--${r.imbalance > 0 ? 'up' : 'down'})"></i></span>`, s: r => r.imbalance, title: 'Resting Chaos bids against resting item offers' },
       { h: '3 days', f: r => spark(r.spark, r.change_24h >= 0 ? 'var(--up)' : 'var(--down)') },
-    ], rows, { sort: 8, onRow: r => openItem(r.id), empty: 'No item matches these filters.' });
+    ], rows, { id: 'markets', sort: 8, onRow: r => openItem(r.id), empty: 'No item matches these filters.' });
     t.addEventListener('click', async e => {
       const b = e.target.closest('[data-watch]'); if (!b) return;
       const row = d.market.find(r => r.id === b.dataset.watch); row.watched = !row.watched; b.classList.toggle('on', row.watched); if (row.watched) { b.classList.add('pop'); b.onanimationend = () => b.classList.remove('pop'); }
@@ -434,7 +512,8 @@ async function viewMarkets(main) {
     });
     $('#tbl', main).replaceChildren(t);
   };
-  $('#q', main).oninput = e => { f.q = e.target.value; draw(); };
+  const drawSoon = soon(draw);
+  $('#q', main).oninput = e => { f.q = e.target.value; drawSoon(); };
   $('#cat', main).onchange = e => { f.category = e.target.value; draw(); };
   $('#minv', main).onchange = e => { f.minValue = +e.target.value || 0; draw(); };
   $('#wonly', main).onchange = e => { f.watched = e.target.checked; draw(); };
@@ -520,10 +599,14 @@ async function viewFlips(main) {
       <label class="f">Rank by<select id="rank">${[['profit', 'Est. / hour'], ['gold', 'Chaos per 1,000 Gold'], ['own', 'Per hour of your time']].map(([k, l]) => `<option value="${k}" ${f.rankBy === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
       <label class="f">Search<input type="search" id="q" value="${esc(f.q)}" placeholder="Item name"></label>
     </div><div id="plan"></div><section class="panel" id="tbl"></section>`;
+  const cols = flipCols(d.orders);
+  // The search changes the table alone, so only the table is drawn again while you type.
   const draw = () => {
     const q = f.q.toLowerCase();
     const rows = d.flips.filter(r => (f.kind === 'all' || r.kind === f.kind) && (!q || r.name.toLowerCase().includes(q)));
-    $('#tbl', main).replaceChildren(table(flipCols(d.orders), rows, { sort: RANK[f.rankBy] ?? RANK.profit, onRow: r => openItem(r.id), empty: 'No plan clears these filters.', dense: true }));
+    $('#tbl', main).replaceChildren(table(cols, rows, { id: 'flips', sort: RANK[f.rankBy] ?? RANK.profit, onRow: r => openItem(r.id), empty: 'No plan clears these filters.', dense: true }));
+  };
+  const drawPlan = () => {
     // The session plan is built in Python (desk.session_plan) from the same plans, before the search filter.
     const bank = +f.capital, host = $('#plan', main), sp = d.session;
     host.replaceChildren();
@@ -557,19 +640,22 @@ async function viewFlips(main) {
     if (sp.gold_unknown.length) p.insertAdjacentHTML('beforeend', `<div class="body"><p class="note" style="margin:0"><b>Gold unknown, left out:</b> ${sp.gold_unknown.map(r => esc(r.name)).join(', ')}. Record an order’s Gold in the Ledger, or enter an assumed fee, to include them.</p></div>`);
     host.append(p);
   };
-  // The session plan is built on the server for one kind of plan, so a new kind asks again.
-  $('#kind', main).onclick = e => { const k = e.target.dataset.k; if (k) { f.kind = k; route(); } };
+  // The session plan is built on the server for one kind of plan, so a new kind asks again
+  // (or reads the answer again, when you go back to a kind you looked at a moment ago).
+  $('#kind', main).onclick = e => { const k = e.target.dataset.k; if (k && k !== f.kind) { f.kind = localStorage.flipKind = k; route({ again: true }); } };
   $('#gb', main).onchange = e => { f.goldBudget = localStorage.goldBudget = e.target.value; route(); };
-  $('#rank', main).onchange = e => { f.rankBy = e.target.value; draw(); };
+  // A ranking chosen here wins over a column you clicked before.
+  $('#rank', main).onchange = e => { f.rankBy = localStorage.flipRank = e.target.value; tableChoice.delete('flips'); draw(); };
   const setting = (key, value) => api('/api/settings', { [key]: value }).then(route, err => toast(err.message, true));
   $('#fee', main).onchange = e => setting('assumed_gold_fee', e.target.value);
   $('#mpo', main).onchange = e => setting('minutes_per_order', e.target.value || 1);
   $('#share', main).oninput = e => { $('#shareL', main).textContent = plainPct(+e.target.value); };
   $('#share', main).onchange = e => { state.share = +e.target.value; localStorage.share = state.share; route(); };
-  $('#mm', main).onchange = e => { f.minMargin = (+e.target.value || 0) / 100; route(); };
+  $('#mm', main).onchange = e => { f.minMargin = localStorage.flipMinMargin = (+e.target.value || 0) / 100; route(); };
   $('#cap', main).onchange = e => { f.capital = localStorage.bankroll = e.target.value; route(); };
-  $('#q', main).oninput = e => { f.q = e.target.value; draw(); };
-  draw();
+  const drawSoon = soon(draw);
+  $('#q', main).oninput = e => { f.q = e.target.value; drawSoon(); };
+  draw(); drawPlan();
 }
 
 const HOW = { set: 'Card set', vendor: 'Vendor 3-for-1', stack: 'Full stack', yours: 'Your recipe' };
@@ -946,7 +1032,7 @@ async function viewLeague(main) {
   const keep = new Set([d.league, ...past]);
   const curves = v.allLeagues ? d.divine : Object.fromEntries(Object.entries(d.divine).filter(([name]) => keep.has(name)));
   $('#lg', dv).innerHTML = leagueChart($('#dvc', dv), curves, d.league, 'price', x => fmt(x) + ' c');
-  $('#dvf', dv).onclick = e => { const f = e.target.dataset.f; if (f) { v.allLeagues = f === 'all'; route(); } };
+  $('#dvf', dv).onclick = e => { const f = e.target.dataset.f; if (f) { v.allLeagues = f === 'all'; route({ again: true }); } };
 
   const moneyU = x => x == null ? '–' : v.unit === 'divine' ? `${fmt(x)}${CUR.d}` : `${fmt(x)}${CUR.c}`;
   const controls = `<div class="seg" id="hz">${[3, 7, 14, 30].map(h => `<button data-h="${h}" class="${v.horizon === h ? 'on' : ''}">${h} days</button>`).join('')}</div>
@@ -980,8 +1066,8 @@ async function viewLeague(main) {
   cheap.append(table(stCols, st.filter(r => r.vs_typical < 0), { onRow: r => openItem(r.id), limit: 20, empty: 'No earlier league to compare with yet.' }));
   rich.append(table(stCols, st.filter(r => r.vs_typical > 0).reverse(), { onRow: r => openItem(r.id), limit: 20, empty: 'No earlier league to compare with yet.' }));
   g.append(cheap, rich);
-  $('#hz', main).onclick = e => { const h = +e.target.dataset.h; if (h) { v.horizon = h; route(); } };
-  $('#lu', main).onclick = e => { const u = e.target.dataset.u; if (u) { v.unit = u; route(); } };
+  $('#hz', main).onclick = e => { const h = +e.target.dataset.h; if (h) { v.horizon = h; route({ again: true }); } };
+  $('#lu', main).onclick = e => { const u = e.target.dataset.u; if (u) { v.unit = u; route({ again: true }); } };
   g.prepend(rehearsePanel());
   await leagueExtras(g, d);
 }
@@ -1367,7 +1453,7 @@ async function viewStash(main) {
     if (!sp.isConnected) return clearInterval(timer);
     if (looking) return;
     looking = true;
-    try { const r = await api(withLeague('/api/stash_round')); if (r.key !== d.round.key) await refresh(); }
+    try { const r = await api(withLeague('/api/stash_round')); if (r.key !== d.round.key) { forget(); await refresh(); } }
     catch { /* the next look tries again */ } finally { looking = false; }
   }, 3000);
 
@@ -1390,7 +1476,7 @@ function wealthPanel(snaps) {
     <li>A gold dot marks a snapshot that carried lines over not recounted: their units may be old.</li></ul>
     <p>Tick two snapshots in the table to see what changed between them.</p>`);
   const out = document.createElement('div'); out.className = 'body'; p.append(out);
-  $('#wrange', p).onclick = e => { const h = e.target.dataset.h; if (h != null) { store('wealthRange', h); route(); } };
+  $('#wrange', p).onclick = e => { const h = e.target.dataset.h; if (h != null) { store('wealthRange', h); route({ again: true }); } };
   if (snaps.paused) {
     out.innerHTML = '<p class="note" style="margin:0">Snapshots pause while you practise: practice has no wealth of yours to chart. They are back when you stop.</p>';
     return p;
@@ -1744,7 +1830,7 @@ async function viewLedger(main) {
     $('#rform', main).scrollIntoView({ block: 'start', behavior: 'smooth' });
     (fromOrder ? f.price : f.units).focus();
   };
-  $('[data-cancel]', form).onclick = () => route();
+  $('[data-cancel]', form).onclick = () => route({ again: true });
   form.onsubmit = async e => {
     e.preventDefault();
     if (form.dataset.busy) return;  // a second Enter while the first is on its way must not record twice
@@ -1899,12 +1985,17 @@ async function viewLedger(main) {
 }
 
 // ------------------------------------------------------------------ drawer
+let itemTurn = 0;
 async function openItem(id, hours = 168) {
-  const drawer = $('#drawer');
-  drawer.hidden = false; drawer.innerHTML = '<div class="empty">Loading…</div>';
+  const drawer = $('#drawer'), turn = ++itemTurn;
+  // The same item over another range keeps its panel on screen until the new one is ready.
+  const same = !drawer.hidden && drawer.dataset.item === id && drawer.childElementCount > 1;
+  drawer.hidden = false;
+  if (!same) drawer.innerHTML = '<div class="empty">Loading…</div>';
   let d, curve;
   try { [d, curve] = await Promise.all([api(withLeague('/api/item', { id, hours, share: state.share })), api(`/api/curve?id=${encodeURIComponent(id)}`)]); }
-  catch (err) { drawer.innerHTML = `<div class="empty">${esc(err.message)}</div>`; return; }
+  catch (err) { if (turn === itemTurn) drawer.innerHTML = `<div class="empty">${esc(err.message)}</div>`; return; }
+  if (turn !== itemTurn || drawer.hidden) return;  // another item was opened, or the panel closed, while this one loaded
   const s = d.series, row = (state.market || []).find(r => r.id === s.id) || {};
   drawer.dataset.item = s.id;  // so a recorded order knows whether this panel shows its item
   const div = state.unit === 'divine', conv = (arr) => arr.map((v, i) => v == null ? null : div ? v / s.bridge[i] : v);
@@ -1949,7 +2040,7 @@ async function openItem(id, hours = 168) {
   $('#rg', drawer).onclick = e => { const h = +e.target.dataset.h; if (h) openItem(id, h); };
   $('#watchBtn', drawer).onclick = async () => { row.watched = !row.watched; await api('/api/watch', { league: state.league, item: s.id, on: row.watched }); $('#watchBtn', drawer).textContent = row.watched ? '★ Watching' : '☆ Watch'; };
 }
-function closeDrawer() { $('#drawer').hidden = true; $('#drawer').innerHTML = ''; }
+function closeDrawer() { itemTurn++; $('#drawer').hidden = true; $('#drawer').innerHTML = ''; delete $('#drawer').dataset.item; }
 
 // ------------------------------------------------------------- ratio helper
 // The ratio helper: a price per item in, the whole-number ratio to type out. The rounding is the
@@ -2144,6 +2235,7 @@ function practiceFrom(data) {
   const b = data.rehearsal || (data.running === true && data.hour ? data : null);
   const was = state.practice;
   state.practice = b || null;
+  if (!b !== !was || (b && was && b.hour !== was.hour)) forget();  // another market, or another hour of it
   if (b && !was) { state.league = b.league; state.summary = null; }
   // Back to live: forget the practice league and let the server's live default fill it in again.
   if (!b && was) { state.league = null; state.summary = null; }
@@ -2261,6 +2353,7 @@ async function watchScreen() {
     // The first look only learns where the list stands; a desk started again counts from zero.
     const fresh = screenNews.last == null || d.last < screenNews.last ? [] : d.readings;
     screenNews.last = d.last; screenNews.warning = d.screen?.warning || null; screenNews.hideout = !!d.hideout;
+    if (fresh.length) forget();  // an order was recorded or a stack counted: what this window holds is old
     for (const r of fresh) {
       if (r.ok || !state.hideout) toast(r.message, !r.ok);
       screenNews.failed = r.ok ? null : r;
@@ -2371,26 +2464,56 @@ async function openHideout() {
 // ------------------------------------------------------------------- router
 const VIEWS = { desk: viewDesk, markets: viewMarkets, flips: viewFlips, arbitrage: viewArbitrage, league: viewLeague, ledger: viewLedger, stash: viewStash };
 let routing = 0;
-async function route() {
+// Draw the page the address names. Each draw is a turn. A turn draws into an element that is not on the
+// page yet, and takes the place of what is shown only if no newer turn began meanwhile: a slow answer
+// for a page you already left can then never cover the page you went to, and what you see stays
+// whole, and usable, until the next page is ready. `again` says the draw asks the desk nothing new, so
+// answers this window already has are read again (see `answers`); `top` opens the page at its top.
+async function route(opts) {
+  const reuse = opts?.again === true, toTop = opts?.top === true;
   if (practiceStale) { practiceStale = false; drawPractice(); }
-  if (aboutFrom && $('#main').contains(aboutFrom)) closeAbout();  // its button is about to be drawn again
-  const main = $('#main'), turn = ++routing;
+  const turn = ++routing;
+  again = reuse ? turn : 0;
   if (!state.status?.ready) {
+    const main = $('#main');
+    document.body.classList.remove('busy');
     main.classList.remove('enter');  // this message is redrawn on every poll; it should not fade in each time
     const s = state.status;
     main.innerHTML = `<div class="empty"><h1 style="margin-bottom:8px">Fetching market history</h1>${esc(s?.sync?.error || s?.sync?.message || 'Starting…')}<br><span class="dim">The first sync downloads the last two weeks of exchange hours. This takes a few minutes.</span></div>`;
     return;
   }
-  if (state.hideout) { main.classList.remove('enter'); document.body.classList.add('hideout'); try { await viewHideout(main); } catch (err) { main.innerHTML = `<div class="empty">${esc(err.message)}</div>`; } return; }
-  if (!tourSeen() && !$('#tour')) openTour();  // first visit, once the desk has data to show
-  const page = (location.hash.replace('#/', '') || 'desk').split('?')[0];
-  const view = VIEWS[page] || viewDesk;
-  renderNav(VIEWS[page] ? page : 'desk');
-  const scroll = main.scrollTop;
-  try { await view(main); if (turn === routing) main.scrollTop = scroll; }
-  catch (err) { if (turn === routing) main.innerHTML = `<div class="empty">${esc(err.message)}</div>`; }
+  let view = viewHideout;
+  if (state.hideout) { $('#main').classList.remove('enter'); document.body.classList.add('hideout'); }
+  else {
+    if (!tourSeen() && !$('#tour')) openTour();  // first visit, once the desk has data to show
+    const page = (location.hash.replace('#/', '') || 'desk').split('?')[0];
+    view = VIEWS[page] || viewDesk;
+    renderNav(VIEWS[page] ? page : 'desk');
+  }
+  const stage = $('#main').cloneNode(false);
+  // Say that the desk is working only when it takes long enough to wonder.
+  const slow = setTimeout(() => { if (turn === routing) document.body.classList.add('busy'); }, 250);
+  try { await view(stage); }
+  catch (err) { stage.innerHTML = `<div class="empty">${esc(err.message)}</div>`; }
+  clearTimeout(slow);
+  if (again === turn) again = 0;
+  if (turn !== routing) return;  // a newer turn is on its way: this one is never shown
+  document.body.classList.remove('busy');
+  const shown = $('#main'), scroll = toTop ? 0 : shown.scrollTop, at = document.activeElement;
+  if (aboutFrom && shown.contains(aboutFrom)) closeAbout();  // its button is about to be replaced
+  // The field you were in is drawn again; stay in it (a change of the bankroll redraws the page while you tab on).
+  const field = at && at.id && shown.contains(at) && at.matches('input,select,textarea') ? at.id : null;
+  stage.className = shown.className;
+  shown.replaceWith(stage);
+  stage.scrollTop = scroll;
+  const back = field && stage.querySelector('#' + CSS.escape(field));
+  if (back) {
+    back.focus({ preventScroll: true });
+    try { back.setSelectionRange(at.selectionStart, at.selectionEnd); } catch { /* a field with no caret: a list, a number */ }
+  }
+  drawScreenNotes();  // the page's own lines about the screen check were drawn before it was on the page
   // Elements made while "enter" is on play their entrance; drop it once this page has had time to.
-  if (turn === routing && main.classList.contains('enter')) setTimeout(() => { if (turn === routing) main.classList.remove('enter'); }, 700);
+  if (stage.classList.contains('enter')) setTimeout(() => { if (turn === routing) stage.classList.remove('enter'); }, 700);
 }
 async function poll(first) {
   try {
@@ -2406,8 +2529,9 @@ async function poll(first) {
     const typing = wrote && (!!$('form.pend') || field);
     if (!typing) state.writes = s.writes;
     state.status = s; state.league ||= s.league; state.generation = s.generation;
+    if (changed || wrote) forget();
     if (changed) showIcons();
-    if (first || changed || (wrote && !typing)) await route(); else if (!state.hideout && state.summary) renderTop();
+    if (first || changed || (wrote && !typing)) await route(); else if (!state.hideout && state.summary) renderTop(true);
     else if (!s.ready) route();
   } catch (err) { if (first) $('#main').innerHTML = `<div class="empty">${esc(err.message)}</div>`; }
 }
@@ -2419,7 +2543,7 @@ function enterPage() {
   main.classList.add('enter');
   for (const a of main.getAnimations({ subtree: true })) if (a.animationName === 'rise' || a.animationName === 'fade') a.finish();
 }
-window.addEventListener('hashchange', () => { closeDrawer(); $('#main').scrollTop = 0; if (!state.hideout) enterPage(); route(); });
+window.addEventListener('hashchange', () => { closeDrawer(); if (!state.hideout) enterPage(); route({ top: true }); });
 window.addEventListener('keydown', e => {
   // An open explanation closes first, and alone: the item panel or the form under it stays.
   if (e.key === 'Escape' && aboutOpen()) { e.preventDefault(); closeAbout(true); return; }
@@ -2436,4 +2560,4 @@ poll(true);
 setInterval(poll, 20000);
 watchScreen();
 setInterval(watchScreen, SCREEN_LOOK_MS);
-if (windows) windows.onmessage = () => poll();
+if (windows) windows.onmessage = () => { forget(); poll(); };
