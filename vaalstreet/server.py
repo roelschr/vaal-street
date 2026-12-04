@@ -36,6 +36,9 @@ HOUR = 3600
 PASTE_LIMIT = 200_000  # characters in a pasted stash list: thousands of lines, and far under the request limit
 READINGS_KEPT = 10  # what came of the screen check's last presses, kept in memory only
 ICON_RETRY_SECONDS = 7 * 86400  # a picture the icon address does not have is asked for again after a week
+ICON_TIMEOUT = 4  # seconds to wait for a picture: a browser has few connections to the desk, shared with its questions
+ICON_REST_SECONDS = 300  # an icon address that failed in any way but "no such picture" is left alone this long
+ICON_BYTES = 1_000_000  # a picture is a few thousand bytes; anything near this is not one
 SCREEN_STATES = ("waiting", "listening", "reading", "off")  # what the screen check says of itself
 SCREEN_QUIET_SECONDS = 90  # it says so every 20 seconds; silent for this long, it is taken to be gone
 SCREEN_WAIT_WARN_SECONDS = 600  # a first download takes minutes; waiting for market data longer is not normal
@@ -81,6 +84,9 @@ class App:
         self.ninja_base_url = ninja_base_url
         self.fees_urls = dict(fees.URLS) | {DEFAULT: fees_url}
         self._fees_wait: dict[str, float] = {}
+        self._icon_rest: dict[str, float] = {}  # icon host -> when it may be asked again; memory only
+        self._icon_guard = threading.Lock()
+        self._icon_turns: dict[Path, threading.Lock] = {}  # one request at a time for one picture
         self._ninja: ninja.Ninja | None = None
         # Kept apart from sync_state: a poe.ninja failure must not hold up the exchange sync.
         self.ninja_state = {"last_run": None, "league_id": None, "types": [], "errors": []}
@@ -1548,32 +1554,67 @@ class App:
         art = (items.load(self.root, realm).get(item_id) or {}).get("art")
         if not art:
             return None
-        path = icons_dir(self.root) / (art.replace("/", "_") + ".png")
-        if path.exists():
-            return path.read_bytes()
-        # A picture the address does not have is not asked for again for a week. The address serves
-        # the art PoE 1 has: of 16 much-traded PoE 2 items tried in December 2026 it had 4, and a page
-        # draws hundreds of rows, each of which would ask again at every draw.
-        absent = path.with_suffix(".none")
+        # Each game has its own address and its own folder (`items.ICON_URLS`, `paths.icons_dir`). The
+        # file is named like the address, so that it says what kind of picture it holds.
+        url = items.ICON_URLS[realm].format(art=urllib.parse.quote(art))
+        address = urllib.parse.urlsplit(url)
+        path = icons_dir(self.root, realm) / (art.replace("/", "_") + Path(address.path).suffix)
         try:
-            if time.time() - absent.stat().st_mtime < ICON_RETRY_SECONDS:
+            return path.read_bytes()  # kept for good, and read without waiting for any request below
+        except OSError:
+            pass
+        # Many items share one picture (every level of an uncut gem), and a page that shows them asks
+        # for each at the same moment under its own address. One of them asks the picture's address;
+        # the others wait for it and read what it kept, or learn what it learnt.
+        with self._icon_guard:
+            turn = self._icon_turns.setdefault(path, threading.Lock())
+        with turn:
+            return self._ask_icon(url, address.netloc, path)
+
+    def _ask_icon(self, url: str, host: str, path: Path) -> bytes | None:
+        """Ask a picture's address for it and keep it at `path`. One caller at a time per picture."""
+        try:
+            return path.read_bytes()  # kept by the request this one waited for
+        except OSError:
+            pass
+        # A picture the address does not have is not asked for again for a week: a page draws hundreds
+        # of rows, each of which would ask again at every draw.
+        absent, now = path.with_suffix(".none"), time.time()
+        try:
+            if now - absent.stat().st_mtime < ICON_RETRY_SECONDS:
                 return None
         except OSError:
             pass
+        # An address that failed in any other way is left alone for some minutes, and nothing is
+        # written: it is slow, down, or asking for fewer requests. The wait is short for the same
+        # reason. A browser keeps about six connections to the desk, and a picture that hangs on one
+        # of them holds up the page's own questions.
+        if now < self._icon_rest.get(host, 0.0):
+            return None
         try:
-            request = urllib.request.Request(items.ICON_URL.format(art=urllib.parse.quote(art)),
-                                             headers={"User-Agent": archive.user_agent()})
-            with urllib.request.urlopen(request, timeout=10) as response:
-                data = response.read()
+            request = urllib.request.Request(url, headers={"User-Agent": archive.user_agent()})
+            with urllib.request.urlopen(request, timeout=ICON_TIMEOUT) as response:
+                data = response.read(ICON_BYTES + 1)
         except urllib.error.HTTPError as err:
-            if err.code == 404:  # said by the address itself; a failure to reach it is tried again
+            if err.code == 404:  # said by the address itself
                 path.parent.mkdir(parents=True, exist_ok=True)
                 absent.write_bytes(b"")
+            else:
+                self._icon_rest[host] = time.time() + ICON_REST_SECONDS
             return None
         except Exception:
+            self._icon_rest[host] = time.time() + ICON_REST_SECONDS
             return None
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
+        if len(data) > ICON_BYTES or items.picture_type(data) is None:
+            self._icon_rest[host] = time.time() + ICON_REST_SECONDS  # a page of text, not a picture
+            return None
+        part = path.with_name(path.name + ".part")
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            part.write_bytes(data)
+            part.replace(path)  # whole or not there: another request may be reading the folder
+        except OSError:
+            part.unlink(missing_ok=True)  # shown now, asked for again at the next draw
         return data
 
 
@@ -1712,7 +1753,7 @@ def make_handler(app: App):
             elif url.path == "/icon":
                 data = app.icon(q.get("id", ""), q.get("game"))
                 if data:
-                    self._send(200, data, "image/png", "max-age=604800")
+                    self._send(200, data, items.picture_type(data) or "image/png", "max-age=604800")
                 else:
                     self._send(404, b"", "text/plain")
             else:

@@ -43,8 +43,11 @@ def fees_page(root: Path, realm: str) -> Path:
     return root / "fees" / f"{realm}.html.gz"
 
 
-def icons_dir(root: Path) -> Path:
-    return root / "icons"
+def icons_dir(root: Path, realm: str = "poe1") -> Path:
+    """Item pictures, kept for good once fetched. PoE 1's are in the folder itself, where they always
+    were. PoE 2's are in a folder of their own: the two games draw different pictures under one art
+    path, and each game's come from an address of its own (`items.ICON_URLS`)."""
+    return root / "icons" if realm == "poe1" else root / "icons" / realm
 
 
 def ledger_file(root: Path, realm: str = "poe1") -> Path:
