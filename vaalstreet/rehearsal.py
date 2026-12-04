@@ -27,6 +27,7 @@ import numpy as np
 
 from vaalstreet import db
 from vaalstreet.desk import Desk, _num
+from vaalstreet.games import game as game_of
 from vaalstreet.leagues import LeagueBook
 from vaalstreet.ledger import Ledger
 
@@ -94,7 +95,7 @@ class Rehearsal:
         path = ledger_path or root / PRACTICE_FILE
         path.unlink(missing_ok=True)  # every rehearsal starts with an empty practice ledger
         # Stamped inside the hour just published, so fills line up with the hour's volume.
-        self.ledger = Ledger(path.parent, path=path, clock=lambda: self.hour + HOUR - 1)
+        self.ledger = Ledger(path.parent, path=path, clock=lambda: self.hour + HOUR - 1, game=game_of(realm))
         # What a Divine was worth at the start, in the currency the practice ledger counts in.
         self.start_bridge = self.desk().store_rate
 
