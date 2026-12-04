@@ -197,14 +197,22 @@ def test_the_ledger_page_keeps_an_order_posted_at_what_buyers_pay(twin_root, tmp
     release = app.on("poe2")
     try:
         app.ledger = Ledger(tmp_path, game=POE2)
+        end = app.desk(TWIN).as_of + HOUR
         shard = app.ledger.add_order(TWIN, SHARD, "sell", "exalted", 29, 1, 100)
         rune = app.ledger.add_order(TWIN, RUNE, "sell", "exalted", 11, 1, 100)
+        # Posted ten hours ago, under every hour's average since: each hour's whole volume "traded through".
+        old_shard = app.ledger.add_order(TWIN, SHARD, "sell", "exalted", 4, 1, 100, t=end - 10 * HOUR)
+        old_rune = app.ledger.add_order(TWIN, RUNE, "sell", "exalted", 9, 1, 100, t=end - 10 * HOUR)
         rows = {o["id"]: o for o in app.api_ledger({"league": TWIN})["orders"]}
     finally:
         release()
     assert rows[shard]["advice"] == "keep" and rows[shard]["suggest"] is None and rows[shard]["reason"].startswith(SAID)
     # The rune's Exalted market has one price: its order is judged as it always was.
     assert "two prices" not in rows[rune]["reason"]
+    # A fill is proposed from hours whose average passed the order's price. In a market with two prices
+    # the average is a mix, so the desk proposes nothing there; the rune's order gets its proposal.
+    assert rows[old_shard]["proposed_fill"] is None and "traded_through" not in rows[old_shard]
+    assert rows[old_rune]["traded_through"] == pytest.approx(10 * 5000) and rows[old_rune]["proposed_fill"] == 100
 
 
 def test_the_stash_sell_plan_says_what_buyers_pay(twin, con, archive_root):
@@ -213,11 +221,16 @@ def test_the_stash_sell_plan_says_what_buyers_pay(twin, con, archive_root):
     (row,) = check.stash_plan(twin, {SHARD: 40})["rows"]
     assert row["exalted"]["traded"] == {"low": 3.0, "high": 30.0, "two_prices": True}
     assert row["divine"]["traded"]["two_prices"] is False
+    # The line names the market with two prices whichever market it recommends.
+    assert row["two_prices"] == (f"{SAID} A sell order here is read off hourly averages, which mix the two, "
+                                 "so it can ask far less than buyers pay.")
+    (rune,) = check.stash_plan(twin, {RUNE: 40})["rows"]
+    assert rune["two_prices"] is None
     # PoE 1's sell plan has no such field.
     desk = Desk.build(con, NEW, root=archive_root)
     item = next(p["id"] for p in desk.flips(min_margin=0.0))
     (row,) = check.stash_plan(desk, {item: 40})["rows"]
-    assert all("traded" not in (row.get(m.key) or {}) for m in POE1.markets)
+    assert all("traded" not in (row.get(m.key) or {}) for m in POE1.markets) and "two_prices" not in row
 
 
 def test_a_market_with_one_price_is_not_marked(twin):
