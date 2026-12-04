@@ -401,10 +401,19 @@ class Ledger:
         return trade_id
 
     def set_order_status(self, order_id: int, status: str, t: int | None = None) -> None:
-        """Cancel an order, or close one you have collected from the exchange."""
+        """Cancel an order, or close one you have collected from the exchange.
+
+        A window that has not heard the news yet (the hideout window, seconds behind the main page) may
+        still show the buttons of an order that is finished or filled by now. What was recorded stays:
+        a cancelled or collected order keeps its status, and a filled one is collected, not cancelled.
+        """
         if status not in ("cancelled", "closed"):
             raise ValueError("An order can only be cancelled or closed by hand; fills go through fill_order.")
-        self.order(order_id)
+        was = self.order(order_id)["status"]
+        if was in ("cancelled", "closed"):
+            raise ValueError(f"That order is {'collected' if was == 'closed' else 'cancelled'} already.")
+        if status == "cancelled" and was == "filled":
+            raise ValueError("That order is filled: there is nothing left to cancel. Collect it in game.")
         self._run("UPDATE orders SET status = ?, updated = ? WHERE id = ?", (status, int(t or self.clock()), int(order_id)))
 
     def delete_order(self, order_id: int) -> None:

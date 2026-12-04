@@ -392,12 +392,14 @@ document.addEventListener('keydown', e => {
 
 // -------------------------------------------------------------------- views
 async function loadDesk() {
-  const turn = routing;
+  const want = state.league;
   const d = await api(withLeague('/api/desk'));
   // The top bar, the item list and every later request (a recorded trade too) read these. An answer
-  // for a league the player has since left, arriving late for a draw that was replaced, must not put
-  // that league back.
-  if (turn === routing || d.summary.league === state.league) {
+  // for a league the player has since left must not put that league back. It is told by the league
+  // and not by which draw asked: the league list sets the league first and draws only after the
+  // desk has stored the choice, and an answer may land in between. With no league chosen (the first
+  // look, or a rehearsal that just ended) the desk's answer names it.
+  if (state.league == null || state.league === want || d.summary.league === state.league) {
     state.summary = d.summary; state.bridge = d.summary.bridge; state.league = d.summary.league; state.market = d.market;
   }
   return d;
@@ -1313,14 +1315,21 @@ const STASH_EMPTY = `<p class="note" style="margin:0"><b>Your stash list is empt
 // them at the units they hold, "remove" takes them off the list. The server acts only on lines still
 // not recounted, so a stack copied in game a moment before is never undone; `done` says which it
 // acted on.
-async function recountStash(how, items, words) {
+// `round` is the snapshot the list was counted against, for an answer about "the rest": the desk
+// refuses it when a snapshot was taken or deleted since, because the rest is then another list.
+async function recountStash(how, items, words, round) {
   try {
-    const out = await api('/api/stash', { league: state.league, recount: how, items });
+    const out = await api('/api/stash', { league: state.league, recount: how, items, ...(round === undefined ? {} : { snapshot: round }) });
     const missed = items.length - out.done.length;
     toast(`${words(out.done.length)}${missed ? ` ${lineCount(missed)} counted again in the meantime ${missed === 1 ? 'was' : 'were'} left as ${missed === 1 ? 'it was' : 'they were'}.` : ''}`);
   } catch (err) { toast(err.message, true); }
 }
 
+// The Stash page's question before lines are removed outlives a draw of the page, as the hideout
+// window's does (`hoAsking`): a stack copied in game is counted, the page is drawn again, and the
+// question must still be there. It belongs to one count round of one league. The snapshot's own
+// question is not kept: it goes with a note typed into the form, which a new draw does not have.
+let stashAsking = null;
 async function viewStash(main) {
   if (!state.summary) await loadDesk();
   let [d, snaps] = await Promise.all([api(withLeague('/api/stash')), api(withLeague('/api/snapshots'))]);
@@ -1382,7 +1391,9 @@ async function viewStash(main) {
   sp.append(roundBox, formBox, tableHost, sellPlan());
   roundBox.after(ask); roundBox.append(hoAsk, tallyEl, snapForm);
   const setForm = $('[data-set]', formBox);
-  let only = stored('stashOnlyStale', '0') === '1', asking = null;  // asking: null, 'snapshot' or 'remove'
+  const sameRound = () => stashAsking?.league === state.league && stashAsking.snapshot === d.round.snapshot;
+  let only = stored('stashOnlyStale', '0') === '1', asking = sameRound() && d.round.not_recounted ? 'remove' : null;  // asking: null, 'snapshot' or 'remove'
+  const setAsk = what => { asking = what; stashAsking = what === 'remove' ? { league: state.league, snapshot: d.round.snapshot } : null; };
 
   const drawRound = () => {
     const r = d.round, n = r.not_recounted, done = r.lines ? Math.round(r.counted / r.lines * 100) : 0;
@@ -1406,7 +1417,8 @@ async function viewStash(main) {
     if (!asking) { ask.hidden = true; ask.innerHTML = ''; return; }
     ask.hidden = false;
     if (asking === 'remove') {
-      if (!stale.length) { asking = null; return drawAsk(); }
+      // Nothing left to remove, or a snapshot taken or deleted elsewhere began another round.
+      if (!stale.length || !sameRound()) { setAsk(null); return drawAsk(); }
       ask.innerHTML = `<p style="margin:0 0 6px"><b>Remove these ${lineCount(stale.length)} from your stash list?</b> <span class="muted">For what you sold or used up. A line counted again in the meantime is kept.</span></p>
         <p class="small" style="margin:0 0 8px">${staleList(stale)}</p>
         <div class="bar" style="margin:0"><button type="button" class="btn primary" data-confirm-remove>Remove ${lineCount(stale.length)}</button><button type="button" class="btn ghost" data-back>Cancel</button></div>`;
@@ -1452,7 +1464,7 @@ async function viewStash(main) {
     try { d = await api(withLeague('/api/stash')); state.bridge = d.bridge; drawAll(); }
     catch (err) { toast(err.message, true); } finally { looking = false; }
   };
-  const recount = async (how, items, words) => { await recountStash(how, items, words); await refresh(); };
+  const recount = async (how, items, words, round) => { await recountStash(how, items, words, round); await refresh(); };
   const set = async (item, units) => { try { await api('/api/stash', { league: state.league, item, units }); } catch (err) { return toast(err.message, true); } await refresh(); return true; };
 
   setForm.onsubmit = async e => {
@@ -1477,25 +1489,25 @@ async function viewStash(main) {
   roundBox.addEventListener('change', e => { if (e.target.matches('[data-only]')) { only = e.target.checked; store('stashOnlyStale', only ? '1' : '0'); drawTable(); } });
   roundBox.addEventListener('click', e => {
     const rest = e.target.closest('[data-rest]')?.dataset.rest;
-    if (rest === 'unchanged') recount('unchanged', d.round.stale.map(r => r.id), n => `${lineCount(n)} counted as unchanged.`);
-    if (rest === 'remove') { asking = 'remove'; drawAsk(); ask.scrollIntoView({ block: 'nearest' }); }
+    if (rest === 'unchanged') recount('unchanged', d.round.stale.map(r => r.id), n => `${lineCount(n)} counted as unchanged.`, d.round.snapshot);
+    if (rest === 'remove') { setAsk('remove'); drawAsk(); ask.scrollIntoView({ block: 'nearest' }); }
   });
   const snap = async left => {
     try {
       await api('/api/snapshot', { league: state.league, note: snapForm.elements.note.value.trim(), ...(left ? { left } : {}) });
       toast(left === 'keep' ? 'Snapshot taken, with the lines not recounted kept as they were.' : left === 'remove' ? 'Snapshot taken, after removing the lines not recounted.' : 'Snapshot taken.');
-      snapForm.elements.note.value = ''; asking = null; route();
+      snapForm.elements.note.value = ''; setAsk(null); route();
     } catch (err) { toast(err.message, true); refresh(); }
   };
   snapForm.onsubmit = e => {
     e.preventDefault();
     // With lines not recounted the snapshot asks first; it never decides for you.
-    if (d.round.not_recounted) { asking = 'snapshot'; drawAsk(); ask.scrollIntoView({ block: 'nearest' }); } else snap('');
+    if (d.round.not_recounted) { setAsk('snapshot'); drawAsk(); ask.scrollIntoView({ block: 'nearest' }); } else snap('');
   };
   ask.addEventListener('click', e => {
     const b = e.target.closest('button'); if (!b) return;
-    if (b.dataset.back != null) { asking = null; drawAsk(); }
-    else if (b.dataset.confirmRemove != null) { asking = null; drawAsk(); recount('remove', d.round.stale.map(r => r.id), n => `Removed ${lineCount(n)}.`); }
+    if (b.dataset.back != null) { setAsk(null); drawAsk(); }
+    else if (b.dataset.confirmRemove != null) { setAsk(null); drawAsk(); recount('remove', d.round.stale.map(r => r.id), n => `Removed ${lineCount(n)}.`, d.round.snapshot); }
     else if (b.dataset.left != null) snap(b.dataset.left);
   });
   drawAll();
@@ -1681,16 +1693,23 @@ async function snapshotChanges(out, a, b, signed, inUnit) {
 // them, so a count is finished in the window that sits over the game: "The rest are unchanged", and
 // "Remove the rest…", which names the lines and asks first. It never decides for you. It looks every
 // three seconds, so a Ctrl+C in game shows at once.
+// The question before lines are removed outlives the panel that asks it: news from the desk draws the
+// window again, and a stack copied in game to check one of the lines is such news. It belongs to one
+// count round of one league, and ends when that round does.
+let hoAsking = null;
 function stashCountPanel() {
   const p = panel('Stash', '', '<span class="muted small" data-sum></span>', '<p>How many lines of your stash list you counted since your last snapshot, and the next ones still to count. A Ctrl+C over a stack in game shows here within a few seconds.</p><p>For the lines you did not copy: <b>The rest are unchanged</b> counts them at the units they hold, and <b>Remove the rest…</b> takes them off the list (for what you sold or used up) after showing you which. Once every line is counted, take a snapshot here.</p>');
   const body = document.createElement('div'); body.className = 'body small'; p.append(body);
-  // `last` is the count as drawn; `asking` is the question before lines are removed.
-  let key = null, busy = false, last = null, asking = false;
+  // `last` is the count as drawn; `wanted` is a look asked for while another was on its way.
+  let key = null, busy = false, last = null, wanted = false;
   const draw = r => {
     last = r;
     $('[data-sum]', p).textContent = r.lines ? `${r.counted} of ${r.lines} counted` : '';
     const n = r.not_recounted, done = r.lines ? Math.round(r.counted / r.lines * 100) : 0;
-    if (!n) asking = false;  // a copy in game counted the last of them in the meantime
+    // The question ends when a copy in game counted the last of the lines, and when a snapshot taken
+    // or deleted elsewhere began another round: the lines it named are not the rest any more.
+    if (hoAsking && (!n || hoAsking.league !== r.league || hoAsking.snapshot !== r.snapshot)) hoAsking = null;
+    const asking = !!hoAsking;
     if (!r.lines) { body.innerHTML = '<p class="muted" style="margin:0">Your stash list is empty. Hover a stack in game and press Ctrl+C.</p>'; return; }
     if (asking) {
       // Every line it would remove, by name, as the Stash page asks. Drawn again when the count changes.
@@ -1708,9 +1727,12 @@ function stashCountPanel() {
       ${r.paused ? '<p class="muted" style="margin:6px 0 0">Snapshots pause while you practise.</p>' : n ? '' : '<div class="bar" style="margin:8px 0 0"><button type="button" class="btn small" data-snap>Take a snapshot</button></div>'}`;
   };
   const load = async force => {
-    if (busy) return; busy = true;
+    // A look after a click must not be lost to the timer's look that is still on its way: that one
+    // may carry the count from before the click, and the button would stay off.
+    if (busy) { wanted ||= !!force; return; }
+    busy = true;
     try { const r = await api(withLeague('/api/stash_round')); if (force || r.key !== key) { key = r.key; draw(r); } }
-    finally { busy = false; }
+    finally { busy = false; if (wanted) { wanted = false; load(true).catch(() => {}); } }
   };
   body.addEventListener('click', async e => {
     const b = e.target.closest('button'); if (!b || b.disabled) return;
@@ -1720,12 +1742,12 @@ function stashCountPanel() {
       try { await api('/api/snapshot', { league: state.league }); toast('Snapshot taken.'); } catch (err) { toast(err.message, true); }
     } else if (b.dataset.rest === 'unchanged') {
       b.disabled = true;
-      await recountStash('unchanged', rest(), n => `${lineCount(n)} counted as unchanged.`);
-    } else if (b.dataset.rest === 'remove') { asking = true; return draw(last); }
-    else if (b.dataset.back != null) { asking = false; return draw(last); }
+      await recountStash('unchanged', rest(), n => `${lineCount(n)} counted as unchanged.`, last.snapshot);
+    } else if (b.dataset.rest === 'remove') { hoAsking = { league: last.league, snapshot: last.snapshot }; return draw(last); }
+    else if (b.dataset.back != null) { hoAsking = null; return draw(last); }
     else if (b.dataset.confirmRemove != null) {
-      b.disabled = true; asking = false;
-      await recountStash('remove', rest(), n => `Removed ${lineCount(n)}.`);
+      b.disabled = true; hoAsking = null;
+      await recountStash('remove', rest(), n => `Removed ${lineCount(n)}.`, last.snapshot);
     } else return;
     load(true).catch(() => {});
   });
@@ -1798,12 +1820,14 @@ function findItem(text) {
 // and drawn as buttons in the hideout window, where they are what the panel is for.
 function orderActions(d, look = 'btn ghost') {
   // `b` is the button that asked: it is off until the page is drawn again, so a double click in the
-  // small hideout window records once.
+  // small hideout window records once. It comes back on only when the desk refused: after a recorded
+  // answer the draw that follows replaces it, and that draw may still be on its way when `route`
+  // returns, because a newer one took over.
   const post = async (path, body, b) => {
     if (b) { if (b.disabled) return; b.disabled = true; }
-    try { await api(path, { league: state.league, ...body }); await route(); }
-    catch (err) { toast(err.message, true); }
-    finally { if (b?.isConnected) b.disabled = false; }
+    try { await api(path, { league: state.league, ...body }); }
+    catch (err) { toast(err.message, true); if (b?.isConnected) b.disabled = false; return; }
+    await route();
   };
   // The second half of a flip. A buy order knows the sell order its plan pairs it with (`then_sell`).
   // What can go on offer is what the ledger holds of the item, less what your open sell orders already
@@ -2722,10 +2746,14 @@ async function poll(first) {
     const field = at?.tagName === 'TEXTAREA' || (at?.tagName === 'INPUT' && !['checkbox', 'radio', 'range', 'button', 'submit', 'file', 'color'].includes(at.type));
     const typing = wrote && (!!$('form.pend') || field);
     if (!typing) state.writes = s.writes;
+    // The hideout window has no league list of its own. It shows the league chosen in the main window,
+    // which is also the league the screen check counts a copied stack into.
+    const moved = state.hideout && !!s.league && !!state.league && s.league !== state.league;
+    if (moved) { state.league = s.league; state.summary = null; }
     state.status = s; state.league ||= s.league; state.generation = s.generation;
-    if (changed || wrote) forget();
+    if (changed || wrote || moved) forget();
     if (changed) showIcons();
-    if (first || changed || (wrote && !typing)) await route(); else if (!state.hideout && state.summary) renderTop(true);
+    if (first || changed || moved || (wrote && !typing)) await route(); else if (!state.hideout && state.summary) renderTop(true);
     else if (!s.ready) route();
   } catch (err) { if (first) $('#main').innerHTML = `<div class="empty">${esc(err.message)}</div>`; }
 }
