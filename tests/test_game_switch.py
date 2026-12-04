@@ -139,3 +139,49 @@ def test_a_poe2_rehearsal_practises_in_divines(both_server):
     # The practice trade is in the practice file, counted in Divines at the practice hour's rate.
     trades = call(f"{both_server}/api/ledger")[1]["trades"]
     assert len(trades) == 1 and 0.2 < trades[0]["price"] < 0.35
+
+
+# The orders table as the desk made it before it knew PoE 2: no Exalted market.
+OLD_ORDERS = """CREATE TABLE orders(
+    id INTEGER PRIMARY KEY, league TEXT NOT NULL, item TEXT NOT NULL,
+    side TEXT NOT NULL CHECK(side IN ('buy','sell')), market TEXT NOT NULL CHECK(market IN ('chaos','divine')),
+    currency_units INTEGER NOT NULL CHECK(currency_units > 0), item_units INTEGER NOT NULL CHECK(item_units > 0),
+    units REAL NOT NULL CHECK(units > 0), filled REAL NOT NULL DEFAULT 0, gold REAL,
+    status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','part-filled','filled','cancelled','closed')),
+    created INTEGER NOT NULL, updated INTEGER NOT NULL)"""
+OLD_ROW = "INSERT INTO orders(league, item, side, market, currency_units, item_units, units, created, updated) " \
+          "VALUES ('Old', 'x', 'buy', 'chaos', 3, 1, 10, 1, 1)"
+
+
+def old_file(path):
+    con = sqlite3.connect(path)
+    con.execute(OLD_ORDERS)
+    con.execute(OLD_ROW)
+    con.commit()
+    con.close()
+
+
+def test_a_practice_file_left_by_an_earlier_version_takes_an_exalted_order(both_server, tmp_path):
+    """The practice file is one for both games, and one made before PoE 2 has no Exalted market in its
+    orders table. A rehearsal starts on a new file, so the old table cannot refuse the order."""
+    old_file(tmp_path / "rehearsal.sqlite")
+    switch(both_server, "poe2")
+    assert call(f"{both_server}/api/rehearsal", {"league": DAWN})[0] == 200
+    status, _ = call(f"{both_server}/api/order", {"league": DAWN, "item": RUNE, "side": "buy", "market": "exalted",
+                                                  "item_units": 1, "currency_units": 30, "units": 10})
+    assert status == 200
+    orders = call(f"{both_server}/api/ledger")[1]["orders"]
+    assert [(o["market"], o["units"]) for o in orders] == [("exalted", 10)], "and the old file's order is gone"
+
+
+def test_a_ledger_made_by_an_earlier_version_opens_as_it_is(tmp_path):
+    """PoE 1's ledger file is never migrated: its orders table keeps the two markets it was made with,
+    which are all PoE 1 has. An Exalted order is refused by the ledger in words, not by the table."""
+    old_file(ledger_file(tmp_path))
+    ledger = Ledger(tmp_path)
+    assert [o["market"] for o in ledger.orders("Old")] == ["chaos"]
+    ledger.add_order("Old", "x", "sell", "divine", 2, 5, 10)
+    with pytest.raises(ValueError, match="market chaos/divine"):
+        ledger.add_order("Old", "x", "buy", "exalted", 2, 5, 10)
+    table = sqlite3.connect(ledger.path).execute("SELECT sql FROM sqlite_master WHERE name = 'orders'").fetchone()[0]
+    assert "'exalted'" not in table, "the old table was left as it was"
