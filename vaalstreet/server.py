@@ -1320,6 +1320,13 @@ class App:
             sides.setdefault("buy", {}).setdefault(buy_market, []).append(plan["buy_order"])
             sides.setdefault("sell", {}).setdefault(sell_market, []).append(plan["sell_order"])
             sell_after.setdefault((plan["id"], buy_market), plan["sell_order"] | {"market": sell_market, "kind": plan["kind"]})
+        if desk.game.two_prices:
+            # A plan's level is read off hourly averages, and in a market that trades at two prices that
+            # is no price to move an order to (`Desk.two_prices`). The advice says the two prices instead.
+            for order in self.ledger.orders(desk.league):
+                known, i = prices.get(order["item"]), desk.panel._by_id.get(order["item"])
+                if known is not None and i is not None and (said := desk.says_two_prices(order["market"], i)):
+                    known.setdefault("two_prices", {})[order["market"]] = said
         orders = self.ledger.advise_orders(desk.league, prices, plans, desk.rates, self.costs(desk.league))
         now = self.ledger.clock()  # in a rehearsal, practice time
         for order in orders:
