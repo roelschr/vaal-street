@@ -10,7 +10,7 @@ import pytest
 from poe2 import DAWN, DAWN_START, DUSK, H0, all_hours, build_poe2
 
 from conftest import HOUR
-from vaalstreet import cli, items, report
+from vaalstreet import items, report
 
 DAY = 3
 
@@ -75,9 +75,26 @@ def test_an_items_three_markets_stand_side_by_side(dawn):
     assert "Where the Divines went over the last 24 hours: what traded most, counted in Divines." in page
 
 
+def test_one_earlier_league_is_enough_for_the_sections_that_compare(dawn):
+    """Dusk is Dawn's only precedent. The sections that line a league up against earlier ones work from
+    one, and the page says how many it had."""
+    data, page = dawn
+    assert data["playbook"]["precedents"] == [DUSK] and data["standing"]["precedents"] == [DUSK]
+    assert "in 1 past league (Dusk), measured in Divine Orbs" in page
+    # In Dusk a Divine went from about 80 Exalted on day 3 to about 150 a week later, so the Exalted Orb
+    # lost about half its worth in Divines, and the bone, which stands still in Exalted, with it.
+    fell = {r["name"]: r["median"] for r in data["playbook"]["down"]}
+    assert set(fell) == {"Exalted Orb", "Test Bone"}
+    assert fell["Exalted Orb"] == pytest.approx(-0.5, abs=0.05)
+    # On day 3 a Divine costs 91.75 Exalted in Dawn and 79.8 in Dusk: the Exalted Orb is 13% cheaper.
+    cheap = {r["name"]: r["vs_typical"] for r in data["standing"]["cheap"]}
+    assert cheap["Exalted Orb"] == pytest.approx(79.8 / 91.75 - 1, abs=0.01)
+    assert "against the typical price on the same league day in past leagues (Dusk)" in page
+
+
 def test_a_small_amount_keeps_its_digits():
     # A cheap PoE 2 item is a few hundred-thousandths of a Divine; three digits alone would print 4.56e-05.
-    assert report.chaos(0.0000456) == "0.0000456"
+    assert report.chaos(0.0000456) == "0.0000456" and report.chaos(0.000045) == "0.000045"
     assert report.chaos(0.00183) == "0.00183"
     assert report.chaos(0.2069) == "0.207" and report.chaos(4.2) == "4.2"  # as before
 
@@ -88,15 +105,6 @@ def test_a_poe2_page_is_named_after_its_game(poe2_root, tmp_path):
     assert sorted(p.name for p in written) == ["index.html", f"poe2-dawn-day-{DAY}.html"]
     assert f'href="poe2-dawn-day-{DAY}.html"' in (out / "index.html").read_text()
     assert report.slug(DAWN) == "dawn"  # PoE 1's names stay as they were
-
-
-def test_the_command_writes_a_poe2_page(both_root, tmp_path, monkeypatch, capsys):
-    monkeypatch.setenv("VAAL_DATA_DIR", str(both_root))
-    out = tmp_path / "site"
-    cli.main(["report", "--game", "poe2", "--league", DAWN, "--day", str(DAY), "--out", str(out)])
-    page = (out / f"poe2-dawn-day-{DAY}.html").read_text()
-    assert f"<h1>{DAWN}, league day {DAY}</h1>" in page and "Path of Exile 2's" in page
-    assert "Nothing was uploaded" in capsys.readouterr().err
 
 
 def test_a_day_does_not_see_later_hours(poe2_root, tmp_path):

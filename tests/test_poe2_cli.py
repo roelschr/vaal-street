@@ -81,6 +81,16 @@ def test_league_commands_read_poe2s_leagues(root, capsys):
     assert "prices in divine" in capsys.readouterr().out
 
 
+def test_report_writes_a_poe2_page(root, tmp_path, capsys):
+    """The report page is written for PoE 2 as well: counted in Divines, in a file named after the game."""
+    out = tmp_path / "site"
+    cli.main(["report", "--game", "poe2", "--league", DAWN, "--day", "3", "--out", str(out)])
+    page = (out / "poe2-dawn-day-3.html").read_text()
+    assert f"<h1>{DAWN}, league day 3</h1>" in page and "Path of Exile 2's" in page
+    assert "Prices are in Divine Orbs" in page
+    assert "Nothing was uploaded" in capsys.readouterr().err
+
+
 def test_fees_name_the_game_in_what_to_run(root):
     with pytest.raises(SystemExit, match="fees refresh --game poe2"):
         cli.main(["fees", "--game", "poe2"])

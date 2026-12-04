@@ -199,7 +199,7 @@ def chaos(x) -> str:
     text = f"{x:.3g}"
     # A cheap PoE 2 item costs a few hundred-thousandths of a Divine, which three digits alone would
     # write as "4.56e-05".
-    return f"{x:.{2 - math.floor(math.log10(abs(x)))}f}" if "e" in text else text
+    return f"{x:.{2 - math.floor(math.log10(abs(x)))}f}".rstrip("0") if "e" in text else text
 
 
 def pct(x, signed: bool = True) -> str:
