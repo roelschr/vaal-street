@@ -66,13 +66,13 @@ def resolve(desk: Desk, item: str) -> str:
 
 
 _RATIO = re.compile(
-    r"^\s*(\d+(?:\.\d+)?)\s*(?:items?)?\s*(?:[:=/]|for|per)\s*(\d+(?:\.\d+)?)\s*(chaos|divines?|c|d)?\s*$", re.I)
+    r"^\s*(\d+(?:\.\d+)?)\s*(?:items?)?\s*(?:[:=/]|for|per)\s*(\d+(?:\.\d+)?)\s*(chaos|divines?|exalted|exalts?|ex|c|d)?\s*$", re.I)
 
 
 def parse_ratio(text: str, market: str | None = None) -> tuple[float, float]:
     """(item units, currency units) from text with the item side first.
 
-    Accepts "64:1", "64 = 1 divine", "64 items for 1 divine" and "1 item = 140 chaos".
+    Accepts "64:1", "64 = 1 divine", "64 items for 1 divine", "1 item = 140 chaos" and "1 = 30 exalted".
     A currency word that contradicts `market` is an error, so a reversed ratio is caught.
     """
     m = _RATIO.match(text or "")
@@ -81,7 +81,7 @@ def parse_ratio(text: str, market: str | None = None) -> tuple[float, float]:
     items, currency, word = float(m.group(1)), float(m.group(2)), (m.group(3) or "").lower()
     if items <= 0 or currency <= 0:
         raise ValueError("Both sides of the ratio must be more than zero.")
-    named = "divine" if word.startswith("d") else "chaos" if word else None
+    named = "divine" if word.startswith("d") else "exalted" if word.startswith("e") else "chaos" if word else None
     if named and market and named != market:
         raise ValueError(f"The ratio names {named.title()} but the market is {market.title()}.")
     return items, currency
@@ -249,7 +249,8 @@ def stash_value(desk: Desk, holdings: dict[str, float]) -> dict:
         rows.append(row)
     rows.sort(key=lambda r: -(r.get("value") or 0))
     return {
-        "league": desk.league, "bridge": _num(desk.store_price), "rates": desk.rates, "rows": rows, "unpriced": unpriced,
+        "league": desk.league, "game": game.realm, "bridge": _num(desk.store_price), "rates": desk.rates,
+        "rows": rows, "unpriced": unpriced,
         # Summing every line's low (and every high) treats all the errors as pointing the same way at once.
         # Real errors partly cancel across items, so the true range of the total is narrower: this one is
         # deliberately wide, the safe side for a player deciding what a stash can fund.
