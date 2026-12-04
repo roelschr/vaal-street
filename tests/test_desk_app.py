@@ -67,7 +67,7 @@ def test_api_ledger_round_trip(server):
     ledger = call(f"{server}/api/ledger")[1]
     assert ledger["held"] == {ITEM: 10} and ledger["trades"][0]["name"] == "Test Orb"
     # Only what the page and the hideout window use.
-    assert set(ledger) == {"league", "bridge", "held", "orders", "history", "trades"}
+    assert set(ledger) == {"league", "bridge", "rates", "held", "orders", "history", "trades"}
     assert next(r for r in call(f"{server}/api/desk")[1]["market"] if r["id"] == ITEM)["watched"]
 
 
