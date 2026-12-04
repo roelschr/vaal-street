@@ -114,10 +114,18 @@ def prices_sql(game: Game, legs: str) -> tuple[str, dict]:
     and an hour without that rate gives that market no price. A currency is priced in the other
     markets like any item, but never in its own.
 
-    The headline price is the VWAP across the markets that agree. An item's markets never honestly
-    disagree by a factor of three; when they do, one of them printed a joke trade. So the market
-    that moved the most units leads (the earlier one on a tie), and a market more than 3x away from
-    it is left out of the headline price, volume and value. Its own columns keep what it printed.
+    The headline price is the VWAP across the markets that agree. In PoE 1 an item's markets never
+    honestly disagree by a factor of three; when they do, one of them printed a joke trade. So the
+    market that moved the most units leads (the earlier one on a tie), and a market more than 3x
+    away from it is left out of the headline price, volume and value. Its own columns keep what it
+    printed.
+
+    In PoE 2 the same rule does a second job. A Divine is hundreds of Exalted there, and a player who
+    buys a few cheap items with one pays many times the price in bulk: over the first 16 days of
+    Forbidden Rites, an item under 25 Exalted cost a median three to six times as much in its
+    Divine market as in its Exalted market. Those small purchases are not jokes, but they are not
+    what the item is worth either, and the market that moved the most units is the one that says
+    that. The dear market keeps its own price, which is what a flip between the two is measured on.
     """
     ref, others = game.ref, game.others
     keys = [m.leg for m in game.markets]
