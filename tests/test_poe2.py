@@ -332,9 +332,12 @@ def test_the_ledger_page_proposes_a_fill_for_an_exalted_order(both_root, tmp_pat
         end = app.desk(DAWN).as_of + HOUR
         dear = app.ledger.add_order(DAWN, RUNE, "buy", "exalted", 40, 1, 10 ** 6, t=end - 10 * HOUR)
         cheap = app.ledger.add_order(DAWN, RUNE, "buy", "exalted", 16, 1, 10 ** 6, t=end - 10 * HOUR)
-        rows = {o["id"]: o for o in app.api_ledger({"league": DAWN})["orders"]}
+        answer = app.api_ledger({"league": DAWN})
+        rows = {o["id"]: o for o in answer["orders"]}
     finally:
         release()
+    # The page writes the Ledger's amounts at the rates of the answer itself: 145.5 Exalted a Divine.
+    assert 1 / answer["rates"]["exalted"] == pytest.approx(145.5) and answer["bridge"] == pytest.approx(145.5)
     assert rows[dear]["traded_through"] == pytest.approx(400_000)
     assert rows[dear]["likely_filled"] == 40_000 and rows[dear]["proposed_fill"] == 40_000
     assert rows[cheap]["traded_through"] == 0 and not rows[cheap]["proposed_fill"]
