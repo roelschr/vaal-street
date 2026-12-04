@@ -143,6 +143,19 @@ def test_a_round_trip_stops_at_the_exalted_orb(desk2):
     assert desk2.loops(chaos_only=True) == []
 
 
+def test_a_round_trips_rates_are_its_own_one_per_swap(desk2, archive_root, con):
+    """Found by comparing the answers on real PoE 1 history with the released desk's: a round trip's
+    `rates` (what each swap gives per unit) had been overwritten with the currencies' prices."""
+    from conftest import NEW
+
+    for d in (desk2, Desk.build(con, NEW, root=archive_root)):
+        rows = d.loops()
+        assert rows
+        for row in rows:
+            assert isinstance(row["rates"], list) and len(row["rates"]) == row["swaps"]
+            assert all(isinstance(rate, float) and rate > 0 for rate in row["rates"])
+
+
 def test_the_replay_measures_against_divines_which_stand_still(desk2):
     """PoE 2's stake is in Divines, so holding Divines makes nothing; the stake is 1,000 PoE 1 Chaos' worth."""
     replay = desk2.replay()
