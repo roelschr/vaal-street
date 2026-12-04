@@ -1023,7 +1023,7 @@ class App:
         history = [dict(o, name=desk._name(o["item"])) for o in self.ledger.orders(desk.league, include_done=True)
                    if o["status"] in ("cancelled", "closed")]
         return {
-            "league": desk.league, "bridge": _num(desk.store_price), "held": held,
+            "league": desk.league, "bridge": _num(desk.store_price), "rates": desk.rates, "held": held,
             "orders": self._advise(desk, share)[::-1], "history": history[::-1],
             "trades": self._trades(desk)[::-1][:200],
         }
