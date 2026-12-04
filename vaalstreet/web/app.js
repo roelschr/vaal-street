@@ -427,13 +427,13 @@ async function viewDesk(main) {
   const g = $('#g', main);
   const place = () => document.createElement('div');
 
-  // Your orders first: what needs you now. The rest of the page is what you could do next. The league,
+  // The player's orders first: what needs them now. The rest of the page is what you could do next. The league,
   // its day, the Divine price and the age of the latest hour are in the top bar, and not repeated here.
   ordersAsked.then(led => {
     const all = led.orders || [], act = needsYou(all), fine = all.length - act.length, mine = $('#mine', main);
     if (!all.length) return;
     if (!act.length) {
-      mine.innerHTML = `<p class="muted small" style="margin:0 0 12px">Your ${all.length === 1 ? 'order on the exchange is' : `${all.length} orders on the exchange are`} fine where ${all.length === 1 ? 'it is' : 'they are'}. <a href="#/ledger">Orders →</a></p>`;
+      mine.innerHTML = `<p class="muted small" style="margin:0 0 12px">${all.length} order${all.length === 1 ? '' : 's'} on the exchange, fine where ${all.length === 1 ? 'it is' : 'they are'}. <a href="#/ledger">Orders →</a></p>`;
       return;
     }
     const acts = orderActions(led);
@@ -450,7 +450,7 @@ async function viewDesk(main) {
     adviceRows(t, act);
     p.addEventListener('click', acts.onClick);
     p.append(t); mine.append(p);
-  }).catch(err => { $('#mine', main).innerHTML = `<p class="muted small" style="margin:0 0 12px">Your orders: ${esc(err.message)}</p>`; });
+  }).catch(err => { $('#mine', main).innerHTML = `<p class="muted small" style="margin:0 0 12px">Orders: ${esc(err.message)}</p>`; });
 
   const flips = panel(+state.filters.capital > 0 ? `Best flips for ${fmt(+state.filters.capital)}${CUR.c}` : 'Best flips right now', 'c7', '<a href="#/flips">All flips →</a>');
   later(flips.appendChild(place()), flipsAsked, f => table([
@@ -1351,7 +1351,7 @@ async function viewStash(main) {
   };
 
   // 2. The stash list and its count round.
-  const sp = panel('Your stash', 'c12', exportLink('stash'), `<p>Each line shows its worth at fair value (hover for the low and high), what the Chaos market and the Divine market would pay for it, which pays more and by how much, and how many hours of that market’s volume it is. Above three hours it says “thin market”: selling it all will push the price.</p>
+  const sp = panel('Stash list', 'c12', exportLink('stash'), `<p>Each line shows its worth at fair value (hover for the low and high), what the Chaos market and the Divine market would pay for it, which pays more and by how much, and how many hours of that market’s volume it is. Above three hours it says “thin market”: selling it all will push the price.</p>
     <p>Lines still to count come first. <b>How to sell it</b>, under the table, plans a sell order for every line. <b>Export</b> saves the list as a CSV file.</p>
     <p><b>Counting in game:</b> while the hideout window is open, hover a stack in game and press Ctrl+C. The game must be the window in front and run in English. A copy sets the item’s line to the count read; the same item copied again right after with a different count is another stack and adds. A count above a full stack is the pile in your currency tab and always sets the line.</p>`);
   const roundBox = document.createElement('div'); roundBox.className = 'body stround';
@@ -1682,7 +1682,7 @@ async function snapshotChanges(out, a, b, signed, inUnit) {
 // "Remove the rest…", which names the lines and asks first. It never decides for you. It looks every
 // three seconds, so a Ctrl+C in game shows at once.
 function stashCountPanel() {
-  const p = panel('Stash count', '', '<span class="muted small" data-sum></span>', '<p>How many lines of your stash list you counted since your last snapshot, and the next ones still to count. A Ctrl+C over a stack in game shows here within a few seconds.</p><p>For the lines you did not copy: <b>The rest are unchanged</b> counts them at the units they hold, and <b>Remove the rest…</b> takes them off the list (for what you sold or used up) after showing you which. Once every line is counted, take a snapshot here.</p>');
+  const p = panel('Stash', '', '<span class="muted small" data-sum></span>', '<p>How many lines of your stash list you counted since your last snapshot, and the next ones still to count. A Ctrl+C over a stack in game shows here within a few seconds.</p><p>For the lines you did not copy: <b>The rest are unchanged</b> counts them at the units they hold, and <b>Remove the rest…</b> takes them off the list (for what you sold or used up) after showing you which. Once every line is counted, take a snapshot here.</p>');
   const body = document.createElement('div'); body.className = 'body small'; p.append(body);
   // `last` is the count as drawn; `asking` is the question before lines are removed.
   let key = null, busy = false, last = null, asking = false;
@@ -2297,7 +2297,7 @@ const TOUR = [
     <p>Two things to know before you trade:</p><ul>
     <li>The desk is one to two hours behind the game: an hour’s prices come out only after it ends. Check the live ratio in game before you commit.</li>
     <li>Flips are <b>resting orders</b>: you post a buy below the market and an offer above it, then wait for other players. A round usually takes hours, not minutes.</li></ul>` },
-  { page: 'desk', title: 'Desk', body: `<p>The hour at a glance: your orders that need something from you, the best flips, sets worth completing, what moved, and your watchlist.</p>
+  { page: 'desk', title: 'Desk', body: `<p>The hour at a glance: the orders that need something from you, the best flips, sets worth completing, what moved, and your watchlist.</p>
     <p>The top bar shows the league, its day, and how old the latest hour is. Switch prices between Chaos and Divine there. Every price shows its orb: a copper ring is Chaos, a blue ring is Divine.</p>` },
   { page: 'markets', title: 'Markets', body: `<p>Every traded item with its fair value and how sure the model is (±%). Most items have a Chaos market and a Divine market, and they pay different prices.</p>
     <p>Click an item for its chart and its flip plans. Star it to put it on your watchlist and in the hideout window. Press <kbd>/</kbd> to search.</p>` },
@@ -2312,9 +2312,9 @@ const TOUR = [
     <ul><li>After a snapshot, every line waits to be counted again: copy it, or answer “Still right” or “Gone”. The tally says how many are left.</li>
     <li>Take a snapshot when you have counted. The charts show your worth and what you gained per hour between snapshots.</li></ul>` },
   { page: 'league', title: 'Planning and practice', body: `<ul><li><b>League start</b> (this page): what past leagues did from today’s league day, and when Divines were cheapest. You can also <b>rehearse a past league</b> here, hour by hour, without touching your real ledger.</li></ul>` },
-  { title: 'While you play', body: `<ul><li><kbd>H</kbd> opens the hideout window: the stash count, your orders, top flips and your watchlist in a small window that stays on top in Chrome, Edge and the Windows app. Run the game in windowed or borderless mode to see it over the game.</li>
+  { title: 'While you play', body: `<ul><li><kbd>H</kbd> opens the hideout window: Stash, Orders, Flips and Watchlist in a small window that stays on top in Chrome, Edge and the Windows app. Drag a section by its header to put them in your order; click a header to close it. Run the game in windowed or borderless mode to see it over the game.</li>
     <li>While the hideout window is open, <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>F10</kbd> in game reads the order you are posting and records it in the Ledger. The desk passes no judgement on an order: check it against the live order book in game.</li>
-    <li>Also while it is open, <kbd>Ctrl</kbd>+<kbd>C</kbd> over a stack in game counts it into your stash list; the window’s “Stash count” shows what is left to count.</li>
+    <li>Also while it is open, <kbd>Ctrl</kbd>+<kbd>C</kbd> over a stack in game counts it into your stash list; the window’s “Stash” section shows what is left to count.</li>
     <li>A price in mind but the exchange wants whole numbers? Type it as the price each in the Ledger’s record form, or open the ratio helper under it, and the desk gives the ratio to type.</li>
     <li><kbd>?</kbd> brings this tour back.</li></ul>` },
 ];
@@ -2514,20 +2514,70 @@ function drawScreenNotes(only) {
   for (const el of document.querySelectorAll('.hoask')) el.hidden = !ask;
 }
 document.addEventListener('click', e => { if (e.target.closest('[data-scx]')) { screenNews.failed = null; drawScreenNotes(); } });
-// A panel of the hideout window that closes to its header with a click, so the ones you do not need
-// now take one line. Which are closed is remembered in this browser.
+// A section of the hideout window. It closes to its header with a click, so the ones you do not need
+// now take one line, and it moves: drag it by its header, or focus its grip and press the up or down
+// arrow. Which are closed, and their order, are remembered in this browser.
+const HO_SECTIONS = ['stash', 'orders', 'flips', 'watch'];
+// The order the player put them in. A section this list does not know yet goes last.
+const hoOrder = () => [...new Set([...(localStorage.hoOrder || '').split(',').filter(k => HO_SECTIONS.includes(k)), ...HO_SECTIONS])];
 function fold(p, key, shut = false) {
   const head = p.querySelector('header'), stored = localStorage['hoShut_' + key];
+  p.dataset.ho = key;
   p.classList.toggle('shut', stored == null ? shut : stored === '1');
-  head.classList.add('fold'); head.title = 'Click to close or open this panel';
+  head.classList.add('fold'); head.title = 'Click to close or open. Drag to move.';
+  head.insertAdjacentHTML('beforeend', '<button type="button" class="grip" data-move aria-label="Move this section" title="Drag to move this section, or press the up or down arrow key"></button>');
+  const others = () => [...p.parentNode.querySelectorAll(':scope > .panel[data-ho]')].filter(x => x !== p);
+  // Written at every move, not only at the drop: news from the desk may draw the window again while
+  // a section is on its way, and that draw must show it where it is.
+  const keep = () => { localStorage.hoOrder = [...p.parentNode.querySelectorAll(':scope > .panel[data-ho]')].map(x => x.dataset.ho).join(','); };
+  let moved = false;  // the click that ends a drag must not close the section
   head.addEventListener('click', e => {
+    if (moved) { moved = false; return; }
     if (e.target.closest('button,select,input,label,a')) return;
     localStorage['hoShut_' + key] = p.classList.toggle('shut') ? '1' : '0';
+  });
+  head.addEventListener('pointerdown', e => {
+    if (e.button !== 0 || (e.target.closest('button,select,input,label,a') && !e.target.closest('[data-move]'))) return;
+    const from = e.clientY; let moving = false;
+    const move = ev => {
+      // A release this window never heard of, because the game took the mouse: the drag ends here, or
+      // the section would follow a pointer with no button held.
+      if (ev.buttons === 0) return drop();
+      if (!moving) {
+        if (Math.abs(ev.clientY - from) < 6) return;  // a click with a shaky hand is still a click
+        moving = true; p.classList.add('moving'); document.body.classList.add('moving-section');
+      }
+      if (!p.isConnected) return;
+      // The section goes above the first other section whose middle the pointer is above.
+      const rest = others(), next = rest.find(x => { const r = x.getBoundingClientRect(); return ev.clientY < r.top + r.height / 2; });
+      if (next) { if (p.nextElementSibling !== next) { next.before(p); keep(); } }
+      else if (rest.length && rest[rest.length - 1].nextElementSibling !== p) { rest[rest.length - 1].after(p); keep(); }
+    };
+    const drop = () => {
+      for (const [name, fn] of [['pointermove', move], ['pointerup', drop], ['pointercancel', drop]]) document.removeEventListener(name, fn);
+      window.removeEventListener('blur', drop);
+      if (!moving) return;
+      p.classList.remove('moving'); document.body.classList.remove('moving-section');
+      moved = true; setTimeout(() => { moved = false; });  // only the click of this very release
+      if (!p.isConnected) route();  // the window was drawn again under the drag
+    };
+    // On the document, not the header: the header moves with its section, and a pointer that leaves
+    // the small window with the button held still reports here.
+    document.addEventListener('pointermove', move); document.addEventListener('pointerup', drop); document.addEventListener('pointercancel', drop);
+    window.addEventListener('blur', drop);  // Alt+Tab to the game with the button held
+  });
+  $('[data-move]', head).addEventListener('keydown', e => {
+    if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+    e.preventDefault();
+    const to = e.key === 'ArrowUp' ? p.previousElementSibling : p.nextElementSibling;
+    if (!to?.matches('.panel[data-ho]')) return;
+    if (e.key === 'ArrowUp') to.before(p); else to.after(p);
+    keep(); e.currentTarget.focus();
   });
   return p;
 }
 // The hideout window is for a trading session next to the game: the stash count, what your orders need,
-// and a short list of plans, each closable. While it is open, Ctrl+C in game counts stacks (see watchScreen). Details live on the desk's own pages.
+// a short list of plans and the watchlist, as sections the player closes and puts in their own order. While it is open, Ctrl+C in game counts stacks (see watchScreen). Details live on the desk's own pages.
 const HO_LIQUID = [[0, 'any'], [20, '20+'], [100, '100+'], [500, '500+']];
 async function viewHideout(main) {
   const [d, f, led] = await Promise.all([loadDesk(), api(withLeague('/api/flips', { share: state.share, ...bankQuery() })), api(withLeague('/api/ledger', { share: state.share }))]);
@@ -2536,7 +2586,7 @@ async function viewHideout(main) {
 
   // Orders: the ones that need something from you first; the rest are counted, not listed.
   const orders = led.orders || [], act = needsYou(orders), fine = orders.length - act.length;
-  const op = panel('Your orders', '', `<span class="muted small">${orders.length ? `${act.length} to act on · ${fine} fine` : 'none recorded'}</span>`, '<p>The orders you recorded that need something from you: re-price, cancel or collect, or check in game because the desk thinks more of it has filled. Click the advice for its reason. The buttons record what you did in game (a fill, a re-price, a cancel, or that you collected); nothing is sent to the game. The orders that are fine are only counted.</p>');
+  const op = panel('Orders', '', `<span class="muted small">${orders.length ? `${act.length} to act on · ${fine} fine` : 'none recorded'}</span>`, '<p>The orders you recorded that need something from you: re-price, cancel or collect, or check in game because the desk thinks more of it has filled. Click the advice for its reason. The buttons record what you did in game (a fill, a re-price, a cancel, or that you collected); nothing is sent to the game. The orders that are fine are only counted.</p>');
   const acts = orderActions(led, 'btn small');
   op.insertAdjacentHTML('beforeend', `<div class="body small hoorders">${act.map(r => `<div class="hoo"><div><b>${esc(r.name)}</b> <span class="muted">${r.side === 'buy' ? 'buying' : 'selling'} ${esc(ratioWords(r.side, r.item_units, r.currency_units, r.market === 'divine' ? 'Divine' : 'Chaos'))} · ${itemCount(r.filled)} of ${itemCount(r.units)} filled</span></div>
       <div>${adviceWord(r)}${r.suggest ? ` <span class="muted">→ ${ratioWords(r.side, r.suggest.item_units, r.suggest.currency_units, curWord(r.market === 'divine' ? 'Divine' : 'Chaos'))}</span>` : ''}</div>
@@ -2577,7 +2627,8 @@ async function viewHideout(main) {
 
   const wp = panel('Watchlist', '', `<span class="muted small">${watched.length || 'no'} item${watched.length === 1 ? '' : 's'}</span>`);
   wp.append(table([{ h: 'Item', l: 1, f: r => esc(r.name) }, { h: 'Price', f: r => money(r.price) }, { h: '24h', f: r => pct(r.change_24h, 0) }], watched, { empty: 'Star items in Markets.' }));
-  main.append(screenNote(), fold(stashCountPanel(), 'stash'), fold(op, 'orders'), fold(fp, 'flips'), fold(wp, 'watch', !watched.length));
+  const sections = { stash: fold(stashCountPanel(), 'stash'), orders: fold(op, 'orders'), flips: fold(fp, 'flips'), watch: fold(wp, 'watch', !watched.length) };
+  main.append(screenNote(), ...hoOrder().map(key => sections[key]));
 }
 async function openHideout() {
   const url = '/?hideout=1';
