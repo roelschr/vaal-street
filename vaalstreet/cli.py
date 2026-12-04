@@ -14,7 +14,8 @@ import time
 
 from vaalstreet import archive, items
 from vaalstreet.db import connect, has_data
-from vaalstreet.ingest import ANCHORS, ingest
+from vaalstreet.games import GAMES
+from vaalstreet.ingest import ingest
 from vaalstreet.paths import REALMS, data_dir
 
 HOUR = 3600
@@ -483,9 +484,11 @@ def trip_text(trip: dict) -> str:
     for k, s in enumerate(trip["steps"], 1):
         give, get = f"{s['give']:g} {s['give_name']}", f"{s['get']:g} {s['get_name']}"
         # Half of a Divine stop is a sale for Divines or a purchase with them, in the item's Divine market.
-        if s["kind"] == "buy" or (s["kind"] == "divine" and s["give_id"] == ANCHORS["poe1"][1]):
+        # A stop's step is named after its market ("divine"; in PoE 2 also "exalted" and "chaos").
+        stop = next((m for g in GAMES.values() for m in g.markets if m.key == s["kind"]), None)
+        if s["kind"] == "buy" or (stop and s["give_id"] == stop.item):
             words.append(f"{k}. Buy {get} for {give}.")
-        elif s["kind"] in ("sell", "divine"):
+        elif s["kind"] == "sell" or stop:
             words.append(f"{k}. Sell {give} for {get}.")
         elif s["kind"] == "vendor":
             words.append(f"{k}. Buy {get} from the vendor for {give}.")

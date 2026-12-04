@@ -23,7 +23,7 @@ import numpy as np
 
 from vaalstreet import archive, basket, calibrate, check, db, export, fees, items, ninja, searchstring, wealth
 from vaalstreet.desk import PATIENCE, Costs, Desk, _num, session_plan
-from vaalstreet.ingest import ANCHORS, ingest
+from vaalstreet.ingest import ingest
 from vaalstreet.leagues import LeagueBook
 from vaalstreet.ledger import SETTINGS, Ledger
 from vaalstreet.paths import data_dir, icons_dir
@@ -900,7 +900,7 @@ class App:
         except ValueError as err:
             raise ApiError(f"Bad request: the length limit must be a whole number ({err}).") from err
         # Every name the league trades, and the Chaos Orb the prices are counted in, which is not one of them.
-        known = set(desk.panel.names) | {desk._name(ANCHORS[desk.realm][0])}
+        known = set(desk.panel.names) | {desk._name(desk.game.ref.item)}
         try:
             return {"league": desk.league, **searchstring.build(names, known, limit)}
         except ValueError as err:

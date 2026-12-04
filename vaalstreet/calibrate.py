@@ -4,8 +4,8 @@ The desk cannot see your fills. It can count the units of the order's market tha
 beyond the order's price since you posted it (`traded_through`): an hour counts when its average
 price was at or beyond your price, at or below it for a buy and at or above it for a sell, which
 is how a flip plan counts the volume that went through a level. Hours the order stood only part
-of count in proportion. For a Divine-market order, the price is compared at that hour's Divine
-price, since the two markets are different prices.
+of count in proportion. An order in a market other than the reference one (the Divine market in
+PoE 1) is compared at that hour's rate of its currency, since an item's markets are different prices.
 
 The order has likely taken the share of that flow you set on the Flips page, in whole lots and
 never more than its size (`likely_filled`). The Ledger proposes that, less what you already
@@ -19,12 +19,12 @@ import math
 
 import numpy as np
 
+from vaalstreet.games import POE1, Game
 from vaalstreet.panel import HOUR, Panel
 
-MARKETS = {"chaos": "r", "divine": "b"}
 
-
-def traded_through(order: dict, panel: Panel, start: int, end: int, i: int | None = None) -> float:
+def traded_through(order: dict, panel: Panel, start: int, end: int, i: int | None = None,
+                   game: Game = POE1) -> float:
     """Units of the order's market that traded at or beyond its price between `start` and `end`.
 
     An hour counts when its average price was at or beyond the order's price (at or below it for a
@@ -40,18 +40,18 @@ def traded_through(order: dict, panel: Panel, start: int, end: int, i: int | Non
     hours = panel.hours.astype(np.int64)
     overlap = np.clip(np.minimum(hours + HOUR, end) - np.maximum(hours, start), 0, None) / HOUR
     rows = np.flatnonzero(overlap > 0)
-    leg = MARKETS[order["market"]]
+    leg = game.market(order["market"]).leg
     price = panel[f"{leg}_price"][rows, i]
     volume = np.nan_to_num(panel[f"{leg}_volume"][rows, i])
     level = order["currency_units"] / order["item_units"]
-    if order["market"] == "divine":
-        level = level * panel.bridge[rows]
+    if leg != "r":
+        level = level * panel.rates[leg][rows]
     with np.errstate(invalid="ignore"):
         through = price <= level if order["side"] == "buy" else price >= level
     return float(np.sum(volume * overlap[rows] * np.nan_to_num(through)))
 
 
-def likely_filled(order: dict, panel: Panel, share: float, as_of: int) -> dict:
+def likely_filled(order: dict, panel: Panel, share: float, as_of: int, game: Game = POE1) -> dict:
     """How much of an open order has probably filled by `as_of`, which the player has not recorded yet.
 
     The desk cannot see fills. The order has likely taken `share` of the units that traded through its
@@ -61,7 +61,7 @@ def likely_filled(order: dict, panel: Panel, share: float, as_of: int) -> dict:
     `as_of` is a unix time: give the end of the desk's last published hour, so nothing later is used.
     """
     start = int(order["created"])
-    through = traded_through(order, panel, start, as_of) if start < as_of else 0.0
+    through = traded_through(order, panel, start, as_of, game=game) if start < as_of else 0.0
     lot = float(order["item_units"])
     likely = min(max(share, 0.0) * through, float(order["units"]))
     likely = math.floor(likely / lot + 1e-9) * lot  # whole lots only, rounded down

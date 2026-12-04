@@ -18,7 +18,7 @@ import pytest
 
 from conftest import HOUR, ITEM, NEW, OLD, all_hours, write_raw
 from vaalstreet import backtest, db
-from vaalstreet.desk import PATIENCE, PLAN_LEGS, Desk
+from vaalstreet.desk import PATIENCE, Desk
 from vaalstreet.ingest import ingest
 from vaalstreet.leagues import LeagueBook
 from vaalstreet.ledger import Ledger
@@ -144,8 +144,7 @@ def test_the_replay_sorts_each_markets_windows_once(con, archive_root, monkeypat
     monkeypatch.setattr(backtest, "rolling_weighted_quantiles",
                         lambda a, w, window, qs, **k: asked.append(list(qs)) or real(a, w, window, qs, **k))
     desk.replay()
-    legs = {leg for _, *legs in PLAN_LEGS for leg in legs}
-    assert len(asked) == len(legs) == 2
+    assert len(asked) == len(desk.game.legs) == 2
     assert all(sorted(qs) == sorted({level for reach in PATIENCE for level in (reach, 1 - reach)}) for qs in asked)
 
 
@@ -166,7 +165,7 @@ def test_the_page_and_the_sync_thread_work_a_replay_out_once(con, archive_root, 
         t.start()
     for t in threads:
         t.join(60)
-    assert len(runs) == len(PLAN_LEGS) * len(PATIENCE) and got[0] is got[1]
+    assert len(runs) == len(desk.game.plans) * len(PATIENCE) and got[0] is got[1]
 
 
 # ----------------------------------------------------------------- league

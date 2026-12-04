@@ -16,10 +16,20 @@ import numpy as np
 
 HOUR = 3600
 CORE = ("price", "value", "volume")
-LEGS = (
-    "r_price", "r_lo", "r_hi", "r_volume", "r_stock_lo", "r_stock_hi", "r_bid_lo", "r_bid_hi",
-    "b_price", "b_lo", "b_hi", "b_volume", "b_stock_lo", "b_stock_hi", "b_bid_lo", "b_bid_hi",
-)
+LEG_FIELDS = ("price", "lo", "hi", "volume", "stock_lo", "stock_hi", "bid_lo", "bid_hi")
+
+
+def leg_columns(legs: tuple[str, ...] = ("r", "b")) -> tuple[str, ...]:
+    """The `prices` columns of the given markets ("r" is the reference market; see `games.py`)."""
+    return tuple(f"{leg}_{name}" for leg in legs for name in LEG_FIELDS)
+
+
+LEGS = leg_columns()  # PoE 1's two markets
+
+
+def rate_column(leg: str) -> str:
+    """The `prices` column with a converted market's rate (`ingest.rate_column` writes them)."""
+    return "bridge" if leg == "b" else f"{leg}_rate"
 
 
 @dataclass
@@ -29,8 +39,11 @@ class Panel:
     items: list[str]  # [N] item ids
     names: list[str]
     categories: list[str]
-    bridge: np.ndarray  # [T] value of the bridge currency (Divine) in reference currency, forward-filled
+    # [T] value of the second market's currency in reference currency, forward-filled: the Divine in
+    # Chaos in PoE 1, the Exalted in Divines in PoE 2. `rates` has it for every market.
+    bridge: np.ndarray
     data: dict[str, np.ndarray] = field(default_factory=dict)  # column -> [T, N]
+    more_rates: dict[str, np.ndarray] = field(default_factory=dict)  # market beyond the second -> [T], as `bridge`
 
     def __getitem__(self, column: str) -> np.ndarray:
         return self.data[column]
@@ -38,6 +51,12 @@ class Panel:
     @property
     def shape(self) -> tuple[int, int]:
         return len(self.hours), len(self.items)
+
+    @property
+    def rates(self) -> dict[str, np.ndarray]:
+        """Market -> [T] value of one unit of its currency in reference currency. The reference
+        market's is one; the others are each hour's direct rate, forward-filled."""
+        return {"r": np.ones(len(self.hours)), "b": self.bridge, **self.more_rates}
 
     def index(self, item: str) -> int:
         """Column index for an item id or (case-insensitive) name."""
@@ -57,7 +76,7 @@ class Panel:
         rows = slice(start, end)
         return Panel(
             self.league, self.hours[rows], self.items, self.names, self.categories, self.bridge[rows],
-            {k: v[rows] for k, v in self.data.items()},
+            {k: v[rows] for k, v in self.data.items()}, {k: v[rows] for k, v in self.more_rates.items()},
         )
 
     @classmethod
@@ -70,10 +89,13 @@ class Panel:
         since: int | None = None,
         until: int | None = None,
         min_value: float = 0.0,
+        legs: tuple[str, ...] = ("r", "b"),
     ) -> "Panel":
         """Load one league. `since`/`until` are unix seconds; `min_value` drops items whose
-        total traded value over the window is below it."""
+        total traded value over the window is below it. `legs` names the game's markets: the rate
+        of each one past the second is loaded next to `bridge`."""
         columns = tuple(dict.fromkeys(columns))
+        rate_columns = [rate_column(leg) for leg in legs[1:]] or ["bridge"]
         where = ["league = $league"]
         params: dict = {"league": league}
         if since is not None:
@@ -88,7 +110,7 @@ class Panel:
         rows_of = f"FROM prices WHERE {' AND '.join(where)}"
         for _attempt in range(2):
             got = con.execute(
-                f"SELECT epoch(hour)::BIGINT AS t, hash(item) AS item_hash, bridge, {', '.join(columns)} {rows_of}",
+                f"SELECT epoch(hour)::BIGINT AS t, hash(item) AS item_hash, {', '.join(rate_columns + list(columns))} {rows_of}",
                 params,
             ).fetchnumpy()
             t = got["t"]
@@ -134,16 +156,19 @@ class Panel:
             grid[rows, cols] = floats(column)[mask]
             data[column] = grid
 
-        bridge = np.full(len(hours), np.nan)
-        b = floats("bridge")
-        ok = ~np.isnan(b)
-        bridge[(t[ok] - first) // HOUR] = b[ok]
-        bridge = ffill(bridge[:, None])[:, 0]
+        def rate(column: str) -> np.ndarray:
+            """One rate per hour, carried forward over hours that did not publish it."""
+            out = np.full(len(hours), np.nan)
+            b = floats(column)
+            ok = ~np.isnan(b)
+            out[(t[ok] - first) // HOUR] = b[ok]
+            return ffill(out[:, None])[:, 0]
 
         meta = dict(con.execute("SELECT item, (name, category) FROM items").fetchall())
         names = [meta.get(i, (i, "Currency"))[0] for i in ids]
         categories = [meta.get(i, (i, "Currency"))[1] for i in ids]
-        return cls(league, hours, ids, names, categories, bridge, data)
+        return cls(league, hours, ids, names, categories, rate("bridge"), data,
+                   {leg: rate(rate_column(leg)) for leg in legs[2:]})
 
 
 def ffill(a: np.ndarray, limit: int | None = None) -> np.ndarray:

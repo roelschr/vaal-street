@@ -19,9 +19,10 @@ traded price (VWAP), the volume and the stock resting on each side:
 * No leverage, no shorting: buys are scaled to cash, sells to inventory.
 * Orders are re-posted every `attention` hours; between visits they stand as they were.
 
-Orders live in one of two markets per item: "r" (against Chaos) or "b" (against
-Divine). Divine proceeds are converted to Chaos at that hour's Divine price, so
-the account is kept in Chaos throughout. Fractions of an item fill; whole lots and Gold are
+Orders live in one of an item's markets: in PoE 1 "r" (against Chaos) or "b" (against
+Divine); PoE 2 has three (`games.py`). A market's prices are already in the game's reference
+currency (converted at each hour's rate), so the account is kept in that currency throughout:
+Chaos in PoE 1, Divines in PoE 2. Fractions of an item fill; whole lots and Gold are
 not modelled here.
 """
 
@@ -36,7 +37,7 @@ import numpy as np
 from vaalstreet import pricing
 from vaalstreet.panel import Panel, ffill, rolling_weighted_quantiles
 
-LEG_KEYS = ("r", "b")
+LEG_KEYS = ("r", "b", "c")  # every market a game can have; a panel holds the ones its game has
 
 
 class Strategy(Protocol):
@@ -174,7 +175,8 @@ class Simulation:
         self.position = np.zeros(n)
         self.cost = np.zeros(n)  # total cost of the current position, for average-cost P&L
         self.realized = np.zeros(n)
-        self.books = {key: Book.empty(n) for key in LEG_KEYS}
+        self.legs = tuple(key for key in LEG_KEYS if f"{key}_price" in panel.data)
+        self.books = {key: Book.empty(n) for key in self.legs}
         self.state: dict = {}
         if model_from is not None:  # runs on the same panel fit the model once and share it
             self.fair, self._mark = model_from.fair, model_from._mark
@@ -229,7 +231,7 @@ class Simulation:
 
     def _execute(self, t: int) -> None:
         """Match the standing orders against hour t's markets."""
-        for key in LEG_KEYS:
+        for key in self.legs:
             book = self.books[key]
             vwap = self.panel[f"{key}_price"][t]
             volume = np.nan_to_num(self.panel[f"{key}_volume"][t])
@@ -339,7 +341,7 @@ class Simulation:
         An order whose limit changed is a new order and joins the back of the queue at its price
         (see `_queue_at`); an order left at its price keeps its place.
         """
-        for key in LEG_KEYS:
+        for key in self.legs:
             book, old = self.books[key], before[key]
             for side in ("sell", "buy"):
                 limit, units = getattr(book, f"{side}_limit"), getattr(book, f"{side}_units")

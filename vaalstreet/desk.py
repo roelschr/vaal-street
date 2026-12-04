@@ -1,7 +1,9 @@
 """The live desk: one league's market table, flip plans and arbitrage, as plain dicts.
 
 A `Desk` is built once per league and published hour, then answers every question
-the UI or CLI asks from memory. All prices are in the reference currency (Chaos).
+the UI or CLI asks from memory. All prices are in the game's reference currency: Chaos
+in PoE 1, Divines in PoE 2 (`games.py`). Fields named after Chaos (`chaos_per_1000_gold`,
+`start_chaos`) are in that reference currency too; they were named when the desk knew one game.
 
 Reading a flip plan
 -------------------
@@ -31,10 +33,10 @@ import numpy as np
 
 from vaalstreet import items as item_meta
 from vaalstreet import pricing
-from vaalstreet.ingest import ANCHORS
+from vaalstreet.games import POE1, Game, game as game_of
 from vaalstreet.ledger import fixed_key, recipe_key
 from vaalstreet.once import Once
-from vaalstreet.panel import CORE, HOUR, LEGS, Panel, ffill, weighted_quantile
+from vaalstreet.panel import CORE, HOUR, Panel, ffill, leg_columns, weighted_quantile
 from vaalstreet.paths import data_dir
 
 DAY = 24
@@ -43,9 +45,8 @@ PATIENCE = (0.15, 0.25, 0.35, 0.5)  # share of a market's volume that trades bey
 # A market's hourly average sometimes prints far from fair value because the book was empty and somebody
 # paid a whole Divine for three oils. That is not a level a second seller could count on, so order levels
 # are never placed more than this far (in log terms, about 1.5x) from fair value.
-PLAN_LEGS = (("chaos", "r", "r"), ("divine", "b", "b"), ("cross", "r", "b"))  # kind, buy market, sell market
 REPLAY_DAYS = 7
-REPLAY_STAKE = 1000.0
+REPLAY_STAKE = 1000.0  # in PoE 1 Chaos; a game counts it in its own reference currency (`Game.unit`)
 SESSION_HOURS = 6  # a sitting; a lot bigger than a quarter of the purse must fill within one
 # A fee your own orders taught wins over the fee table once this many records agree on it, or at
 # once if it is within `FEE_AGREES` times the table's figure (`Costs.fee`).
@@ -91,7 +92,7 @@ def _geo(lo: np.ndarray, hi: np.ndarray) -> np.ndarray:
 
 @dataclass
 class Leg:
-    """Model state for one side market (item vs Chaos, or item vs Divine)."""
+    """Model state for one market of every item: the item against one of the game's currencies."""
 
     name: str
     fair: np.ndarray  # [T, N] this leg's own filtered VWAP
@@ -116,11 +117,6 @@ OUT_OF_LINE = 3.0
 
 def _out_of_line(ratio: float) -> bool:
     return not (1 / OUT_OF_LINE <= ratio <= OUT_OF_LINE)
-
-
-def kind_currency(plan: dict, side: str) -> bool:
-    """Whether a plan's buy or sell order is denominated in the bridge currency (Divine)."""
-    return plan[f"{side}_order"]["currency"] != "Chaos"
 
 
 def _key_part(value: Any) -> Any:
@@ -189,8 +185,9 @@ class Costs:
     assumed: float | None = None
     minutes_per_order: float = 1.0
     table: dict[str, float] = field(default_factory=dict)
-    ref: str = ANCHORS["poe1"][0]  # Chaos: what a Chaos-market sell order wants
-    bridge: str = ANCHORS["poe1"][1]  # Divine: what a Divine-market sell order wants
+    # What a sell order in each market wants: market -> its currency's item id. PoE 1's unless given.
+    currencies: dict[str, str] = field(default_factory=lambda: {m.key: m.item for m in POE1.markets})
+    ref: str = POE1.ref.item  # the reference currency: what a conversion's results are sold for
 
     def fee(self, item_id: str) -> tuple[float | None, dict]:
         """(Gold per unit wanted or None, where it came from)."""
@@ -206,7 +203,7 @@ class Costs:
             return float(listed), {"source": "fee table"}
         # The assumption is Gold per item. A Chaos Orb or a Divine Orb asked for in a sale is not an
         # item you flip: 20 Gold an item would make selling one 100 Chaos item cost 2,000 Gold.
-        if self.assumed is not None and item_id not in (self.ref, self.bridge):
+        if self.assumed is not None and item_id not in self.currencies.values():
             return float(self.assumed), {"source": "your assumption"}
         return None, {"source": "unknown"}
 
@@ -220,7 +217,7 @@ class Costs:
         item, a sell wants its market's currency."""
         if side == "buy":
             return self.order(item_id, units)[0]
-        return self.order(self.bridge if market == "divine" else self.ref, units * currency_per_item)[0]
+        return self.order(self.currencies[market], units * currency_per_item)[0]
 
     @staticmethod
     def _sum(parts: list[tuple[float | None, dict]]) -> tuple[float | None, list[dict]]:
@@ -259,7 +256,9 @@ class Costs:
         asked = plan.get("sell_order") or {}
         if asked.get("item_units") and asked.get("currency_units"):
             per_item = asked["currency_units"] / asked["item_units"]
-            sell = self.order(self.bridge if kind_currency(plan, "sell") else self.ref, per_item)
+            # A plan says which market it sells in; one written by hand may only name the currency.
+            market = plan.get("sell_market") or str(asked["currency"]).lower()
+            sell = self.order(self.currencies[market], per_item)
         else:
             sell = (None, {"id": self.ref, "source": "unknown"})
         gold, sources = self._sum([buy, sell])
@@ -270,16 +269,17 @@ class Costs:
                 | {"gold_buy": _num(buy[0], 4), "gold_sell": _num(sell[0], 4)})
 
     def conversion(self, row: dict, chaos_id: str) -> dict:
-        """Buy `need` inputs, sell `gives` results for Chaos; Chaos itself needs no order on either side.
+        """Buy `need` inputs, sell `gives` results for the reference currency (`chaos_id`: Chaos in
+        PoE 1, Divines in PoE 2); that currency itself needs no order on either side.
 
-        Each input is bought with its own order, which wants that input. The sale wants Chaos: the
-        Chaos the results sell for, times the Chaos fee. A recipe you entered may take several inputs
-        (`inputs`). A result that is the Divine Orb is not sold: Divines are money here, as Chaos is.
+        Each input is bought with its own order, which wants that input. The sale wants the reference
+        currency: what the results sell for, times that currency's fee. A recipe you entered may take
+        several inputs (`inputs`). A result that is one of the game's currencies is not sold: it is money.
         """
         inputs = [(x["id"], x["units"]) for x in row["inputs"]] if row.get("inputs") else [(row["id"], row["need"])]
         parts = [self.order(item_id, units) for item_id, units in inputs if item_id != chaos_id]
         # A reward with no exchange id (priced from stash listings) is sold outside the exchange.
-        if row["reward_id"] not in (chaos_id, self.bridge, None):
+        if row["reward_id"] is not None and row["reward_id"] not in self.currencies.values():
             parts.append(self.order(chaos_id, row["proceeds"] or 0))
         gold, sources = self._sum(parts)
         profit = (row["proceeds"] or 0) - (row["cost"] or 0)
@@ -584,8 +584,10 @@ class Desk:
     realm: str
     panel: Panel
     fv: pricing.FairValue
-    legs: dict[str, Leg]
-    premium: np.ndarray  # [N] latest trailing-median log(Divine leg / Chaos leg)
+    legs: dict[str, Leg]  # one per market of the game, by the market's leg ("r" is the reference market)
+    # [N] latest trailing-median log(store market / base market): how much more the Divine market pays
+    # than the Chaos market in PoE 1, than the Exalted market in PoE 2. `premiums` has every cross.
+    premium: np.ndarray
     meta: dict[str, dict] = field(default_factory=dict)
     cross: list[dict] = field(default_factory=list)  # item-vs-item markets, trailing day
     _replays: dict = field(default_factory=dict, repr=False)
@@ -594,6 +596,11 @@ class Desk:
     # only holds the fitted model, which the runs of every share borrow (`replay`).
     _replay_models: dict = field(default_factory=dict, repr=False)
     _once: Once = field(default_factory=Once, repr=False, compare=False)
+    premiums: dict[str, np.ndarray] = field(default_factory=dict)  # cross kind -> [N], as `premium`
+
+    @property
+    def game(self) -> Game:
+        return game_of(self.realm)
 
     # ------------------------------------------------------------------ build
     @classmethod
@@ -616,12 +623,13 @@ class Desk:
                                [league, int(as_of)]).fetchall()[0][0]
         if last is None:
             raise LookupError(f"No prices for league {league!r}" + ("" if as_of is None else " by that hour"))
-        panel = Panel.load(con, league, CORE + LEGS, since=last - days * DAY * HOUR,
-                           until=None if as_of is None else last)
+        game = game_of(realm)
+        panel = Panel.load(con, league, CORE + leg_columns(game.legs), since=last - days * DAY * HOUR,
+                           until=None if as_of is None else last, legs=game.legs)
         fv = pricing.fair_value(panel["price"], panel["value"])
         # A print is compared with the fair value known *before* it, so a leg cannot explain itself.
         legs = {}
-        for key, label in (("r", "Chaos"), ("b", "Divine")):
+        for key, label in ((m.leg, m.word) for m in game.markets):
             price, lo, hi, vol = panel[f"{key}_price"], panel[f"{key}_lo"], panel[f"{key}_hi"], panel[f"{key}_volume"]
             leg_fv = pricing.fair_value(price, vol * price)
             dev = pricing.leg_deviation(price, fv.fair, leg_fv.fair)[-SWING_WINDOW:]
@@ -637,24 +645,28 @@ class Desk:
                 ffill(_geo(panel[f"{key}_bid_lo"], panel[f"{key}_bid_hi"]), limit=6)[-1],
                 sd=leg_fv.sd[-1], value_24h=np.nansum((vol * price)[-DAY:], axis=0),
             )
-        premium = pricing.leg_premium(panel["r_price"][-DAY:], panel["b_price"][-DAY:])[-1]
-        ref, bridge = ANCHORS[realm]
+        premiums = {
+            game.cross_kind(buy, sell): pricing.leg_premium(panel[f"{game.market(buy).leg}_price"][-DAY:],
+                                                            panel[f"{game.market(sell).leg}_price"][-DAY:])[-1]
+            for buy, sell in game.crosses}
+        premium = premiums[game.cross_kind(game.base, game.store)]
         cross = con.execute(
             """
             SELECT item, quote, sum(volume) AS volume, median(volume_quote / volume) AS rate, count(*) AS hours,
                    arg_max(stock_lo, hour) AS item_resting, arg_max(quote_stock_lo, hour) AS quote_resting
             FROM legs
             WHERE league = $league AND hour > to_timestamp($since) AND hour <= to_timestamp($last) AND volume > 0 AND volume_quote > 0
-              AND item NOT IN ($ref, $bridge) AND quote NOT IN ($ref, $bridge) AND item < quote
+              AND NOT list_contains($money, item) AND NOT list_contains($money, quote) AND item < quote
             GROUP BY item, quote
             HAVING count(*) >= 6
             """,
-            {"league": league, "since": last - DAY * HOUR, "last": last, "ref": ref, "bridge": bridge},
+            {"league": league, "since": last - DAY * HOUR, "last": last, "money": list(game.currencies)},
         ).fetchall()
         root = root or data_dir()
         return cls(
             league, realm, panel, fv, legs, premium, item_meta.load(root, realm),
             [dict(zip(("item", "quote", "volume", "rate", "hours", "item_resting", "quote_resting"), row)) for row in cross],
+            premiums=premiums,
         )
 
     # ------------------------------------------------------------- shortcuts
@@ -664,11 +676,46 @@ class Desk:
 
     @property
     def bridge(self) -> float:
+        """The latest rate of the game's second market: the Divine in Chaos in PoE 1, and the Exalted
+        in Divines in PoE 2. Code that means a market's currency asks `rate`; code that means the
+        Divine's price asks `store_price`."""
         return float(self.panel.bridge[-1])
+
+    def rate(self, market: str) -> float:
+        """What one unit of a market's currency is worth in reference currency at the latest hour
+        (1 for the reference market itself)."""
+        leg = self.game.market(market).leg
+        return 1.0 if leg == "r" else float(self.panel.rates[leg][-1])
+
+    @property
+    def rates(self) -> dict[str, float | None]:
+        """Market -> `rate`, for every market of the game."""
+        return {m.key: _num(self.rate(m.key)) for m in self.game.markets}
+
+    @property
+    def store_rate(self) -> float:
+        """The store currency (the Divine) in reference currency: what a worth is divided by to read
+        it in Divines. One in PoE 2, which counts in Divines already."""
+        return self.rate(self.game.store)
+
+    @property
+    def store_price(self) -> float:
+        """The Divine's price in the everyday currency: Chaos in PoE 1, Exalted in PoE 2."""
+        return self.rate(self.game.store) / self.rate(self.game.base)
+
+    def _store_series(self, panel: Panel | None = None) -> np.ndarray:
+        """[T] `store_price` at every hour of a panel (the desk's own unless one is given)."""
+        rates = (panel or self.panel).rates
+        with np.errstate(divide="ignore", invalid="ignore"):
+            return rates[self.game.market(self.game.store).leg] / rates[self.game.market(self.game.base).leg]
+
+    def leg_of(self, market: str) -> Leg:
+        """The model state of one market, by the market's name ("chaos", "divine", "exalted")."""
+        return self.legs[self.game.market(market).leg]
 
     def fair(self, item_id: str) -> float | None:
         """Latest fair value of an item id; the reference currency itself is worth 1."""
-        if item_id == ANCHORS[self.realm][0]:
+        if item_id == self.game.ref.item:
             return 1.0
         try:
             value = float(self.fv.fair[-1, self.panel.index(item_id)])
@@ -678,7 +725,7 @@ class Desk:
 
     def fair_range(self, item_id: str) -> tuple[float, float, float] | None:
         """Latest (low, fair, high) of an item id: fair value and one sd of its uncertainty either side."""
-        if item_id == ANCHORS[self.realm][0]:
+        if item_id == self.game.ref.item:
             return 1.0, 1.0, 1.0
         try:
             i = self.panel.index(item_id)
@@ -694,12 +741,16 @@ class Desk:
     # ---------------------------------------------------------------- market
     def summary(self) -> dict:
         value = np.nansum(self.panel["value"][-DAY:], axis=0)
+        store = self._store_series()
         return {
             "league": self.league,
             "as_of": self.as_of,
             "first_hour": int(self.panel.hours[0]),
-            "bridge": _num(self.bridge),
-            "bridge_change_24h": _num(self.panel.bridge[-1] / self.panel.bridge[max(-DAY - 1, -len(self.panel.bridge))] - 1),
+            # The Divine's price in the everyday currency (Chaos in PoE 1, Exalted in PoE 2) and its move.
+            "bridge": _num(self.store_price),
+            "bridge_change_24h": _num(store[-1] / store[max(-DAY - 1, -len(store))] - 1),
+            # What one unit of each market's currency is worth in reference currency.
+            "rates": self.rates,
             "items": int((self._age() < DAY).sum()),
             "value_24h": _num(value.sum()),
         }
@@ -733,7 +784,8 @@ class Desk:
 
         chg_24, chg_7d = change(DAY), change(7 * DAY)
         spark_rows = np.arange(max(0, T - 72), T, 3)
-        r, b = self.legs["r"], self.legs["b"]
+        r = self.legs["r"]
+        markets = [(m.key, self.legs[m.leg]) for m in self.game.markets]
         ask_value = np.nan_to_num(r.ask_units) * fair[-1]
         with np.errstate(divide="ignore", invalid="ignore"):
             imbalance = (r.bid_value - ask_value) / (r.bid_value + ask_value)
@@ -757,8 +809,8 @@ class Desk:
                 "value_24h": _num(value_24h[i]),
                 "active": _num(active[i], 3),
                 # A market that prints a couple of times a day does not have a price worth quoting.
-                "chaos": _num(r.fair[-1, i]) if r.active[i] >= 0.25 and r.age[i] < 6 else None,
-                "divine": _num(b.fair[-1, i]) if b.active[i] >= 0.25 and b.age[i] < 6 else None,
+                **{key: _num(leg.fair[-1, i]) if leg.active[i] >= 0.25 and leg.age[i] < 6 else None
+                   for key, leg in markets},
                 "premium": _num(self.premium[i], 4),
                 "imbalance": _num(imbalance[i], 3),
                 # The model's split of hourly returns: real movement vs print-to-print bounce (log sd).
@@ -777,37 +829,43 @@ class Desk:
             "t": p.hours[rows].tolist(),
             "price": p["price"][rows, i], "fair": self.fv.fair[rows, i],
             "fair_low": self.fv.low[rows, i], "fair_high": self.fv.high[rows, i], "value": p["value"][rows, i],
-            "bridge": p.bridge[rows],
-            "chaos": p["r_price"][rows, i], "chaos_lo": p["r_lo"][rows, i], "chaos_hi": p["r_hi"][rows, i],
-            "divine": p["b_price"][rows, i], "divine_lo": p["b_lo"][rows, i], "divine_hi": p["b_hi"][rows, i],
-            "chaos_fair": self.legs["r"].fair[rows, i], "divine_fair": self.legs["b"].fair[rows, i],
+            "bridge": self._store_series()[rows],
+            **{f"{m.key}{suffix}": p[f"{m.leg}_{column}"][rows, i] for m in self.game.markets
+               for suffix, column in (("", "price"), ("_lo", "lo"), ("_hi", "hi"))},
+            **{f"{m.key}_fair": self.legs[m.leg].fair[rows, i] for m in self.game.markets},
             "ask_units": _geo(p["r_stock_lo"][rows, i], p["r_stock_hi"][rows, i]),
             "bid_value": _geo(p["r_bid_lo"][rows, i], p["r_bid_hi"][rows, i]),
         }
         out = {k: (v if k == "t" else [_num(x) for x in v]) for k, v in cols.items()}
-        out.update(id=p.items[i], name=p.names[i], category=p.categories[i])
+        out.update(id=p.items[i], name=p.names[i], category=p.categories[i], rates=self.rate_series(rows))
         return out
 
+    def rate_series(self, rows=slice(None)) -> dict[str, list]:
+        """Market -> what one unit of its currency was worth in reference currency at each hour, for
+        the markets that are converted. A chart divides by it to show its figures in that currency."""
+        return {m.key: [_num(x) for x in self.panel.rates[m.leg][rows]] for m in self.game.others}
+
     # ----------------------------------------------------------------- flips
-    def _order(self, price: float, in_divine: bool, max_currency: float = math.inf,
+    def _order(self, price: float, market: str, max_currency: float = math.inf,
                max_items: float = math.inf, at_most: bool = False) -> dict | None:
-        """The order to post for a level of `price` Chaos per item: the smallest whole-number ratio
-        within `RATIO_TOLERANCE` of it, in Chaos or in Divines. The caps are in that currency's units
-        and in items; None when nothing fits them. `at_most` asks instead for the highest price the
-        caps can state that is not above the level (`pricing.lot_ratio_at_most`)."""
-        unit = self.bridge if in_divine else 1.0
+        """The order to post in one market for a level of `price` per item (in reference currency):
+        the smallest whole-number ratio within `RATIO_TOLERANCE` of it, in that market's currency.
+        The caps are in that currency's units and in items; None when nothing fits them. `at_most`
+        asks instead for the highest price the caps can state that is not above the level
+        (`pricing.lot_ratio_at_most`)."""
+        unit = self.rate(market)
         pair = (pricing.lot_ratio_at_most(price / unit, max_currency, max_items) if at_most
                 else pricing.lot_ratio(price / unit, RATIO_TOLERANCE, max_currency, max_items))
         if pair is None:
             return None
         pay, get = pair
-        return {"currency": "Divine" if in_divine else "Chaos", "currency_units": pay, "item_units": get,
-                "price": _num(pay / get * unit), "exact": pay / get * unit}
+        return {"currency": self.game.market(market).word, "currency_units": pay,
+                "item_units": get, "price": _num(pay / get * unit), "exact": pay / get * unit}
 
     def _level(self, leg: Leg, side: str, reach: float) -> tuple[np.ndarray, np.ndarray]:
         """Per item, the price an order on `side` of one market rests at for patience `reach`.
 
-        Returns (log of the level against fair value, the level in Chaos). A buy level is the price
+        Returns (log of the level against fair value, the level in reference currency). A buy level is the price
         at or below which `reach` of the market's units traded over the last `SWING_WINDOW` hours, a
         sell level the one at or above which `reach` of them traded. Volume-weighted, so an hour in
         which three units changed hands at a silly ratio cannot set it. Flip plans and the stash's
@@ -825,12 +883,12 @@ class Desk:
         The orders are cut again from the plan's levels, not from its uncut orders, so rounding
         never piles on rounding.
         """
-        buy_unit = self.bridge if plan["kind"] == "divine" else 1.0
-        buy = self._order(plan["buy_level"], plan["kind"] == "divine", max_currency=bankroll / buy_unit)
+        buy_unit = self.rate(plan["buy_market"])
+        buy = self._order(plan["buy_level"], plan["buy_market"], max_currency=bankroll / buy_unit)
         if not buy:
             return None
         buy_price = buy.pop("exact")
-        sell = self._order(plan["sell_level"], plan["kind"] != "chaos", max_items=bankroll / buy_price)
+        sell = self._order(plan["sell_level"], plan["sell_market"], max_items=bankroll / buy_price)
         if not sell:
             return None
         sell_price = sell.pop("exact")
@@ -896,7 +954,8 @@ class Desk:
         n_obs = {key: np.sum(~np.isnan(leg.dev), axis=0) for key, leg in self.legs.items()}
         best: dict[tuple[str, int], dict] = {}
         replay = self.replay(share)
-        for kind, buy_key, sell_key in PLAN_LEGS:
+        for kind, buy_market, sell_market in self.game.plans:
+            buy_key, sell_key = self.game.market(buy_market).leg, self.game.market(sell_market).leg
             buy_leg, sell_leg = self.legs[buy_key], self.legs[sell_key]
             usable = (
                 (n_obs[buy_key] >= 12) & (n_obs[sell_key] >= 12) & np.isfinite(fair)
@@ -935,8 +994,8 @@ class Desk:
                     # The orders it would post must clear the margin too, and fill one lot in time. An order
                     # fills in multiples of its ratio, so the larger of the two orders' item counts is one
                     # lot, and a level that cannot fill one within `LOT_WINDOW` is not a plan.
-                    buy_order = self._order(float(buy[i]), kind == "divine")
-                    sell_order = self._order(float(sell[i]), kind != "chaos")
+                    buy_order = self._order(float(buy[i]), buy_market)
+                    sell_order = self._order(float(sell[i]), sell_market)
                     buy_price, sell_price = buy_order.pop("exact"), sell_order.pop("exact")
                     posted_margin = sell_price / buy_price - 1
                     lot = max(buy_order["item_units"], sell_order["item_units"])
@@ -949,6 +1008,7 @@ class Desk:
                         bid_queue = buy_leg.bid_value[i] / (buy_leg.flow[i] * buy_leg.fair[-1, i])
                     best[(kind, i)] = {
                         "id": p.items[i], "name": p.names[i], "category": p.categories[i], "kind": kind,
+                        "buy_market": buy_market, "sell_market": sell_market,
                         "buy": _num(buy_price), "sell": _num(sell_price), "margin": _num(posted_margin, 4),
                         "buy_level": _num(buy[i]), "sell_level": _num(sell[i]),
                         "reach": reach,
@@ -966,27 +1026,27 @@ class Desk:
                         "replay": replay.get((kind, p.items[i], reach)),
                     }
         plans = list(best.values())
-        r_fair, b_fair = self.legs["r"].fair[-1], self.legs["b"].fair[-1]
         for plan in plans:
-            if plan["kind"] == "cross":
+            if plan["buy_market"] != plan["sell_market"]:
                 # The two markets are real, but a Divine market far above the Chaos market is a thin
                 # crowd paying a lot per lot: the plan fills rarely, and its promise is the least reliable.
                 i = p._by_id[plan["id"]]
+                low, high = self.leg_of(plan["buy_market"]), self.leg_of(plan["sell_market"])
                 with np.errstate(divide="ignore", invalid="ignore"):
-                    gap = float(b_fair[i] / r_fair[i])
+                    gap = float(high.fair[-1, i] / low.fair[-1, i])
                 plan["divine_gap"] = _num(gap, 3)
-                plan["warning"] = (f"The Divine market pays {gap:.0f}x the Chaos market here; it fills rarely."
+                plan["warning"] = (f"The {high.name} market pays {gap:.0f}x the {low.name} market here; it fills rarely."
                                    if math.isfinite(gap) and gap > OUT_OF_LINE else None)
             plan["slow"] = self._slow(plan)
             del plan["level_profit"]  # chose the patience level; the posted orders' profit is the one shown
             plan["profit_per_hour"] = _num(plan["profit_per_hour"], 4)
             plan["flow_value"] = _num((plan["units_per_hour"] or 0) * (plan["buy"] or 0), 4)
             plan["lot_cost"] = _num(max(
-                plan["buy_order"]["currency_units"] * (self.bridge if kind_currency(plan, "buy") else 1.0),
+                plan["buy_order"]["currency_units"] * self.rate(plan["buy_market"]),
                 plan["sell_order"]["item_units"] * (plan["buy"] or 0)), 4)
         if bankroll:
             plans = [fitted for plan in plans if (fitted := self._fit(plan, bankroll, min_margin))]
-        plans = [(costs or Costs()).flip(plan) for plan in plans]  # after _fit: Gold follows the capped profit
+        plans = [(costs or self.costs()).flip(plan) for plan in plans]  # after _fit: Gold follows the capped profit
         plans.sort(key=lambda plan: -(plan["profit_per_hour"] or 0))
         return plans
 
@@ -996,9 +1056,10 @@ class Desk:
         if hours is None or hours <= SESSION_HOURS:
             return None
         market, value = plan["slow_market"], plan.get("slow_market_value_24h") or 0.0
-        amount = value / self.bridge if market == "Divine" else value
+        money = next(m for m in self.game.markets if m.word == market)
+        amount = value / self.rate(money.key)
         traded = f"{amount:,.0f}" if amount >= 9.95 else f"{amount:.2g}"
-        unit = "Chaos" if market == "Chaos" else "Divine" if traded == "1" else "Divines"
+        unit = money.word if traded == "1" else money.plural
         # Just past a sitting must not read "every 6 hours"; one decimal place under ten hours.
         every = f"{hours:.0f}" if hours >= 9.95 else f"{hours:.1f}"
         return (f"Slow: at your share of the trade, one lot fills about every {every} hours. "
@@ -1045,34 +1106,43 @@ class Desk:
             # Never run: it only holds the model. Every level the runs will ask for is fitted here,
             # each market's from one sort of its windows.
             base = backtest.Simulation(window)
-            for leg in dict.fromkeys(leg for _, *legs in PLAN_LEGS for leg in legs):
+            for leg in self.game.legs:
                 base.fit_swings(leg, [level for reach in PATIENCE for level in (reach, 1 - reach)])
             self._replay_models[days] = (window, base)
         window, base = self._replay_models[days]
         n, T = len(window.items), len(window.hours)
         start = min(SWING_WINDOW, T - 1)  # Swing's warm-up: it posts its first orders at this hour
         hours = max(T - 1 - start, 1)
-        b0, b1 = float(window.bridge[start]), float(window.bridge[-1])
+        # What holding Divines made over the same hours, in reference currency: the Divine's rise in
+        # Chaos in PoE 1, and nothing in PoE 2, whose stake is counted in Divines to begin with.
+        held = window.rates[self.game.market(self.game.store).leg]
+        b0, b1 = float(held[start]), float(held[-1])
         divines = b1 / b0 - 1 if math.isfinite(b0) and math.isfinite(b1) and b0 > 0 else 0.0
+        stake = REPLAY_STAKE * self.game.unit
         out: dict[tuple[str, str, float], dict] = {}
-        for kind, buy_leg, sell_leg in PLAN_LEGS:
+        for kind, buy_market, sell_market in self.game.plans:
+            buy_leg, sell_leg = self.game.market(buy_market).leg, self.game.market(sell_market).leg
             for reach in PATIENCE:
-                sim = backtest.Simulation(window, capital=REPLAY_STAKE * n, participation=share, attention=4,
+                sim = backtest.Simulation(window, capital=stake * n, participation=share, attention=4,
                                           model_from=base)  # one model fit for every run, of this share and of any other
                 sim.run(backtest.Swing(top=n, per_item=1 / n, buy_leg=buy_leg, sell_leg=sell_leg, min_margin=0.02,
                                        reach=reach, warmup=start))
                 profit = sim.profit()
                 for i, item_id in enumerate(window.items):
                     if sim.sales[i] or sim.position[i] > 0:
-                        r = profit[i] / REPLAY_STAKE
+                        r = profit[i] / stake
                         out[(kind, item_id, reach)] = {
                             "return": _num(r, 3), "sales": int(sim.sales[i]),
-                            "realized": _num(sim.realized[i] / REPLAY_STAKE, 3),
-                            "capital": _num(sim.peak_cost[i], 4), "hours": hours, "stake": REPLAY_STAKE,
+                            "realized": _num(sim.realized[i] / stake, 3),
+                            "capital": _num(sim.peak_cost[i], 4), "hours": hours, "stake": stake,
                             "divines": _num(divines, 3), "vs_divine": _num((1 + r) / (1 + divines) - 1, 3),
-                            **_per_hour(r, divines, REPLAY_STAKE, hours),
+                            **_per_hour(r, divines, stake, hours),
                         }
         return out
+
+    def costs(self, **known) -> "Costs":
+        """A `Costs` for this game's currencies. With nothing else known, every Gold figure is unknown."""
+        return Costs(currencies={m.key: m.item for m in self.game.markets}, ref=self.game.ref.item, **known)
 
     # ------------------------------------------------------------- arbitrage
     @staticmethod
@@ -1086,7 +1156,7 @@ class Desk:
         Returns [(need, gives, reward index or -1 for the reference currency, steps)], one entry per
         chain length: 3 essences make 1 of the next tier, so 9 make 1 of the tier after that.
         """
-        ref_name = self.meta.get(ANCHORS[self.realm][0], {}).get("name", "Chaos Orb")
+        ref_name = self.meta.get(self.game.ref.item, {}).get("name", self.game.ref.name)
         chain, need, gives, current = [], 1, 1, item_id
         for step in range(1, max_steps + 1):
             recipe = self.meta.get(current, {}).get("set")
@@ -1116,7 +1186,9 @@ class Desk:
         the same way. Vendor prices among them are swaps for `loops`, not conversions."""
         p = self.panel
         by_name = {name: i for i, name in enumerate(p.names)}
-        r, quick = self.legs["r"], self.legs["b"]
+        r, quick = self._quick_exit, self._quick_entry
+        flow = self._flow()
+        ref_id = self.game.ref.item
         fair = self.fv.fair[-1]
         value_24h = np.nansum(p["value"][-DAY:], axis=0)
         age = self._age()
@@ -1136,13 +1208,13 @@ class Desk:
                 else:
                     continue
                 cost, out_fair = need * float(fair[i]), gives * reward_fair
-                sets = share * (r.flow[i] + quick.flow[i]) / need
+                sets = share * flow[i] / need
                 recipe = self.meta[item_id]["set"]
                 out.append({
                     "id": item_id, "name": p.names[i], "need": need, "gives": gives, "steps": steps,
                     "how": recipe.get("how", "set"),
                     "reward": p.names[j] if j >= 0 else recipe["reward"],
-                    "reward_id": p.items[j] if j >= 0 else ANCHORS[self.realm][0],
+                    "reward_id": p.items[j] if j >= 0 else ref_id,
                     "cost": _num(cost), "proceeds": _num(out_fair),
                     "margin": _num(out_fair / cost - 1, 4),
                     # Pay the richer market for the inputs and dump the reward in the cheaper one.
@@ -1151,14 +1223,14 @@ class Desk:
                     "profit_per_hour": _num(sets * (out_fair - cost), 4),
                     "value_24h": _num(value_24h[i]),
                     "reward_value_24h": _num(value_24h[j]) if j >= 0 else None,
-                    "recipe_key": recipe_key("set", [item_id, p.items[j] if j >= 0 else ANCHORS[self.realm][0]]),
+                    "recipe_key": recipe_key("set", [item_id, p.items[j] if j >= 0 else ref_id]),
                 })
         for recipe in fixed or []:
             if recipe["kind"] == "recipe":
                 row = self._your_recipe(recipe, share, value_24h)
                 if row:
                     out.append(row)
-        out = [(costs or Costs()).conversion(row, ANCHORS[self.realm][0]) for row in out]
+        out = [(costs or self.costs()).conversion(row, ref_id) for row in out]
         out.sort(key=lambda row: -(row["profit_per_hour"] or 0))
         return out
 
@@ -1174,7 +1246,7 @@ class Desk:
         from vaalstreet.ninja import CREDIT, NOTE
 
         p = self.panel
-        r, quick = self.legs["r"], self.legs["b"]
+        flow = self._flow()
         fair = self.fv.fair[-1]
         value_24h = np.nansum(p["value"][-DAY:], axis=0)
         age = self._age()
@@ -1188,7 +1260,7 @@ class Desk:
                 continue
             need, gives = recipe["need"], recipe["gives"]
             cost, proceeds = need * float(fair[i]), gives * price["chaos"]
-            sets = share * (r.flow[i] + quick.flow[i]) / need
+            sets = share * flow[i] / need
             out.append({
                 "id": item_id, "name": p.names[i], "need": need, "gives": gives, "steps": 1, "how": "set",
                 "reward": recipe["reward"], "reward_id": None, "reward_kind": recipe["kind"],
@@ -1202,13 +1274,27 @@ class Desk:
                 "reward_fetched": price.get("fetched"), "reward_stale": bool(price.get("stale")),
                 "reward_variant": price.get("variant"),
             })
-        out = [(costs or Costs()).conversion(row, ANCHORS[self.realm][0]) for row in out]
+        out = [(costs or self.costs()).conversion(row, self.game.ref.item) for row in out]
         out.sort(key=lambda row: -(row["profit_per_hour"] or 0))
         return out
 
+    @property
+    def _quick_entry(self) -> Leg:
+        """The market to buy in when in a hurry: the Divine market, which is usually the dearer one."""
+        return self.leg_of(self.game.store)
+
+    @property
+    def _quick_exit(self) -> Leg:
+        """The market to sell into when in a hurry: the everyday currency's, usually the cheaper one."""
+        return self.leg_of(self.game.base)
+
+    def _flow(self) -> np.ndarray:
+        """[N] units an item trades per hour over all its markets, trailing day."""
+        return sum(leg.flow for leg in self.legs.values())
+
     def _price(self, item_id: str) -> dict | None:
         """One unit's fair value, its quick buy and sell price, and its trade, in reference currency."""
-        if item_id == ANCHORS[self.realm][0]:
+        if item_id == self.game.ref.item:
             return {"fair": 1.0, "buy": 1.0, "sell": 1.0, "flow": math.inf}
         i = self.panel._by_id.get(item_id)
         if i is None:
@@ -1216,13 +1302,13 @@ class Desk:
         fair = float(self.fv.fair[-1, i])
         if not math.isfinite(fair) or self._age()[i] >= DAY:
             return None
-        r, quick = self.legs["r"], self.legs["b"]
+        r, quick = self._quick_exit, self._quick_entry
         # As for the built-in recipes: buy through the Divine market, sell into the Chaos market,
         # and never assume better than fair value.
         buy = float(quick.fair[-1, i]) if self._quotable(quick, i) else fair
         sell = float(r.fair[-1, i]) if self._quotable(r, i) else fair
         return {"fair": fair, "buy": max(buy, fair), "sell": min(sell, fair),
-                "flow": float(r.flow[i] + quick.flow[i])}
+                "flow": float(self._flow()[i])}
 
     def _your_recipe(self, recipe: dict, share: float, value_24h: np.ndarray) -> dict | None:
         """A recipe you entered, priced like a built-in one. None while any of its items has no price."""
@@ -1256,14 +1342,14 @@ class Desk:
             "fixed_id": recipe.get("id"), "note": recipe.get("note", ""),
         }
 
-    def loops(self, min_edge: float = 0.03, min_value: float = 200.0, chaos_only: bool = False,
+    def loops(self, min_edge: float = 0.03, min_value: float | None = None, chaos_only: bool = False,
               share: float = 0.1, swaps: int = 3, fixed: list[dict] | None = None,
               costs: Costs | None = None) -> list[dict]:
         """Round trips through item-for-item markets: buy A, swap A for B (then B for C, ...), sell.
 
         Each swap uses that market's typical traded rate over the last day; entry is the cheaper of
-        an item's own markets and exit the dearer (with `chaos_only`, both are the Chaos market,
-        for purses too small to deal in Divines). `edge` is what comes back per unit put in at those
+        an item's own markets and exit the dearer (with `chaos_only`, both are the everyday
+        currency's market - Chaos in PoE 1, Exalted in PoE 2 - for purses too small to deal in Divines). `edge` is what comes back per unit put in at those
         rates, as if fractions could be pushed through every step; `rates`, `buy` and `sell` are the
         same theoretical figures. Side markets are thin, so `value_24h` - what actually went through
         the thinnest step - matters as much as the edge, and `resting_value` says whether orders are
@@ -1307,42 +1393,52 @@ class Desk:
         with the Divines, after sorting.
         """
         # The walk is remembered without the Gold fees: they price a trip, they do not choose it.
-        costs = costs or Costs()
+        costs = costs or self.costs()
         return [costs.loop(row) | {"smaller": costs.loop(row["smaller"]) if row["smaller"] else None}
                 for row in self._loop_rows(min_edge, min_value, chaos_only, share, swaps, fixed) if row["trip"]]
 
-    def loops_not_whole(self, min_edge: float = 0.03, min_value: float = 200.0, chaos_only: bool = False,
+    def loops_not_whole(self, min_edge: float = 0.03, min_value: float | None = None, chaos_only: bool = False,
                         share: float = 0.1, swaps: int = 3, fixed: list[dict] | None = None) -> int:
         """How many paths `loops` leaves out because no whole trip of them pays (see `loops`)."""
         return sum(not row["trip"] for row in self._loop_rows(min_edge, min_value, chaos_only, share, swaps, fixed))
 
     @_memo
-    def _loop_rows(self, min_edge: float = 0.03, min_value: float = 200.0, chaos_only: bool = False,
+    def _loop_rows(self, min_edge: float = 0.03, min_value: float | None = None, chaos_only: bool = False,
                    share: float = 0.1, swaps: int = 3, fixed: list[dict] | None = None) -> list[dict]:
         """Every path `loops` walks, listed or not: a row with `trip` None has no profitable whole trip."""
         swaps = max(1, min(int(swaps), MAX_SWAPS))
-        r, b = self.legs["r"], self.legs["b"]
+        game = self.game
+        if min_value is None:
+            min_value = 200.0 * game.unit  # a day's trade below 200 PoE 1 Chaos cannot carry a path
+        r = self.legs["r"]
         index = self.panel._by_id
-        ref, divine = ANCHORS[self.realm]
-        quotes: dict[tuple[str, bool], tuple | None] = {}
+        ref = game.ref.item
+        # A currency other than the reference is a stop a path can make: sell A for it in A's market
+        # against it, buy C with it in C's. PoE 1 has one such stop, the Divine; PoE 2 has the Exalted
+        # and the Chaos Orb. `stops` is market -> that currency's item id.
+        stops = {m.key: m.item for m in game.others}
+        order_of = {m.key: n for n, m in enumerate(game.markets)}
+        quotes: dict[tuple[str, str | None], tuple | None] = {}
 
-        def quote(item_id: str, chaos_here: bool = False) -> tuple | None:
+        def quote(item_id: str, taken: str | None = None) -> tuple | None:
             """(entry cost, exit proceeds) for one unit, in reference currency, the value the market
-            you would buy in and the one you would sell in traded over the last day, and whether the
-            sale and the purchase are in the Divine market."""
+            you would buy in and the one you would sell in traded over the last day, and the markets
+            the sale and the purchase are in. `taken` is a market the path already uses next to this
+            item, as a stop; the item's own purchase or sale goes through another."""
             if item_id == ref:
-                return (1.0, 1.0, math.inf, math.inf, False, False)
-            key = (item_id, chaos_here)
+                return (1.0, 1.0, math.inf, math.inf, game.ref.key, game.ref.key)
+            key = (item_id, taken)
             if key not in quotes:
                 i = index.get(item_id)
-                legs = (r,) if chaos_only or chaos_here else (r, b)
-                options = [(float(leg.fair[-1, i]), float(leg.flow[i]) * DAY * float(leg.fair[-1, i]), leg is b)
-                           for leg in legs if i is not None and self._quotable(leg, i)]
+                allowed = [m for m in game.markets if m.key != taken and (not chaos_only or m.key == game.base)]
+                options = [(float(self.legs[m.leg].fair[-1, i]),
+                            float(self.legs[m.leg].flow[i]) * DAY * float(self.legs[m.leg].fair[-1, i]), order_of[m.key], m.key)
+                           for m in allowed if i is not None and self._quotable(self.legs[m.leg], i)]
                 if options:
-                    (buy, buy_value, buys_divines), (sell, sell_value, for_divines) = min(options), max(options)
+                    (buy, buy_value, _, buy_market), (sell, sell_value, _, sell_market) = min(options), max(options)
                     # The last two say which market the sale and the purchase are in: they set their
                     # orders' currency and the sale's Gold.
-                    quotes[key] = (buy, sell, buy_value, sell_value, for_divines, buys_divines)
+                    quotes[key] = (buy, sell, buy_value, sell_value, sell_market, buy_market)
                 else:
                     quotes[key] = None
             return quotes[key]
@@ -1364,21 +1460,22 @@ class Desk:
                 (m["quote"], m["rate"], value, m["hours"], float(m.get("quote_resting") or 0) * pb, "swap", None, None))
             edges.setdefault(m["quote"], []).append(
                 (m["item"], 1 / m["rate"], value, m["hours"], float(m.get("item_resting") or 0) * pa, "swap", None, None))
-        if not chaos_only:
+        for how, stop in ({} if chaos_only else stops).items():
+            b, unit = self.leg_of(how), self.rate(how)
             for i, item_id in enumerate(self.panel.items):
-                if item_id in (ref, divine) or not (self._quotable(b, i) and self._quotable(r, i)):
+                if item_id in (ref, stop) or not (self._quotable(b, i) and self._quotable(r, i)):
                     continue
-                price = float(b.fair[-1, i])  # Chaos per unit through the Divine market
+                price = float(b.fair[-1, i])  # reference currency per unit through this market
                 value = float(b.flow[i]) * DAY * price
                 if value < min_value or _out_of_line(price / float(r.fair[-1, i])):
                     continue
                 hours = int(round(float(b.active[i]) * DAY))
-                # Rates are in Divines, so a pair of Divine swaps comes to the ratio of the two Divine
-                # markets and the Divine price itself cancels.
+                # Rates are in the stop's currency, so a pair of swaps through it comes to the ratio of
+                # the two items' markets against it, and the currency's own price cancels.
                 edges.setdefault(item_id, []).append(
-                    (divine, price / self.bridge, value, hours, float(np.nan_to_num(b.bid_value[i])), "divine", None, None))
-                edges.setdefault(divine, []).append(
-                    (item_id, self.bridge / price, value, hours, float(np.nan_to_num(b.ask_units[i])) * price, "divine", None, None))
+                    (stop, price / unit, value, hours, float(np.nan_to_num(b.bid_value[i])), how, None, None))
+                edges.setdefault(stop, []).append(
+                    (item_id, unit / price, value, hours, float(np.nan_to_num(b.ask_units[i])) * price, how, None, None))
         for v in fixed or []:
             if v["kind"] == "vendor" and len(v["inputs"]) == 1:
                 pay, units = v["inputs"][0]
@@ -1394,7 +1491,7 @@ class Desk:
                      fixed_key("vendor", v["inputs"], v["output"], v["gives"]), lot))
 
         out = []
-        worth = {ref: 1.0, divine: self.bridge}
+        worth = {m.item: self.rate(m.key) for m in game.markets}
 
         ratios: dict[float, tuple[int, int]] = {}  # the same step recurs on many paths
 
@@ -1410,8 +1507,8 @@ class Desk:
             """The orders of a path, in turn: buy the first item, each swap, sell the last."""
             steps = []
             if path[0] != ref:
-                market = "divine" if start[5] else "chaos"
-                cur = divine if start[5] else ref
+                market = start[5]
+                cur = game.market(market).item
                 steps.append(order_step("buy", cur, path[0], start[0] / worth[cur], market))
             for k, rate in enumerate(rates):
                 if hows[k] == "vendor":
@@ -1420,10 +1517,10 @@ class Desk:
                                   "get_n": lots[k][1], "market": None})
                 else:
                     steps.append(order_step(hows[k], path[k], path[k + 1], 1 / rate,
-                                            "divine" if hows[k] == "divine" else None))
+                                            hows[k] if hows[k] in stops else None))
             if path[-1] != ref:
-                market = "divine" if end[4] else "chaos"
-                cur = divine if end[4] else ref
+                market = end[4]
+                cur = game.market(market).item
                 # A sale gives items for currency: cut it as the currency's price per item, then turn it round.
                 sale = order_step("sell", cur, path[-1], end[1] / worth[cur], market)
                 steps.append(sale | {"give_id": sale["get_id"], "give_name": sale["get_name"], "give_n": sale["get_n"],
@@ -1445,7 +1542,7 @@ class Desk:
                 "start_chaos": _num(trip["start_chaos"], 6),
                 # What the first order pays, in the currency it pays: Chaos, or Divines.
                 "start_units": trip["start_units"],
-                "start_currency": "Divine" if trip["steps"][0]["give_id"] == divine else "Chaos",
+                "start_currency": (game.by_item(trip["steps"][0]["give_id"]) or game.ref).word,
                 "profit_per_trip": _num(trip["profit"], 6), "whole_edge": _num(whole_edge, 4),
                 "asks_more": bool(whole_edge > edge + 1e-9),
                 # Trips a day at that share: what went through, over what one trip puts in.
@@ -1456,9 +1553,14 @@ class Desk:
                 "profit_per_hour": _num(taken_per_day * counted / DAY, 4),  # the unit flips and conversions use
             }
 
+        def stops_at(path: list[str], hows: list[str]) -> list[int]:
+            """Where a path stops at a currency: the places in it reached by selling for that currency."""
+            return [k + 1 for k, how in enumerate(hows) if how in stops and path[k + 1] == stops[how]]
+
         def emit(path: list[str], rates: list[float], hows: list[str], keys: list[str], lots: list,
                  value: float, hours: int, resting: float) -> None:
-            start, end = quote(path[0], hows[0] == "divine"), quote(path[-1], hows[-1] == "divine")
+            start = quote(path[0], hows[0] if hows[0] in stops else None)
+            end = quote(path[-1], hows[-1] if hows[-1] in stops else None)
             if not start or not end:
                 return
             if not math.isfinite(value):  # vendor swaps alone
@@ -1472,10 +1574,9 @@ class Desk:
             edge = math.prod(rates) * end[1] / start[0] - 1
             if edge < min_edge:
                 return
-            if "divine" in hows:
+            for k in stops_at(path, hows):
                 # Stop at the item before Divine and sell it in its dearer market instead: the Divine
                 # stop has to earn more than that, or it is only the cross flip in disguise.
-                k = path.index(divine)
                 before, first = quote(path[k - 1]), quote(path[0])
                 if not before or not first:
                     return
@@ -1488,8 +1589,9 @@ class Desk:
                 "rates": [_num(rate) for rate in rates],
                 "buy": _num(start[0]), "sell": _num(end[1]), "edge": _num(edge, 4),
                 # The markets the first item is bought in and the last item sold in, and the Divine's price.
-                "buy_market": "divine" if start[5] else "chaos",
-                "sell_market": "divine" if end[4] else "chaos", "divine_price": _num(self.bridge),
+                "buy_market": start[5], "sell_market": end[4],
+                # What one unit of each market's currency is worth; `divine_price` is the Divine's.
+                "divine_price": _num(self.store_rate), "rates": self.rates,
                 "value_24h": _num(value), "hours": int(hours),
                 # Orders already waiting on the other side of the thinnest swap, at the latest hour's low point.
                 "resting_value": _num(resting, 4),
@@ -1507,11 +1609,11 @@ class Desk:
 
         def walk(path, rates, hows, keys, lots, value, hours, resting) -> None:
             for to, rate, v, h, rest, how, key, lot in edges.get(path[-1], ()):
-                if to in path or (how == "divine" and path[0] == divine):
+                if to in path or (how in stops and path[0] == stops[how]):
                     continue
                 step = (path + [to], rates + [rate], hows + [how], keys + [key], lots + [lot],
                         min(value, v), min(hours, h), min(resting, rest))
-                if not (how == "divine" and to == divine):  # Divine is never where a path ends
+                if not (how in stops and to == stops[how]):  # a currency stop is never where a path ends
                     emit(*step)
                 if len(rates) + 1 < swaps:
                     walk(*step)
@@ -1523,20 +1625,24 @@ class Desk:
         # Divine markets are deep, and one item that is cheap through Divines pairs with every item
         # that is dear through them, so Divine paths would crowd out everything else. Keep the best
         # one per item you start with and per item you buy with the Divines.
-        seen: set[tuple[str, str]] = set()
+        seen: set[tuple[str, str, str]] = set()
         kept = []
         for row in out:
-            if "divine" in row["via"]:
-                ids = [x["id"] for x in row["path"]]
-                start, bought = ("start", ids[0]), ("bought", ids[ids.index(divine) + 1])
+            ids = [x["id"] for x in row["path"]]
+            at = stops_at(ids, row["via"])
+            if at:
+                stop = ids[at[0]]
+                start, bought = ("start", stop, ids[0]), ("bought", stop, ids[at[0] + 1])
                 if start in seen or bought in seen:
                     continue
                 seen.update((start, bought))
             kept.append(row)
         return kept
 
-    def triangles(self, min_value: float = 500.0) -> list[dict]:
+    def triangles(self, min_value: float | None = None) -> list[dict]:
         """Item-vs-item markets whose traded rate disagrees with the two items' own prices."""
+        if min_value is None:
+            min_value = 500.0 * self.game.unit
         out = []
         for m in self.cross:
             pa, pb = self.fair(m["item"]), self.fair(m["quote"])

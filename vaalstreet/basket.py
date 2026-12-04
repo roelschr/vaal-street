@@ -26,21 +26,19 @@ import warnings
 
 import numpy as np
 
-from vaalstreet.check import MARKETS, MAX_AGE, MIN_ACTIVE
+from vaalstreet.check import MAX_AGE, MIN_ACTIVE
 from vaalstreet.desk import DAY, SETTLE_HOURS, Desk, _num
-from vaalstreet.ingest import ANCHORS
 
 
 def _cheaper(desk: Desk, item_id: str) -> tuple[str | None, float | None]:
-    """The market that sells the item for less right now, and its price in Chaos; (None, None) if neither
-    trades steadily."""
-    ref, bridge_id = ANCHORS[desk.realm]
-    if item_id == ref:
+    """The market that sells the item for less right now, and its price in reference currency;
+    (None, None) if none trades steadily."""
+    if item_id == desk.game.ref.item:
         return None, 1.0
     i = desk.panel.index(item_id)
     best: tuple[str | None, float | None] = (None, None)
-    for name, key in MARKETS.items():
-        if item_id == bridge_id and name == "divine":
+    for name, key in ((m.key, m.leg) for m in desk.game.markets):
+        if item_id == desk.game.market(name).item:
             continue  # the Divine Orb is not priced in Divines
         leg = desk.legs[key]
         price = float(leg.fair[-1, i])
@@ -69,10 +67,11 @@ def _change(cost: np.ndarray, start: int, back: int) -> float | None:
 def cost(desk: Desk, items: list[tuple[str, float]]) -> dict:
     """A basket's cost now (at fair value and in each item's cheaper market), its changes and its series.
 
-    `items` is [(item id, units), ...]. Every hour of the series is in Chaos; `bridge` is the Divine
-    price at each of its hours, so the page can show it in Divines the way an item's chart does.
+    `items` is [(item id, units), ...]. Every hour of the series is in reference currency; `rates` is
+    what each other currency was worth at each of its hours, so the page can show it in Divines the way
+    an item's chart does, and `bridge` the Divine's price in the everyday currency.
     """
-    ref = ANCHORS[desk.realm][0]
+    ref = desk.game.ref.item
     rows, priced = [], []
     total = cheaper = 0.0
     no_market = 0
@@ -97,12 +96,13 @@ def cost(desk: Desk, items: list[tuple[str, float]]) -> dict:
     out = {
         "league": desk.league, "items": rows, "unpriced": unpriced, "no_market": no_market,
         "cost": _num(total) if priced else None, "cheaper": _num(cheaper) if priced else None,
-        "change_24h": None, "change_7d": None, "since": None, "series": {"t": [], "cost": [], "bridge": []},
+        "change_24h": None, "change_7d": None, "since": None,
+        "series": {"t": [], "cost": [], "bridge": [], "rates": {m.key: [] for m in desk.game.others}},
     }
     if not priced:
         return out
 
-    # Units x fair value at every hour of the desk's window; Chaos itself is worth 1 at every hour.
+    # Units x fair value at every hour of the desk's window; the reference currency is worth 1 at every hour.
     p = desk.panel
     series = np.zeros(len(p.hours))
     for item_id, units in priced:
@@ -115,5 +115,5 @@ def cost(desk: Desk, items: list[tuple[str, float]]) -> dict:
         out.update(change_24h=_change(series, start, DAY), change_7d=_change(series, start, 7 * DAY))
     out["since"] = int(p.hours[start])
     out["series"] = {"t": p.hours[keep].tolist(), "cost": [_num(v) for v in series[keep]],
-                     "bridge": [_num(v) for v in p.bridge[keep]]}
+                     "bridge": [_num(v) for v in desk._store_series()[keep]], "rates": desk.rate_series(keep)}
     return out
