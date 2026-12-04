@@ -452,6 +452,12 @@ class Ledger:
         market's price, never the combined fair value when the market's own price is known.
         Filled orders say "collect" until you close them.
 
+        `prices` may also carry "two_prices": market -> a sentence, for a market in which sellers get
+        one price and buyers pay a far higher one (PoE 2; `Desk.says_two_prices`). The market's price
+        and the plan's level are hourly averages, which mix the two, so neither is a price to move an
+        order to: an order at what buyers pay would be told to halve its price. Such an order is kept,
+        and its reason says the two prices.
+
         Gold is not refunded on cancel (confirmed in game): re-pricing means cancelling and posting
         again, which pays the Gold fee on every unit still open once more. So an order more than
         `REPRICE_TOLERANCE` from the plan is re-priced only when the fee is unknown or free, or when
@@ -480,6 +486,11 @@ class Ledger:
             near_plan = bool(level and abs(math.log(price / level["price"])) <= REPRICE_TOLERANCE)
             if not market:
                 row["reason"] = "The desk has no recent price for this item, so it cannot judge this order."
+                continue
+            two_prices = (known.get("two_prices") or {}).get(order["market"])
+            if two_prices:
+                row["reason"] = (f"{two_prices} The desk's own level mixes the two, so it does not judge this "
+                                 "order: compare your price with the ratio the game shows.")
                 continue
             buying = order["side"] == "buy"
             past = price / market - 1 if buying else 1 - price / market

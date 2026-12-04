@@ -179,6 +179,27 @@ const itemCell = (r, sub) => `<div class="item">${icon(r.id)}<div style="min-wid
 const order = (o, buying) => buying
   ? `${o.currency_units} ${curWord(o.currency)} <span class="dim">for</span> ${o.item_units}`
   : `${o.item_units} <span class="dim">for</span> ${o.currency_units} ${curWord(o.currency)}`;
+// A price per item in a market's own currency, as the game states a ratio: "7.4 Exalted", "1 Divine for 14".
+const about2 = v => v >= 100 ? Math.round(v).toLocaleString('en-US') : String(+v.toPrecision(2));
+const eachPrice = (price, m) => price >= 0.95 ? `${about2(price)} ${about2(price) === '1' ? m.word : m.plural}` : `1 ${m.word} for ${about2(1 / price)}`;
+// Where the two sides of a plan's market stood lately, which is what the game shows a player who
+// wants to trade now (`traded` in a plan; the desk says it for PoE 2). Any order says it on hover.
+const tradedTitle = (r, side) => {
+  const key = r[`${side}_market`], at = r.traded?.[key], m = game.by?.[key];
+  return at && m ? `In the ${m.word} market sellers lately got about ${eachPrice(at.low, m)} each, and buyers paid about ${eachPrice(at.high, m)}.` : '';
+};
+const tradedTitled = (r, side, html) => { const t = tradedTitle(r, side); return t ? `<span title="${esc(t)}">${html}</span>` : html; };
+// Where the market trades at two prices the order above is far from both, so they go on the page,
+// under it and without the currency the order already names: "sellers get 5", "buyers pay 1 for 12".
+// A plan within one market says each under the order it competes with; a plan across two says both
+// under the order in that market. The table has no width to spare, so each is a line of its own.
+const tradedLines = (r, side) => {
+  const at = r.traded?.[r[`${side}_market`]];
+  if (!at?.two_prices) return '';
+  const short = v => v >= 0.95 ? about2(v) : `1 for ${about2(1 / v)}`, t = esc(tradedTitle(r, side));
+  const got = `<span class="sub" title="${t}">sellers get ${short(at.low)}</span>`, paid = `<span class="sub" title="${t}">buyers pay ${short(at.high)}</span>`;
+  return r.buy_market !== r.sell_market ? got + paid : side === 'buy' ? got : paid;
+};
 // The same, as plain text for toasts and sentences: "8 Chaos for 1" buying, "1 for 8 Chaos" selling.
 const ratioWords = (side, itemUnits, currencyUnits, currency) => side === 'buy' ? `${currencyUnits} ${currency} for ${itemUnits}` : `${itemUnits} for ${currencyUnits} ${currency}`;
 // A small icon for the button used most: the hideout window.
@@ -566,8 +587,8 @@ async function viewDesk(main) {
   const flips = panel(+state.filters.capital > 0 ? `Best flips for ${fmt(+state.filters.capital)}${CUR[game.ref.letter]}` : 'Best flips right now', 'c7', '<a href="#/flips">All flips →</a>');
   later(flips.appendChild(place()), flipsAsked, f => table([
     { h: 'Item', l: 1, f: r => itemCell(r, `${marketTag(r.kind)}${flipWarn(r)}`) },
-    { h: 'Buy order', f: r => order(r.buy_order, true), title: 'Currency you pay, for how many items' },
-    { h: 'Sell order', f: r => order(r.sell_order, false), title: 'Items you give, for how much currency' },
+    { h: 'Buy order', f: r => tradedTitled(r, 'buy', order(r.buy_order, true)) + tradedLines(r, 'buy'), title: 'Currency you pay, for how many items' },
+    { h: 'Sell order', f: r => tradedTitled(r, 'sell', order(r.sell_order, false)) + tradedLines(r, 'sell'), title: 'Items you give, for how much currency' },
     { h: 'Margin', f: r => pct(r.margin) },
     { h: 'Est. / hour', f: r => money(r.profit_per_hour) },
   ], f.flips.slice(0, 8), { onRow: r => openItem(r.id), empty: 'No market is liquid enough for a plan yet.' }), 'Working out this hour’s flip plans…');
@@ -701,8 +722,8 @@ const goldCell = (r, value) => r.gold == null
   : `<span title="${esc([r.gold_buy != null && r.gold_sell != null ? `One item: ${fmt(r.gold_buy)} Gold to buy it, ${fmt(r.gold_sell)} Gold to sell it.` : '', feeSource(r) ? `Fees: ${feeSource(r)}.` : ''].filter(Boolean).join(' '))}">${value}</span>`;
 const flipCols = (mine = []) => [
   { h: 'Item', l: 1, f: r => itemCell(r, `${marketTag(r.kind)}${flipWarn(r)}`), s: r => r.name },
-  { h: 'Buy order', f: r => order(r.buy_order, true) + postedLine(r, 'buy', mine), s: r => r.buy, title: 'Currency you pay, for how many items' },
-  { h: 'Sell order', f: r => order(r.sell_order, false) + postedLine(r, 'sell', mine), s: r => r.sell, title: 'Items you give, for how much currency' },
+  { h: 'Buy order', f: r => tradedTitled(r, 'buy', order(r.buy_order, true)) + postedLine(r, 'buy', mine) + tradedLines(r, 'buy'), s: r => r.buy, title: 'Currency you pay, for how many items' },
+  { h: 'Sell order', f: r => tradedTitled(r, 'sell', order(r.sell_order, false)) + postedLine(r, 'sell', mine) + tradedLines(r, 'sell'), s: r => r.sell, title: 'Items you give, for how much currency' },
   { h: 'Margin', f: r => pct(r.margin), s: r => r.margin },
   { h: 'Volume beyond', f: r => plainPct(r.reach), s: r => r.reach, title: 'Share of the last two days’ volume that traded in hours averaging at or beyond each order level' },
   { h: 'Units / hour', f: r => `<span title="${esc(shareTitle(r))}">${fmt(r.units_per_hour)}</span>`, s: r => r.units_per_hour },
@@ -746,7 +767,8 @@ const replayTitle = () => {
 };
 // A flip whose Divine market pays far more than its Chaos market: the order fills rarely.
 // A flip whose one lot takes longer than a sitting to fill: slow, and it says how thin its market is.
-const flipWarn = r => (r.warning ? ` <span class="gold" title="${esc(r.warning)}">⚠ rare fills</span>` : '')
+const flipWarn = r => (r.two_prices ? ` <span class="gold" title="${esc(r.two_prices)}">⚠ two prices</span>` : '')
+  + (r.warning ? ` <span class="gold" title="${esc(r.warning)}">⚠ rare fills</span>` : '')
   + (r.slow ? ` <span class="gold" title="${esc(r.slow)}">⚠ slow</span>` : '');
 // One lot: the item count of the bigger of the plan's two orders, which fill in multiples of their ratio.
 const lotTitle = r => r.lot_units == null ? '' : `One lot is ${r.lot_units.toLocaleString('en-US')} item${r.lot_units === 1 ? '' : 's'}, the item count of the bigger order. ${r.slow || ''}`.trim();
@@ -763,7 +785,8 @@ async function viewFlips(main) {
       ${crosses.length === 1
         ? `<li><b>${kindName(crosses[0].kind)}</b> buys from players dumping loot for ${wordOf(crosses[0].buy)} and sells to players paying ${game.by[crosses[0].sell].plural}, who pay more.</li>`
         : `<li><b>Between markets</b> buys in the market of a cheaper currency and sells in a dearer one’s, where players pay more: ${andList(crosses.map(k => kindName(k.kind)))}.</li>`}
-      <li>Estimates assume you get ${plainPct(state.share)} of each market’s flow and ignore who is ahead of you in the queue. “Last 7 days” does wait in line, behind the stock already on offer. Judge a plan by its last 7 days${game.vsStore ? ` against holding ${S}` : ''}; the estimate per hour is a ceiling. Check the in-game book before sizing up.</li></ul>
+      <li>Estimates assume you get ${plainPct(state.share)} of each market’s flow and ignore who is ahead of you in the queue. “Last 7 days” does wait in line, behind the stock already on offer. Judge a plan by its last 7 days${game.vsStore ? ` against holding ${S}` : ''}; the estimate per hour is a ceiling. Check the in-game book before sizing up.</li>
+      ${poe1() ? '' : '<li>A market has a price sellers get and a price buyers pay. Where the second is at least twice the first, the market’s hourly average is a price nobody traded at, and a plan’s orders, which are read off hourly averages, can be far from both and from the ratio the game shows. Such a plan is marked <b>two prices</b> and says both under its orders, in the order’s own currency. Hover any order for its market’s two prices.</li>'}</ul>
       ${poe1()
         ? '<p><b>Gold.</b> An order costs a fixed fee for each thing it asks for, whatever its price: buying 13 Stacked Decks costs 13 × 35 Gold, selling costs 15 Gold for every Chaos you ask for or 250 for every Divine. So cheap items bought in bulk cost the most Gold, and selling for Divines costs far less Gold than selling for Chaos. The selling fee is the same rule assumed: record a sell order’s Gold in the Ledger and the desk learns the real figure.</p>'
         : `<p><b>Gold.</b> An order costs a fixed fee for each thing it asks for, whatever its price: each item when you buy, each ${orList(game.order.map(m => m.word))} when you sell. So cheap items bought in bulk cost the most Gold. The rule was read off orders in Path of Exile and is assumed here: record an order’s Gold in the Ledger and the desk learns the real figure.</p>`}
@@ -807,7 +830,8 @@ async function viewFlips(main) {
     p.insertAdjacentHTML('beforeend', `<div class="body small sptot">Last week ${game.vsStore ? `<b>${money(sp.replayed_vs_divine_per_hour)}</b> an hour against holding ${S}, ${money(sp.replayed_per_hour)} in ${R.plural}` : `<b>${money(sp.replayed_per_hour)}</b> an hour`} · promised ${money(total)} an hour · ${money(sp.deployed)} deployed${sp.gold_budget != null ? ` · ${fmt(sp.gold_used)} of ${fmt(sp.gold_budget)} Gold used` : ''} · about ${mins(sp.minutes)} to post</div>`);
     p.append(table([
       { h: 'Item', l: 1, f: r => itemCell(r, `${marketTag(r.kind)}${flipWarn(r)}`) },
-      { h: 'Buy order', f: r => order(r.buy_order, true) + postedLine(r, 'buy', d.orders) }, { h: 'Sell order', f: r => order(r.sell_order, false) + postedLine(r, 'sell', d.orders) },
+      { h: 'Buy order', f: r => tradedTitled(r, 'buy', order(r.buy_order, true)) + postedLine(r, 'buy', d.orders) + tradedLines(r, 'buy') },
+      { h: 'Sell order', f: r => tradedTitled(r, 'sell', order(r.sell_order, false)) + postedLine(r, 'sell', d.orders) + tradedLines(r, 'sell') },
       { h: 'Margin', f: r => pct(r.margin) }, { h: 'Stake', f: r => `${money(r.stake)}${r.lot_share != null ? `<div class="gold small cellnote">one lot is ${plainPct(r.lot_share)} of your purse</div>` : ''}`, title: `${R.plural} to keep working in this item: a quarter of the bankroll, or one whole lot if that is more` },
       { h: 'One lot costs', f: r => money(r.lot_cost), title: 'What it takes to post the buy order and to hold enough for one sell order' },
       ...(game.vsStore ? [{ h: `Last week vs ${S} / h`, f: r => money(r.replayed_vs_divine_per_hour), title: `What this plan made an hour over the last week at this stake, minus what the stake would have made held as ${S}` }] : []),
@@ -1408,7 +1432,9 @@ function sellPlan() {
       </div>
       ${sk.lines ? `<p class="note">${sk.lines} line${sk.lines === 1 ? '' : 's'} worth ${money(sk.value)} in all ${sk.lines === 1 ? 'is' : 'are'} under your minimum and not in the plan.</p>` : ''}`;
     const takes = m => m.thin ? `<span class="gold" title="Your share of the trade at this price would not sell it all within the two days the price was read from">thin market · ${dur(m.hours)}</span>` : dur(m.hours);
-    const sale = m => m?.order ? order(m.order, false) : '';
+    // In a market with two prices the order is far from what buyers pay there, so the line says it.
+    const asPlan = m => ({ buy_market: m.market, sell_market: m.market, traded: { [m.market]: m.traded } });
+    const sale = m => m?.order ? tradedTitled(asPlan(m), 'sell', order(m.order, false)) : '';
     const other = r => {
       const m = r.other ? r[r.other] : game.markets.map(k => r[k.key]).find(x => x && x.market !== r.best);
       if (!m) return '';
@@ -1420,7 +1446,7 @@ function sellPlan() {
       { h: 'Item', l: 1, f: r => itemCell(r), s: r => r.name },
       { h: 'Units', f: r => itemCount(r.units), s: r => r.units },
       { h: 'Sell in', l: 1, f: r => r.best ? marketTag(r.best) : `<div class="wrapcell dim">${esc(r.why)}</div>`, s: r => r.best },  // a reason is a sentence for each market: it wraps
-      { h: 'Order', l: 1, f: r => { const m = best(r); return sale(m) + (m && m.off_level < -0.02 ? `<div class="muted small" title="${esc(`The nearest your ${itemCount(r.units)} can state. With so few items, whole numbers cannot state the plan's price exactly. The order asks a little less, never more: an order above the price would not sell at the pace shown`)}">asks ${plainPct(-m.off_level)} under the plan’s price</div>` : ''); }, title: 'The sell order to post: how many items for how much' },
+      { h: 'Order', l: 1, f: r => { const m = best(r); return sale(m) + (m?.order ? tradedLines(asPlan(m), 'sell') : '') + (m && m.off_level < -0.02 ? `<div class="muted small" title="${esc(`The nearest your ${itemCount(r.units)} can state. With so few items, whole numbers cannot state the plan's price exactly. The order asks a little less, never more: an order above the price would not sell at the pace shown`)}">asks ${plainPct(-m.off_level)} under the plan’s price</div>` : ''); }, title: 'The sell order to post: how many items for how much' },
       { h: 'Post', f: r => { const m = best(r); return !m ? '' : `${itemCount(m.units)}${m.left ? `<div class="muted small">${itemCount(m.left)} left over</div>` : ''}`; }, s: r => best(r)?.units, title: 'Units in whole lots of the order; what does not make a whole lot is left over' },
       { h: 'Brings in', f: r => money(best(r)?.value), s: r => best(r)?.value },
       { h: 'Takes about', f: r => { const m = best(r); return m ? takes(m) : ''; }, s: r => best(r)?.hours, title: 'The units posted, at your share of the volume that trades at or above this price' },
@@ -2330,8 +2356,8 @@ async function openItem(id, hours = 168) {
   });
   $('#plans', drawer).innerHTML = d.flips.length ? d.flips.map(p => `<div class="order">${marketTag(p.kind)}
       <div class="big">≈ ${money(p.profit_per_hour)} <span class="muted small">/ hour · ${pct(p.margin)} margin</span></div>
-      <div class="num small plan-orders"><div>Buy: ${order(p.buy_order, true)}${postedLine(p, 'buy', d.orders)}</div><div>Sell: ${order(p.sell_order, false)}${postedLine(p, 'sell', d.orders)}</div></div>
-      <div class="muted small" style="margin-top:5px">${plainPct(p.reach)} of recent volume traded beyond these levels · ${fmt(p.units_per_hour)} units/hour · one lot every ${dur(p.hours_per_lot)}<br>${p.replay ? `Replayed over the last 7 days: ${game.vsStore && p.replay.vs_divine != null ? `${pct(p.replay.vs_divine, 0)} against holding ${S.plural}, ` : ''}${pct(p.replay.return, 0)} in ${game.ref.plural}${replayRate(p.replay) ? ` (${replayRate(p.replay)})` : ''}, ${p.replay.sales} sale${p.replay.sales === 1 ? '' : 's'}` : 'Replayed over the last 7 days: no fills'}${p.warning ? `<br><span class="gold">⚠ ${esc(p.warning)}</span>` : ''}${p.slow ? `<br><span class="gold">⚠ ${esc(p.slow)}</span>` : ''}</div></div>`).join('')
+      <div class="num small plan-orders"><div>Buy: ${tradedTitled(p, 'buy', order(p.buy_order, true))}${postedLine(p, 'buy', d.orders)}</div><div>Sell: ${tradedTitled(p, 'sell', order(p.sell_order, false))}${postedLine(p, 'sell', d.orders)}</div></div>
+      <div class="muted small" style="margin-top:5px">${plainPct(p.reach)} of recent volume traded beyond these levels · ${fmt(p.units_per_hour)} units/hour · one lot every ${dur(p.hours_per_lot)}<br>${p.replay ? `Replayed over the last 7 days: ${game.vsStore && p.replay.vs_divine != null ? `${pct(p.replay.vs_divine, 0)} against holding ${S.plural}, ` : ''}${pct(p.replay.return, 0)} in ${game.ref.plural}${replayRate(p.replay) ? ` (${replayRate(p.replay)})` : ''}, ${p.replay.sales} sale${p.replay.sales === 1 ? '' : 's'}` : 'Replayed over the last 7 days: no fills'}${p.two_prices ? `<br><span class="gold">⚠ ${esc(p.two_prices)}</span>` : ''}${p.warning ? `<br><span class="gold">⚠ ${esc(p.warning)}</span>` : ''}${p.slow ? `<br><span class="gold">⚠ ${esc(p.slow)}</span>` : ''}</div></div>`).join('')
     : '<div class="muted">Not enough steady two-sided trading to plan a flip.</div>';
   const cur = Object.keys(curve.curve);
   if (cur.length) $('#lgl', drawer).innerHTML = leagueChart($('#lc', drawer), curve.curve, state.league, curveKey, x => `${fmt(x)} ${curveIn.letter}`);
