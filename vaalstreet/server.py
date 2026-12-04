@@ -1050,7 +1050,7 @@ class App:
             raise ApiError(f"Bad request: no item {err} trades in {desk.league}.") from err
         except ValueError as err:
             raise ApiError(f"Bad request: the length limit must be a whole number ({err}).") from err
-        # Every name the league trades, and the Chaos Orb the prices are counted in, which is not one of them.
+        # Every name the league trades, and the currency the prices are counted in, which is not one of them.
         known = set(desk.panel.names) | {desk._name(desk.game.ref.item)}
         try:
             return {"league": desk.league, **searchstring.build(names, known, limit)}
@@ -1128,8 +1128,10 @@ class App:
         rows = [] if state["paused"] else wealth.chart_rows(self.ledger, desk.league)
         last = rows[-1] if rows else None
         out["last"] = last
-        out["since_last"] = (wealth.interval(last, {"t": now, "value": out["total"]["value"], "bridge": out["bridge"]})
-                             if last else None)
+        # A snapshot stores one Divine in the currency its worth is counted in (`wealth.take`), so the
+        # worth now is turned at the same: the Divine's Chaos price in PoE 1, and one in PoE 2.
+        here = {"t": now, "value": out["total"]["value"], "bridge": _num(desk.store_rate)}
+        out["since_last"] = wealth.interval(last, here) if last else None
         return out
 
     def _tally(self, desk, state: dict) -> dict:
@@ -1209,7 +1211,7 @@ class App:
             raise ApiError("Snapshots pause during a practice run. Stop the practice to compare them.", 409)
         try:
             a, b = self.ledger.snapshot(int(q["a"])), self.ledger.snapshot(int(q["b"]))
-            out = wealth.compare(a, b, self.ledger.trades(a["league"]))
+            out = wealth.compare(a, b, self.ledger.trades(a["league"]), currencies=self.game.currencies)
         except (KeyError, ValueError, TypeError) as err:
             raise ApiError(f"Bad request: {err}") from err
         name = self.desk(out["league"])._name  # for the names only; nothing is valued again
@@ -1328,7 +1330,7 @@ class App:
         """
         if order["status"] not in ("open", "part-filled"):
             return {"proposed_fill": None}
-        guess = calibrate.likely_filled(order, desk.panel, share, desk.as_of + HOUR)
+        guess = calibrate.likely_filled(order, desk.panel, share, desk.as_of + HOUR, game=desk.game)
         return {"proposed_fill": _num(guess["more"]), "likely_filled": _num(guess["likely"]),
                 "traded_through": _num(guess["through"]), "fill_share": share}
 
@@ -1399,7 +1401,8 @@ class App:
                     fields = ("item", "side", "units", "price", "gold", "note")
                     self.ledger.edit_trade(body["edit"], **{k: body[k] for k in fields if k in body})
                 else:
-                    # A price in the Divine market is counted in Chaos at the desk's Divine price now, as a fill is.
+                    # A price in another market than the one the game counts in is counted at the desk's
+                    # price of that market's currency now, as a fill is (a Divine-market price in PoE 1).
                     market = body.get("market") or self.game.base
                     bridge = self._rate(league, market)
                     trade_id = self.ledger.add_trade(league, body["item"], body["side"], body["units"], body["price"],
