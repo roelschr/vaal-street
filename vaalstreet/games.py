@@ -89,6 +89,12 @@ class Game:
         return tuple(m.leg for m in self.markets)
 
     @property
+    def order(self) -> tuple[Market, ...]:
+        """The markets in the order a table lists them: the everyday one first and the one wealth is
+        kept in last. PoE 1 lists Chaos, Divine; PoE 2 Exalted, Chaos, Divine."""
+        return tuple(sorted(self.markets, key=lambda m: (m.key != self.base, m.key == self.store)))
+
+    @property
     def others(self) -> tuple[Market, ...]:
         """The markets whose prices are converted: every one but the reference."""
         return self.markets[1:]
