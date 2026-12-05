@@ -194,15 +194,19 @@ def test_an_icon_is_the_game_its_address_names_not_the_game_shown(both_server, t
     name its game and a browser keeps it for a week, so the address names the game; without one it is
     PoE 1's, whatever the desk shows."""
     import urllib.request
+    from pathlib import Path
 
-    from vaalstreet import items, server
+    from vaalstreet import items, paths, server
     from vaalstreet.games import CHAOS
 
     art, load = {"poe1": "Art/One/Chaos", "poe2": "Art/Two/Chaos"}, items.load
     monkeypatch.setattr(items, "load", lambda root, realm: load(root, realm) | {CHAOS: {"art": art[realm]}})
-    monkeypatch.setattr(server, "icons_dir", lambda root: tmp_path)  # not the shared archive's folder
+    # Not the shared archive's folder.
+    monkeypatch.setattr(server, "icons_dir", lambda root, realm="poe1": paths.icons_dir(tmp_path, realm))
     for realm, path in art.items():  # already on disk, so nothing is asked of the network
-        (tmp_path / (path.replace("/", "_") + ".png")).write_bytes(realm.encode())
+        kept = paths.icons_dir(tmp_path, realm) / (path.replace("/", "_") + Path(items.ICON_URLS[realm]).suffix)
+        kept.parent.mkdir(parents=True, exist_ok=True)
+        kept.write_bytes(realm.encode())
 
     def icon(query: str) -> bytes:
         with urllib.request.urlopen(f"{both_server}/icon?id={urllib.parse.quote(CHAOS, safe='')}{query}") as response:
