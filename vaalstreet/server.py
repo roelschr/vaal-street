@@ -23,15 +23,15 @@ import numpy as np
 
 from vaalstreet import archive, basket, calibrate, check, db, export, fees, items, ninja, searchstring, wealth
 from vaalstreet.desk import PATIENCE, Costs, Desk, _num, session_plan
+from vaalstreet.games import DEFAULT, GAMES, Game
 from vaalstreet.ingest import ingest
 from vaalstreet.leagues import LeagueBook
 from vaalstreet.ledger import SETTINGS, Ledger
 from vaalstreet.paths import data_dir, icons_dir
-from vaalstreet.rehearsal import PRACTICE_FILE, PracticeLedger, Rehearsal, league_hours
+from vaalstreet.rehearsal import DEFAULT_BANKROLL, PRACTICE_FILE, PracticeLedger, Rehearsal, league_hours
 
 WEB = Path(__file__).parent / "web"
 HOUR = 3600
-REALM = "poe1"
 PASTE_LIMIT = 200_000  # characters in a pasted stash list: thousands of lines, and far under the request limit
 READINGS_KEPT = 10  # what came of the screen check's last presses, kept in memory only
 SCREEN_STATES = ("waiting", "listening", "reading", "off")  # what the screen check says of itself
@@ -44,6 +44,8 @@ HIDEOUT_SECONDS = 15
 # How many of the pages' last questions (their share of the flow, bankroll, filters) the desk keeps, so
 # that the sync thread can work out the same answers for a new hour before any page asks. Memory only.
 ASKED_KEPT = 12
+# A window names the game it shows in this header on every request it makes for that game.
+GAME_HEADER = "X-Vaal-Game"
 
 
 class ApiError(Exception):
@@ -52,25 +54,44 @@ class ApiError(Exception):
         self.status = status
 
 
+class _Live:
+    """What the desk holds of one game's live market: its connection, the desks built on it and the
+    league book. Both games' are kept, so that a request made for one finishes on that one whatever
+    game the desk is switched to meanwhile."""
+
+    __slots__ = ("con", "desks", "book")
+
+    def __init__(self) -> None:
+        self.con, self.desks, self.book = None, {}, None
+
+
 class App:
-    """Shared state: one DuckDB over the Parquet files, cached desks, the ledger, the sync thread."""
+    """Shared state: one DuckDB over the Parquet files, cached desks, the ledger, the sync thread.
+
+    The desk serves two games (`games.py`) and shows one at a time. Each game has its own archive,
+    connection, desks, league book and ledger file; the sync thread keeps both archives current. A
+    thread works on one game from start to end: a request on the game the desk showed when it
+    arrived, the sync thread on each in turn (`realm`)."""
 
     def __init__(self, root: Path | None = None, *, sync: bool = True, bootstrap_days: int = 14,
                  ninja_base_url: str = ninja.DEFAULT_BASE_URL, fees_url: str = fees.DEFAULT_URL) -> None:
         self.root = root or data_dir()
         self.ninja_base_url = ninja_base_url
-        self.fees_url = fees_url
+        self.fees_urls = dict(fees.URLS) | {DEFAULT: fees_url}
+        self._fees_wait: dict[str, float] = {}
         self._ninja: ninja.Ninja | None = None
         # Kept apart from sync_state: a poe.ninja failure must not hold up the exchange sync.
         self.ninja_state = {"last_run": None, "league_id": None, "types": [], "errors": []}
-        self._ledger = Ledger(self.root)
-        self.rehearsal: Rehearsal | None = None
         self._thread = threading.local()  # the sync thread marks itself: it always works on the live desk
+        # PoE 1's ledger is opened at once, as it always was; another game's when the game is first shown.
+        self._ledgers: dict[str, Ledger] = {DEFAULT: Ledger(self.root)}
+        self._ledgers_lock = threading.Lock()
+        self._lives = {realm: _Live() for realm in GAMES}
+        stored = self._ledgers[DEFAULT].get("game")
+        self._active = stored if stored in GAMES else DEFAULT  # the game the desk shows
+        self.rehearsal: Rehearsal | None = None
         self.bootstrap_days = bootstrap_days
         self._lock = threading.RLock()
-        self._con = None
-        self._desks: dict[str, Desk] = {}
-        self._book: LeagueBook | None = None
         self._generation = 0
         # Counts the changes made through the desk's write requests (orders, trades, the watchlist,
         # settings), from the page or the screen check, so every open window can redraw. Its own lock:
@@ -96,6 +117,108 @@ class App:
         if sync:
             threading.Thread(target=self._sync_loop, name="vaal-sync", daemon=True).start()
 
+    # ----------------------------------------------------------------- game
+    @property
+    def realm(self) -> str:
+        """The game this thread works on: the one a request or a sync round was begun for, or else the
+        one the desk shows."""
+        return getattr(self._thread, "realm", None) or self._active
+
+    @property
+    def game(self) -> Game:
+        return GAMES[self.realm]
+
+    def on(self, realm: str | None):
+        """Hold this thread to one game until the returned function is called. A request is held to the
+        game the desk showed when it arrived, so that it never reads one game's desk and writes the
+        other's ledger."""
+        was = getattr(self._thread, "realm", None)
+        self._thread.realm = realm
+
+        def release() -> None:
+            self._thread.realm = was
+
+        return release
+
+    @property
+    def _live(self) -> _Live:
+        return self._lives[self.realm]
+
+    @property
+    def _con(self):
+        return self._live.con
+
+    @_con.setter
+    def _con(self, value) -> None:
+        self._live.con = value
+
+    @property
+    def _desks(self) -> dict[str, Desk]:
+        return self._live.desks
+
+    @_desks.setter
+    def _desks(self, value: dict[str, Desk]) -> None:
+        self._live.desks = value
+
+    @property
+    def _book(self) -> LeagueBook | None:
+        return self._live.book
+
+    @_book.setter
+    def _book(self, value: LeagueBook | None) -> None:
+        self._live.book = value
+
+    @property
+    def _ledger(self) -> Ledger:
+        """The real ledger of the game this thread works on."""
+        realm = self.realm
+        with self._ledgers_lock:
+            if realm not in self._ledgers:
+                self._ledgers[realm] = Ledger(self.root, game=GAMES[realm])
+            return self._ledgers[realm]
+
+    @_ledger.setter
+    def _ledger(self, value: Ledger) -> None:
+        with self._ledgers_lock:
+            self._ledgers[self.realm] = value
+
+    def api_game(self, q: dict | None = None) -> dict:
+        """The game the desk shows and the ones it can show, with what a page needs to write their money."""
+        return {"game": self._active, "games": [g.describe() for g in GAMES.values()]}
+
+    def set_game(self, realm: str) -> dict:
+        """Show another game. Its desk is built first, on the request's own thread, so that the pages,
+        which all draw again when the game changes, find it ready; with no data yet for that game they
+        say so, as on a first start."""
+        if realm not in GAMES:
+            raise ApiError(f"Unknown game {realm!r}.")
+        if realm == self._active:
+            return self.api_game()
+        if self.rehearsal:
+            raise ApiError("End the rehearsal before you switch games.", 409)
+        release = self.on(realm)
+        was, self._thread.live = getattr(self._thread, "live", False), True
+        ready = None
+        try:
+            if self._live.con is None and db.has_data(self.root, realm):
+                ready = self._prepare()
+        except (ApiError, LookupError):
+            pass  # no league to prepare yet
+        except Exception:  # preparing is a convenience; the switch itself must still happen
+            traceback.print_exc()
+        finally:
+            self._thread.live = was
+            release()
+        self._ledgers[DEFAULT].set("game", realm)  # the choice outlives a restart, as the chosen league does
+        with self._lock:
+            if ready:
+                live = self._lives[realm]
+                live.con, live.desks, live.book = ready[0], dict(ready[1]), ready[2]
+            self._active = realm
+            self._generation += 1
+        self._wake.set()  # the sync thread turns to this game's fees and its league's first hours
+        return self.api_game()
+
     # ----------------------------------------------------------------- data
     def _practice(self) -> Rehearsal | None:
         """The running rehearsal, unless this is the sync thread, which only ever sees the live market."""
@@ -119,9 +242,9 @@ class App:
     def _live_cursor(self):
         with self._lock:
             if self._con is None:
-                if not db.has_data(self.root, REALM):
+                if not db.has_data(self.root, self.realm):
                     raise ApiError("No market data yet - the first sync is still running.", 503)
-                self._con = db.connect(self.root, REALM)
+                self._con = db.connect(self.root, self.realm)
             return self._con.cursor()
 
     def _invalidate(self, ready: tuple | None = None) -> None:
@@ -133,21 +256,22 @@ class App:
             # The old connection is dropped, not closed: a request may still be reading from it, or
             # from the book built on it. It closes itself when the last of them lets go.
             self._con, self._desks, self._book = con, dict(desks), book
-            self._generation += 1
+            if self.realm == self._active:  # the other game's new hour changes nothing a page shows
+                self._generation += 1
             if self.rehearsal:
                 self.rehearsal.reset_data()
 
     def _prepare(self) -> tuple:
         """The live league's desk and the league book for the archive as it is on disk now, with their
         slow answers worked out, on a connection of their own. Nothing here is shown to a page yet."""
-        con = db.connect(self.root, REALM)
+        con = db.connect(self.root, self.realm)
         try:
             leagues = self._league_rows(con.cursor())
             if not leagues:
                 raise LookupError("No leagues in the archive yet.")
             league = self._chosen(leagues)
-            desk = Desk.build(con.cursor(), league, realm=REALM, root=self.root)
-            book = LeagueBook(con.cursor(), REALM)
+            desk = Desk.build(con.cursor(), league, realm=self.realm, root=self.root)
+            book = LeagueBook(con.cursor(), self.realm)
         except Exception:
             con.close()
             raise
@@ -169,7 +293,8 @@ class App:
         was = getattr(self._thread, "live", False)
         self._thread.live = True  # the live market and the real ledger, whoever runs the sync and whatever is rehearsed
         try:
-            if db.has_data(self.root, REALM):
+            # Only the game on screen is prepared: the other one's desk is built when it is switched to.
+            if self.realm == self._active and db.has_data(self.root, self.realm):
                 ready = self._prepare()
         except (ApiError, LookupError):
             pass  # no league to prepare yet
@@ -233,7 +358,7 @@ class App:
         league = league or self.default_league()
         with self._lock:
             if league not in self._desks:
-                self._desks[league] = Desk.build(self.cursor(), league, realm=REALM, root=self.root)
+                self._desks[league] = Desk.build(self.cursor(), league, realm=self.realm, root=self.root)
             return self._desks[league]
 
     def book(self) -> LeagueBook:
@@ -242,7 +367,7 @@ class App:
             return practice.book()
         with self._lock:
             if self._book is None:
-                self._book = LeagueBook(self.cursor(), REALM)
+                self._book = LeagueBook(self.cursor(), self.realm)
             return self._book
 
     # ----------------------------------------------------------------- sync
@@ -266,13 +391,13 @@ class App:
             return False
         if not info or not info["truncated"] or self.sync_state["error"]:
             return False
-        earliest = min(archive.have(self.root, REALM))
-        todo = archive.missing(self.root, REALM, earliest - 14 * 24 * HOUR, earliest)
+        earliest = min(archive.have(self.root, self.realm))
+        todo = archive.missing(self.root, self.realm, earliest - 14 * 24 * HOUR, earliest)
         if not todo:
             return False
         self.sync_state.update(running=True, message=f"Reaching back to the start of {league}")
         try:
-            archive.archive_hours(self.root, REALM, todo, log=None, stop=self._stop)
+            archive.archive_hours(self.root, self.realm, todo, log=None, stop=self._stop)
             ingest(self.root, log=None)
             self._refresh()
             self.sync_state["message"] = "Up to date"
@@ -287,18 +412,20 @@ class App:
         """Fetch the Gold fee table when there is none, or when the live league is a new one. Never raises."""
         # The desk's own clock as well as the file's: if the data directory cannot be written, the
         # failed try is not on disk, and without this every sync round would ask poedb again.
-        now = time.time()
-        if now < getattr(self, "_fees_wait", 0.0):
+        # Each game has its own table, from its own page, and only the game the desk shows is asked
+        # for: a desk that never shows PoE 2 never asks for PoE 2's.
+        now, realm = time.time(), self.realm
+        if now < self._fees_wait.get(realm, 0.0):
             return
         try:
             league = self.live_league()
         except Exception:
             return  # no league yet: the next round of the sync loop tries again
-        if not fees.due(self.root, REALM, league, now):
+        if not fees.due(self.root, realm, league, now):
             return
-        self._fees_wait = now + fees.RETRY_AFTER
+        self._fees_wait[realm] = now + fees.RETRY_AFTER
         try:
-            fees.refresh(self.root, REALM, league, url=self.fees_url)
+            fees.refresh(self.root, realm, league, url=self.fees_urls[realm])
         except Exception:
             pass
 
@@ -308,7 +435,7 @@ class App:
             league = self.live_league()
         except Exception:
             league = None
-        return fees.load(self.root, REALM, league).status()
+        return fees.load(self.root, self.realm, league).status()
 
     def ninja(self) -> ninja.Ninja:
         with self._lock:
@@ -332,6 +459,8 @@ class App:
     def ninja_on(self) -> bool:
         if self._practice():
             return False  # poe.ninja knows only today's prices: in a rehearsal they would leak the future
+        if self.realm not in ninja.REALMS:
+            return False  # the desk asks poe.ninja for PoE 1's card rewards only
         return bool(self.settings().get("ninja_prices"))
 
     def refresh_ninja(self) -> None:
@@ -339,7 +468,7 @@ class App:
         if not self.ninja_on():
             return
         try:
-            summary = ninja.refresh(self.ninja(), self.default_league(), items.load(self.root, REALM))
+            summary = ninja.refresh(self.ninja(), self.default_league(), items.load(self.root, self.realm))
             self.ninja_state.update(last_run=int(time.time()), league_id=summary["league_id"],
                                     types=summary["types"], errors=summary["errors"])
         except Exception as err:  # the desk works without these prices
@@ -363,57 +492,71 @@ class App:
         self._wake.set()
 
     def sync_once(self) -> None:
+        """Bring both games' archives up to date: the game the desk shows first, so that its new hour
+        is on the page without waiting for the other's. One game's failure does not stop the other."""
         state = self.sync_state
         if state["running"]:
             return
         state.update(running=True, error=None)
         try:
-            if not items.is_current(self.root, REALM):
-                state["message"] = "Downloading item names"
-                items.download(self.root, REALM)
-            newest = archive.latest_published()
-            backfill = self._backfill.is_set()
-            start = archive.FIRST_HOUR[REALM] if backfill else newest - self.bootstrap_days * 24 * HOUR
-            # Never leave a hole between what is on disk and now.
-            on_disk = archive.have(self.root, REALM)
-            if on_disk and not backfill:
-                start = min(start, max(on_disk))
-            todo = archive.missing(self.root, REALM, start, newest)
-            state["backfill"] = backfill
-            if todo:
-                done = 0
-                for chunk_start in range(0, len(todo), 48):
-                    if self._stop.is_set():
-                        break
-                    chunk = todo[chunk_start : chunk_start + 48]
-                    state["message"] = f"Downloading market history: {done}/{len(todo)} hours"
-                    done += archive.archive_hours(self.root, REALM, chunk, log=None, stop=self._stop)
-                    state["message"] = f"Indexing: {done}/{len(todo)} hours"
-                    ingest(self.root, log=None)
-                    # The last chunk, which is the only one of an hourly sync, is prepared before it is
-                    # shown (`_refresh`). A long download shows each earlier chunk at once, as it always
-                    # did: preparing every one would add its seconds to each of hundreds of chunks.
-                    if chunk_start + 48 >= len(todo):
-                        self._refresh()
-                    else:
-                        self._invalidate()
-            elif not db.has_data(self.root, REALM):
-                ingest(self.root, log=None)
-                self._invalidate()
-            else:
-                # Nothing new, as when the desk starts within the hour it was last closed in: the answers
-                # are worked out here all the same, so the first page does not wait for them. Once they
-                # are kept this costs a few milliseconds a round.
-                self._warm()
-            if backfill:
-                self._backfill.clear()
-            state["message"] = "Up to date"
-        except Exception as err:  # keep the desk alive; the next cycle retries
-            state["error"] = str(err)
-            state["message"] = "Sync failed"
-            traceback.print_exc()
+            shown = self._active
+            for realm in sorted(GAMES, key=lambda r: r != shown):
+                if self._stop.is_set():
+                    break
+                # The line the page shows is about its own game; the other game's work says whose it is.
+                says = "" if realm == shown else f"{GAMES[realm].short}: "
+                release = self.on(realm)
+                try:
+                    self._sync_game(state, says, backfill=self._backfill.is_set() and realm == shown)
+                except Exception as err:  # keep the desk alive; the next cycle retries
+                    state["error"] = says + str(err)
+                    traceback.print_exc()
+                finally:
+                    release()
+            self._backfill.clear()
+            state["message"] = "Sync failed" if state["error"] else "Up to date"
         finally:
             state.update(running=False, last_run=int(time.time()), backfill=False)
+
+    def _sync_game(self, state: dict, says: str, backfill: bool) -> None:
+        """One game's round of the sync: the game this thread is held to (`on`)."""
+        if not items.is_current(self.root, self.realm):
+            state["message"] = says + "Downloading item names"
+            items.download(self.root, self.realm)
+        newest = archive.latest_published()
+        start = archive.FIRST_HOUR[self.realm] if backfill else newest - self.bootstrap_days * 24 * HOUR
+        # Never leave a hole between what is on disk and now.
+        on_disk = archive.have(self.root, self.realm)
+        if on_disk and not backfill:
+            start = min(start, max(on_disk))
+        todo = archive.missing(self.root, self.realm, start, newest)
+        state["backfill"] = backfill
+        if todo:
+            done = 0
+            for chunk_start in range(0, len(todo), 48):
+                if self._stop.is_set():
+                    break
+                chunk = todo[chunk_start : chunk_start + 48]
+                state["message"] = f"{says}Downloading market history: {done}/{len(todo)} hours"
+                done += archive.archive_hours(self.root, self.realm, chunk, log=None, stop=self._stop)
+                state["message"] = f"{says}Indexing: {done}/{len(todo)} hours"
+                ingest(self.root, log=None)
+                # The last chunk, which is the only one of an hourly sync, is prepared before it is
+                # shown (`_refresh`). A long download shows each earlier chunk at once, as it always
+                # did: preparing every one would add its seconds to each of hundreds of chunks.
+                if chunk_start + 48 >= len(todo):
+                    self._refresh()
+                else:
+                    self._invalidate()
+        elif not db.has_data(self.root, self.realm):
+            ingest(self.root, log=None)
+            self._invalidate()
+        else:
+            # Nothing new, as when the desk starts within the hour it was last closed in: the answers
+            # are worked out here all the same, so the first page does not wait for them. Once they
+            # are kept this costs a few milliseconds a round.
+            if self.realm == self._active:
+                self._warm()
 
     def _warm(self) -> None:
         """Work out the slow answers of the desk and the book as they stand, so a page load does not wait."""
@@ -447,7 +590,7 @@ class App:
         """
         with self._asked_lock:
             asked = list(self._asked.values())
-        first = [("flips", {}), ("arbitrage", {}), ("league", {"horizon": "7", "unit": "divine"}), ("item", {})]
+        first = [("flips", {}), ("arbitrage", {}), ("league", {"horizon": "7", "unit": desk.game.store}), ("item", {})]
         for name, q in first + asked:
             try:
                 if name == "flips":
@@ -589,16 +732,17 @@ class App:
 
     # ------------------------------------------------------------------ api
     def api_status(self, q: dict) -> dict:
-        have = archive.have(self.root, REALM)
+        have = archive.have(self.root, self.realm)
         out = {
             "sync": dict(self.sync_state),
             "hours_on_disk": len(have),
             "first_hour": min(have) if have else None,
             "last_hour": max(have) if have else None,
-            "archive_start": archive.FIRST_HOUR[REALM],
+            "archive_start": archive.FIRST_HOUR[self.realm],
             "generation": self._generation,
             "writes": self._writes,
-            "ready": db.has_data(self.root, REALM),
+            "game": self.realm,
+            "ready": db.has_data(self.root, self.realm),
             "ninja": self.ninja_status(),
             "fees": self.fees_status(),
         }
@@ -652,7 +796,7 @@ class App:
 
     def costs(self, league: str) -> Costs:
         """Your records first, then the fee table. The table is a game fact, so a rehearsal uses it as it is."""
-        return self.ledger.costs(league, fees.by_item(self.root, REALM))
+        return self.ledger.costs(league, fees.by_item(self.root, self.realm))
 
     def settings(self) -> dict:
         return self.ledger.settings()
@@ -671,7 +815,10 @@ class App:
         # Filter by market before any cut. The Flips page re-ranks and searches the whole list itself, so a
         # cut to the most profitable plans would hide plans that rank high by Gold or match a search.
         kind = q.get("kind", "all")
-        plans = [p for p in plans if kind == "all" or p["kind"] == kind]
+        # "cross" is every plan that buys in one market and sells in another: PoE 1 has one such kind,
+        # PoE 2 three, each with a name of its own as well.
+        plans = [p for p in plans if kind == "all" or p["kind"] == kind
+                 or (kind == "cross" and p["buy_market"] != p["sell_market"])]
         limit = int(q["limit"]) if q.get("limit") else None
         out = {"summary": desk.summary(), "flips": plans[:limit], "settings": self.settings(),
                "orders": self._posted(desk.league)}
@@ -687,7 +834,8 @@ class App:
 
     def _arbitrage(self, desk: Desk, q: dict) -> dict:
         bankroll = float(q["bankroll"]) if q.get("bankroll") else 0.0
-        poor = 0 < bankroll < desk.bridge  # cannot hold a single Divine: stay in the Chaos markets
+        # Cannot hold a single Divine: stay in the everyday currency's markets (Chaos; Exalted in PoE 2).
+        poor = 0 < bankroll < desk.store_rate
         costs = self.costs(desk.league)
         share = float(q.get("share", 0.1))
         fixed = self.ledger.fixed_conversions()
@@ -745,7 +893,7 @@ class App:
         for b in self.ledger.baskets():
             out.append(basket.cost(desk, b["items"]) | {"id": b["id"], "name": b["name"], "note": b["note"],
                                                         "saved": b["t"]})
-        return {"league": desk.league, "bridge": _num(desk.bridge), "baskets": out}
+        return {"league": desk.league, "bridge": _num(desk.store_price), "baskets": out}
 
     def _read_basket(self, desk, text: str) -> tuple[dict[str, dict], list[dict]]:
         """A pasted list read as basket lines: item id -> {"units", "lines"}, and the lines not read.
@@ -822,7 +970,7 @@ class App:
         the whole answer takes over a second, mostly the launch day and the meta shifts, and neither
         depends on the horizon or the unit, so changing those on the page costs the playbook and the
         standing alone. The Desk page asks for the answer on every visit."""
-        unit, launch_unit = q.get("unit", "divine"), q.get("launch_unit", "chaos")
+        unit, launch_unit = q.get("unit") or book.store.key, q.get("launch_unit") or book.base.key
         horizon, max_day, launch_rows = int(q.get("horizon", 7)), int(q.get("max_day", 90)), int(q.get("launch_rows", 150))
         day = int(q["day"]) if q.get("day") else None
         keep = book.remember
@@ -873,7 +1021,7 @@ class App:
         history = [dict(o, name=desk._name(o["item"])) for o in self.ledger.orders(desk.league, include_done=True)
                    if o["status"] in ("cancelled", "closed")]
         return {
-            "league": desk.league, "bridge": _num(desk.bridge), "held": held,
+            "league": desk.league, "bridge": _num(desk.store_price), "held": held,
             "orders": self._advise(desk, share)[::-1], "history": history[::-1],
             "trades": self._trades(desk)[::-1][:200],
         }
@@ -881,8 +1029,9 @@ class App:
     def api_ratio(self, q: dict) -> dict:
         """The whole-number ratio to type for a price per item. Needs no league: it is arithmetic."""
         try:
-            return check.ratio_helper(q.get("price"), q.get("currency") or "chaos", q.get("max_items"),
-                                      q.get("max_currency"))
+            game = self.game
+            return check.ratio_helper(q.get("price"), q.get("currency") or game.base, q.get("max_items"),
+                                      q.get("max_currency"), currencies=tuple(m.key for m in game.markets))
         except ValueError as err:
             raise ApiError(f"Bad request: {err}") from err
 
@@ -1036,10 +1185,11 @@ class App:
         else:
             counted = self.ledger.stash_counted(desk.league)
             rows = [[r["name"], r["id"], r["units"], export.iso(counted.get(r["id"])), r.get("value"), r.get("low"),
-                     r.get("high"), (r.get("chaos") or {}).get("value"), (r.get("divine") or {}).get("value"),
+                     r.get("high"), *((r.get(m.key) or {}).get("value") for m in desk.game.markets),
                      (r.get("best") or "").title()]
                     for r in check.stash_value(desk, self.ledger.stash(desk.league))["rows"]]
-        return export.filename(desk.league, what, practice=self._practice() is not None), export.text(what, rows)
+        return (export.filename(desk.league, what, practice=self._practice() is not None, game=desk.game),
+                export.text(what, rows, desk.game))
 
     def api_snapshots(self, q: dict) -> dict:
         """Your worth over time for the Stash page: the stored snapshots, read as stored, each with the change
@@ -1147,17 +1297,17 @@ class App:
         An order still on the exchange also carries a proposed fill (`_proposed_fill`) at `share` of the
         flow, the share set on the Flips page.
         """
-        prices = {r["id"]: {"fair": r["price"], "chaos": r["chaos"], "divine": r["divine"]} for r in desk.market()}
+        keys = [m.key for m in desk.game.markets]
+        prices = {r["id"]: {"fair": r["price"]} | {k: r[k] for k in keys} for r in desk.market()}
         plans: dict[str, dict] = {}
         sell_after: dict[tuple[str, str], dict] = {}
-        markets = {"chaos": ("chaos", "chaos"), "divine": ("divine", "divine"), "cross": ("chaos", "divine")}
         for plan in desk.flips():  # best first; every plan's level is kept, since two plans can share a market
-            buy_market, sell_market = markets[plan["kind"]]
+            buy_market, sell_market = plan["buy_market"], plan["sell_market"]
             sides = plans.setdefault(plan["id"], {})
             sides.setdefault("buy", {}).setdefault(buy_market, []).append(plan["buy_order"])
             sides.setdefault("sell", {}).setdefault(sell_market, []).append(plan["sell_order"])
             sell_after.setdefault((plan["id"], buy_market), plan["sell_order"] | {"market": sell_market, "kind": plan["kind"]})
-        orders = self.ledger.advise_orders(desk.league, prices, plans, desk.bridge, self.costs(desk.league))
+        orders = self.ledger.advise_orders(desk.league, prices, plans, desk.rates, self.costs(desk.league))
         now = self.ledger.clock()  # in a rehearsal, practice time
         for order in orders:
             order["name"] = desk._name(order["item"])
@@ -1202,7 +1352,7 @@ class App:
     def _item_ref(self, text) -> str:
         """An item id from an id or a name (any case) in the item export, which knows items that never traded."""
         text = str(text or "").strip()
-        meta = items.load(self.root, REALM)
+        meta = items.load(self.root, self.realm)
         if text in meta:
             return text
         found = next((i for i, m in meta.items() if (m.get("name") or "").casefold() == text.casefold()), None)
@@ -1226,6 +1376,15 @@ class App:
             return text
         return self._item_ref(text)
 
+    def _rate(self, league: str, market: str) -> float | None:
+        """What one of a market's currency is worth now in the currency the ledger counts in, for a
+        price about to be recorded; None for the ledger's own currency, which needs no rate, and for a
+        market the game does not have, which the ledger then refuses in its own words."""
+        game = self.game
+        if market == game.ref.key or market not in {m.key for m in game.markets}:
+            return None
+        return self.desk(league).rate(market)
+
     def api_post(self, path: str, body: dict) -> dict:
         league = body.get("league") or self.default_league()
         answer: dict = {}
@@ -1238,8 +1397,8 @@ class App:
                     self.ledger.edit_trade(body["edit"], **{k: body[k] for k in fields if k in body})
                 else:
                     # A price in the Divine market is counted in Chaos at the desk's Divine price now, as a fill is.
-                    market = body.get("market") or "chaos"
-                    bridge = self.desk(league).bridge if market == "divine" else None
+                    market = body.get("market") or self.game.base
+                    bridge = self._rate(league, market)
                     trade_id = self.ledger.add_trade(league, body["item"], body["side"], body["units"], body["price"],
                                                      body.get("note", ""), gold=body.get("gold"), market=market,
                                                      bridge=bridge)
@@ -1249,7 +1408,7 @@ class App:
                     self.ledger.delete_order(body["delete"])
                 elif body.get("fill"):
                     order = self.ledger.order(body["fill"])
-                    bridge = self.desk(league).bridge if order["market"] == "divine" else None
+                    bridge = self._rate(league, order["market"])
                     trade_id = self.ledger.fill_order(body["fill"], body["units"], bridge=bridge,
                                                       record_trade=bool(body.get("record_trade", True)))
                     # The page offers the plan's sell order once a buy's fill is in the ledger.
@@ -1347,13 +1506,13 @@ class App:
         else:
             start = first + int(float(body.get("start_day") or 0) * 24) * HOUR
         speed, bankroll = float(body.get("speed") or 0), body.get("bankroll")
-        bankroll = float(bankroll) if bankroll not in (None, "") else 1000.0
+        bankroll = float(bankroll) if bankroll not in (None, "") else DEFAULT_BANKROLL * self.game.unit
         if not first <= start <= last:
             raise ApiError(f"{league} has {(last - first) // HOUR // 24 + 1} days on disk; start inside them.")
         if not (math.isfinite(speed) and speed >= 0 and math.isfinite(bankroll) and bankroll > 0):
             raise ApiError("speed must be zero or more game hours per real minute, and bankroll a positive number.")
         ended = self.stop_rehearsal()["result"] if self.rehearsal else None
-        practice = Rehearsal(self.root, league, first, last, start, realm=REALM, speed=speed, bankroll=bankroll,
+        practice = Rehearsal(self.root, league, first, last, start, realm=self.realm, speed=speed, bankroll=bankroll,
                              ledger_path=self._ledger.path.with_name(PRACTICE_FILE))
         with self._lock:
             self.rehearsal = practice
@@ -1371,7 +1530,7 @@ class App:
 
     # ---------------------------------------------------------------- icons
     def icon(self, item_id: str) -> bytes | None:
-        art = (items.load(self.root, REALM).get(item_id) or {}).get("art")
+        art = (items.load(self.root, self.realm).get(item_id) or {}).get("art")
         if not art:
             return None
         path = icons_dir(self.root) / (art.replace("/", "_") + ".png")
@@ -1431,6 +1590,7 @@ GET_ROUTES = {
     "/api/names": "api_names",
     "/api/readings": "api_readings", "/api/hideout": "api_hideout", "/api/rehearsal": "api_rehearsal", "/api/ratio": "api_ratio",
     "/api/search_string": "api_search_string",
+    "/api/game": "api_game",
 }
 
 
@@ -1473,7 +1633,16 @@ def make_handler(app: App):
             if not self._local():
                 self._json({"error": "Local requests only."}, 403)
                 return
+            # The whole request works on the game the desk shows now, whatever it is switched to
+            # meanwhile. A window that still shows the other game says which one it means
+            # (`GAME_HEADER`) and is told the game changed, so it can never write to the wrong ledger.
+            shown = app._active
+            release = app.on(shown)
             try:
+                meant = self.headers.get(GAME_HEADER)
+                if meant and meant != shown:
+                    self._json({"error": f"The desk now shows {GAMES[shown].short}.", "game": shown}, 409)
+                    return
                 fn()
             except ApiError as err:
                 self._json({"error": str(err)}, err.status)
@@ -1484,6 +1653,8 @@ def make_handler(app: App):
             except Exception as err:
                 traceback.print_exc()
                 self._json({"error": f"{type(err).__name__}: {err}"}, 500)
+            finally:
+                release()
 
         def do_GET(self) -> None:
             self._guarded(self._get)
@@ -1549,6 +1720,8 @@ def make_handler(app: App):
                 self._json(app.api_stash_post(body))
             elif url.path in ("/api/rehearsal", "/api/rehearsal/step"):
                 self._json(app.api_rehearsal_post(url.path, body))
+            elif url.path == "/api/game":
+                self._json(app.set_game(str(body.get("game") or "")))
             else:
                 self._json(app.api_post(url.path, body))
 

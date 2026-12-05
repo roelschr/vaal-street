@@ -54,6 +54,9 @@ from vaalstreet.paths import fees_file, fees_page
 
 DEFAULT_URL = "https://poedb.tw/us/Currency_Exchange"
 CREDIT = "Gold fees from poedb.tw"
+# Each game's page, on poedb's site for that game. The same rules hold for both.
+URLS = {"poe1": DEFAULT_URL, "poe2": "https://poe2db.tw/us/Currency_Exchange"}
+CREDITS = {"poe1": CREDIT, "poe2": "Gold fees from poe2db.tw"}
 VERSION = 1  # bump when `parse` learns something new: tables are read again from the kept page
 MIN_ITEMS = 200  # the real page lists about a thousand; far fewer means the page changed shape
 RETRY_AFTER = 6 * 3600  # seconds to wait after a failed fetch before asking again
