@@ -220,6 +220,14 @@ def flat_root(tmp_path_factory):
     return build_archive(tmp_path_factory.mktemp("flat"), NEW_ONLY, divine_slope=0.0)
 
 
+@pytest.fixture(scope="session")
+def poe2_root(tmp_path_factory):
+    """A Path of Exile 2 archive alone: three markets per item, counted in Divines (tests/poe2.py)."""
+    from poe2 import build_poe2
+
+    return build_poe2(tmp_path_factory.mktemp("poe2"))
+
+
 @pytest.fixture()
 def con(archive_root):
     from vaalstreet.db import connect

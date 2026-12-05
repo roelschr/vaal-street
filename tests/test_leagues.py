@@ -10,6 +10,7 @@ import shutil
 from conftest import write_raw
 
 from vaalstreet.db import connect
+from vaalstreet.games import POE1
 from vaalstreet.ingest import ingest
 from vaalstreet.leagues import DAY, LeagueBook, classify, gap_size
 
@@ -86,7 +87,8 @@ def test_cross_league_ranks_a_gap_that_rounds_to_minus_100_percent():
         [dict(row, item="half", name="Half", g=math.log(0.5)), dict(row, item="cheap", name="Cheap", g=-12.0)],
     ])
     book = LeagueBook.__new__(LeagueBook)  # no archive: `cross_league` only reads through `_rows`
-    book.bridge = "divine"
+    book.game = POE1
+    book.ref, book.base, book.store, book.bridge = POE1.ref.item, POE1.ref, POE1.market("divine"), "divine"
     book._rows = lambda sql, params=None: next(answers)
     out = book.cross_league(NEW)
     assert [(r["id"], r["gap"], r["verdict"]) for r in out["items"]] == [

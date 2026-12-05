@@ -31,7 +31,7 @@ from __future__ import annotations
 
 from vaalstreet import check
 from vaalstreet.desk import Desk, _num
-from vaalstreet.ingest import ANCHORS
+from vaalstreet.games import POE1
 from vaalstreet.ledger import Ledger
 
 # Two snapshots closer together than this get no rate per hour: a change of 100 Chaos between two
@@ -117,7 +117,9 @@ def take(ledger: Ledger, desk: Desk, note: str = "", left: str | None = None) ->
     known = {item: _price(desk, item) for item in sorted(earlier - set(stash))}
     return ledger.add_snapshot(
         league, desk.as_of, stash={item: [float(n), fair.get(item)] for item, n in stash.items()}, known=known,
-        bridge=_num(desk.bridge), stash_value=valued["total"]["value"], stash_unpriced=valued["unpriced"],
+        # What one Divine is worth in the currency the worth is counted in: the Divine's price in Chaos
+        # in PoE 1, and one in PoE 2, whose worths are in Divines already.
+        bridge=_num(desk.store_rate), stash_value=valued["total"]["value"], stash_unpriced=valued["unpriced"],
         not_recounted=len(stale), note=note)
 
 
@@ -140,7 +142,7 @@ def _between(trades: list[dict], then: dict, now: dict) -> dict[str, float]:
     return net
 
 
-def compare(a: dict, b: dict, trades: list[dict] = ()) -> dict:
+def compare(a: dict, b: dict, trades: list[dict] = (), currencies: tuple[str, ...] = POE1.currencies) -> dict:
     """What changed between two snapshots of one league, item by item, from their stored values only.
 
     The earlier of the two is "then", the later "now". For each item: units then and now, the change, and
@@ -151,8 +153,9 @@ def compare(a: dict, b: dict, trades: list[dict] = ()) -> dict:
       prices moved           = units then x (price now - price then)
 
     `trades` are the league's recorded trades; those after "then" was taken and up to "now" split each
-    item's change in units into `traded` (bought minus sold) and `other`, everything else. The Chaos Orb
-    and the Divine Orb are not split (None): a trade does not say which currency paid. So:
+    item's change in units into `traded` (bought minus sold) and `other`, everything else. The game's
+    currencies (`currencies`: the Chaos Orb and the Divine Orb in PoE 1) are not split (None): a trade
+    does not say which currency paid. So:
 
       you hold more or less = recorded trades + everything else + the change in Chaos and Divine Orbs
 
@@ -170,7 +173,7 @@ def compare(a: dict, b: dict, trades: list[dict] = ()) -> dict:
     then, now = sorted((a, b), key=lambda s: (s["t"], s["id"]))
     price_then, price_now = _prices(then), _prices(now)
     net = _between(list(trades), then, now)
-    anchors = set(ANCHORS["poe1"])
+    anchors = set(currencies)
     gained, lost, traded_only, unpriced = [], [], [], []
     worth_then = worth_now = held_more = prices_moved = traded_worth = other_worth = anchors_worth = 0.0
     for item in sorted(set(then["stash"]) | set(now["stash"]) | set(net)):

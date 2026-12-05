@@ -10,9 +10,10 @@
                    `leagues.classify` for the rules.
     league_prices  prices plus name, category and hours/days since the league's first trade
 
-Reference currency: Chaos Orb in PoE1, Exalted Orb in PoE2. Every process opens
-its own in-memory DuckDB over the same Parquet files, so the desk, the CLI and a
-notebook can all read while an ingest replaces month files atomically.
+Reference currency: the Chaos Orb in PoE 1, the Divine Orb in PoE 2 (`games.py` says why). A
+connection reads one game's files only: the two games' `prices` do not have the same columns.
+Every process opens its own in-memory DuckDB over the same Parquet files, so the desk, the CLI
+and a notebook can all read while an ingest replaces month files atomically.
 """
 
 from __future__ import annotations
@@ -22,7 +23,8 @@ from pathlib import Path
 import duckdb
 
 from vaalstreet import items
-from vaalstreet.ingest import ANCHORS, LEGS_SQL
+from vaalstreet.games import game
+from vaalstreet.ingest import LEGS_SQL
 from vaalstreet.paths import data_dir, markets_dir, prices_dir
 
 PERMANENT_LEAGUES = ("Standard", "Hardcore", "Ruthless", "Hardcore Ruthless")
@@ -77,7 +79,7 @@ def connect(root: Path | None = None, realm: str = "poe1", *, until: int | None 
     con.execute("SET TimeZone = 'UTC'")
 
     meta = items.load(root, realm)
-    ref, _bridge = ANCHORS[realm]
+    ref = game(realm).ref.item
     # One list per column, unnested side by side: DuckDB zips them into rows in one statement, so the
     # few thousand items of the export need no other library to become a table.
     con.execute(
@@ -89,8 +91,8 @@ def connect(root: Path | None = None, realm: str = "poe1", *, until: int | None 
 
     # The items table is cut too, so a bounded connection does not even name items first traded later.
     bound = "" if until is None else f" AND hour <= to_timestamp({int(until)})"
-    markets = (markets_dir(root) / "realm=*" / "month=*" / "data.parquet").as_posix()
-    prices = (prices_dir(root) / "realm=*" / "month=*" / "data.parquet").as_posix()
+    markets = (markets_dir(root) / f"realm={realm}" / "month=*" / "data.parquet").as_posix()
+    prices = (prices_dir(root) / f"realm={realm}" / "month=*" / "data.parquet").as_posix()
     # Names for every traded item, falling back to one derived from the ID.
     con.execute(
         f"""

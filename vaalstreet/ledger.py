@@ -62,6 +62,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
+from vaalstreet.games import POE1, Game
 from vaalstreet.paths import ledger_file
 
 # Your own assumptions, kept in the ledger. No fee is assumed until you enter one; it is used only
@@ -81,7 +82,7 @@ CREATE TABLE IF NOT EXISTS watchlist(league TEXT NOT NULL, item TEXT NOT NULL, P
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS orders(
     id INTEGER PRIMARY KEY, league TEXT NOT NULL, item TEXT NOT NULL,
-    side TEXT NOT NULL CHECK(side IN ('buy','sell')), market TEXT NOT NULL CHECK(market IN ('chaos','divine')),
+    side TEXT NOT NULL CHECK(side IN ('buy','sell')), market TEXT NOT NULL CHECK(market IN ('chaos','divine','exalted')),
     currency_units INTEGER NOT NULL CHECK(currency_units > 0), item_units INTEGER NOT NULL CHECK(item_units > 0),
     units REAL NOT NULL CHECK(units > 0), filled REAL NOT NULL DEFAULT 0, gold REAL,
     status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','part-filled','filled','cancelled','closed')),
@@ -151,12 +152,16 @@ def fixed_key(kind: str, inputs: list[tuple[str, float]], output: str, gives: fl
 
 
 class Ledger:
-    def __init__(self, root: Path, *, path: Path | None = None, clock: Callable[[], float] | None = None) -> None:
-        """The ledger in `root` (desk.sqlite), or in `path`. `clock` stamps new rows: a rehearsal's
-        practice ledger runs on the rehearsal's hour, not the wall clock."""
+    def __init__(self, root: Path, *, path: Path | None = None, clock: Callable[[], float] | None = None,
+                 game: Game = POE1) -> None:
+        """The game's ledger in `root` (desk.sqlite for PoE 1), or in `path`. `clock` stamps new rows:
+        a rehearsal's practice ledger runs on the rehearsal's hour, not the wall clock. `game` says
+        which markets an order can be in and which currency every price is stored in: Chaos in PoE 1,
+        Divines in PoE 2 (`games.py`)."""
         root.mkdir(parents=True, exist_ok=True)
         self.clock = clock or time.time
-        self.path = path or ledger_file(root)
+        self.game = game
+        self.path = path or ledger_file(root, game.realm)
         self._db = sqlite3.connect(self.path, check_same_thread=False)
         self._db.row_factory = sqlite3.Row
         self._lock = threading.Lock()
@@ -167,6 +172,10 @@ class Ledger:
     def close(self) -> None:
         with self._lock:
             self._db.close()
+
+    @property
+    def _markets(self) -> tuple[str, ...]:
+        return tuple(m.key for m in self.game.markets)
 
     def _migrate(self) -> None:
         for table, columns in _COLUMNS.items():
@@ -195,16 +204,19 @@ class Ledger:
     # --------------------------------------------------------------- trades
     def add_trade(self, league: str, item: str, side: str, units: float, price: float,
                   note: str = "", t: int | None = None, gold: float | None = None,
-                  order_id: int | None = None, market: str = "chaos", bridge: float | None = None) -> int:
+                  order_id: int | None = None, market: str | None = None, bridge: float | None = None) -> int:
         """Record a trade; returns its id. `price` is per item, in the `market`'s currency.
 
         The ledger counts in Chaos, so a price in the Divine market is converted at `bridge`, the
         Divine price now, which the caller supplies so that this file stays free of market models.
         The two markets of an item are different prices: what is stored is what you paid or got,
         in Chaos at today's Divine price, never the Chaos market's price.
+        In PoE 2 the ledger counts in Divines, and `bridge` is what one Exalted or one Chaos Orb, the
+        market's currency, is worth in Divines now. With no `market`, the price is in the currency
+        the ledger counts in.
         A sale is never refused for selling more than the ledger holds (see the module docstring).
         """
-        units, price = float(units), _chaos_each(price, market, bridge)
+        units, price = float(units), _counted_each(self.game, price, market, bridge)
         gold = _gold(gold)
         if side not in ("buy", "sell") or not units > 0 or not price >= 0 or not item:
             raise ValueError("A trade needs an item, side buy/sell, positive units and a non-negative price.")
@@ -284,7 +296,8 @@ class Ledger:
         from vaalstreet.desk import Costs  # desk pulls in duckdb and numpy; the ledger stays light without it
 
         settings = self.settings()
-        return Costs(self.gold_fees(league), settings["assumed_gold_fee"], settings["minutes_per_order"], table or {})
+        return Costs(self.gold_fees(league), settings["assumed_gold_fee"], settings["minutes_per_order"], table or {},
+                     currencies={m.key: m.item for m in self.game.markets}, ref=self.game.ref.item)
 
     def gold_fees(self, league: str) -> dict[str, dict]:
         """thing wanted -> {gold_per_unit, trades}: the median Gold paid per unit over your own records.
@@ -295,9 +308,7 @@ class Ledger:
         A sale typed in by hand does not say which market it was in, so it teaches nothing.
         Both trades and orders count, each once (see the module docstring).
         """
-        from vaalstreet.ingest import ANCHORS  # the ids of the Chaos Orb and the Divine Orb
-
-        chaos, divine = ANCHORS["poe1"]
+        currency = {m.key: m.item for m in self.game.markets}
         samples: dict[str, list[float]] = {}
         for row in self._all("SELECT item, gold, units FROM trades WHERE league = ? AND gold IS NOT NULL AND side = 'buy'",
                              (league,)):
@@ -308,7 +319,7 @@ class Ledger:
                 samples.setdefault(row["item"], []).append(row["gold"] / row["units"])
             else:
                 asked = row["units"] * row["currency_units"] / row["item_units"]
-                samples.setdefault(divine if row["market"] == "divine" else chaos, []).append(row["gold"] / asked)
+                samples.setdefault(currency[row["market"]], []).append(row["gold"] / asked)
         return {item: {"gold_per_unit": statistics.median(values), "trades": len(values)}
                 for item, values in samples.items()}
 
@@ -316,8 +327,8 @@ class Ledger:
     def add_order(self, league: str, item: str, side: str, market: str, currency_units: int,
                   item_units: int, units: float, gold: float | None = None, t: int | None = None) -> int:
         """An order as posted: `item_units` items for `currency_units` Chaos or Divine, `units` items in all."""
-        if side not in ("buy", "sell") or market not in ("chaos", "divine"):
-            raise ValueError("An order needs side buy/sell and market chaos/divine.")
+        if side not in ("buy", "sell") or market not in self._markets:
+            raise ValueError(f"An order needs side buy/sell and market {'/'.join(self._markets)}.")
         ratio = _ratio(currency_units, item_units, units)
         now = int(t or self.clock())
         return self._run(
@@ -420,14 +431,16 @@ class Ledger:
         self._run("DELETE FROM orders WHERE id = ?", (int(order_id),))
 
     def advise_orders(self, league: str, prices: dict[str, dict], plans: dict[str, dict],
-                      bridge: float, costs=None) -> list[dict]:
+                      bridge: float | dict[str, float], costs=None) -> list[dict]:
         """Each open, part-filled or filled order with advice: keep, re-price, cancel or collect.
 
         `prices` is item -> {"fair": combined fair value, "chaos": Chaos-market price, "divine":
         Divine-market price}, all in Chaos; a market price may be None when that market is quiet.
         `plans` is item -> side -> market -> [{"currency_units", "item_units", "price"}, ...]: where
         each flip plan would post today, the best plan first (one level alone may be given without
-        the list). Both come from the desk, so this file stays free of model code.
+        the list). Both come from the desk, so this file stays free of model code. `bridge` is the
+        Divine price, or market -> what one of its currency is worth in the currency the ledger
+        counts in, for a game with more markets than two.
 
         An item can have more than one plan on one side of one market: the Chaos → Divine plan and
         the Divine-market plan both sell for Divines, at different levels. An order belongs to the
@@ -447,15 +460,17 @@ class Ledger:
         every fill would lose money, and the Gold it cost is gone either way.
         """
         costs = costs or self.costs(league)
+        rates = bridge if isinstance(bridge, dict) else {m.key: bridge for m in self.game.others}
         out = []
         for order in self.orders(league):
-            price = order["currency_units"] / order["item_units"] * (bridge if order["market"] == "divine" else 1.0)
+            price = order["currency_units"] / order["item_units"] * (
+                1.0 if order["market"] == self.game.ref.key else rates[order["market"]])
             row = dict(order, price=price, advice="keep", reason="", suggest=None)
             out.append(row)
             if order["status"] == "filled":
                 row["advice"], row["reason"] = "collect", "It has filled: take what you bought or earned from the exchange, then close it."
                 continue
-            market_name = "Divine" if order["market"] == "divine" else "Chaos"
+            market_name = self.game.market(order["market"]).word
             known = prices.get(order["item"]) or {}
             market = known.get(order["market"]) or known.get("fair")
             levels = ((plans.get(order["item"]) or {}).get(order["side"]) or {}).get(order["market"]) or []
@@ -762,16 +777,20 @@ def _gold(value) -> float | None:
     return value
 
 
-def _chaos_each(price, market: str, bridge: float | None) -> float:
-    """A price per item in the Chaos market's or the Divine market's currency, as Chaos per item."""
+def _counted_each(game: Game, price, market: str | None, rate: float | None) -> float:
+    """A price per item in one market's currency, in the currency the ledger counts in: Chaos per
+    item in PoE 1, where a Divine-market price is turned at the Divine's price in Chaos."""
     price = float(price)
-    if market == "chaos":
+    ref = game.ref
+    if market is None or market == ref.key:
         return price
-    if market != "divine":
-        raise ValueError("The market is chaos or divine.")
-    if not (bridge and math.isfinite(bridge) and bridge > 0):
-        raise ValueError("A Divine-market price needs the Divine price to be counted in Chaos.")
-    return price * float(bridge)
+    if market not in {m.key for m in game.markets}:
+        raise ValueError(f"The market is {' or '.join(m.key for m in game.markets)}.")
+    if not (rate and math.isfinite(rate) and rate > 0):
+        word = game.market(market).word
+        raise ValueError(f"{'An' if word[0] in 'AEIOU' else 'A'} {word}-market price needs the {word} price "
+                         f"to be counted in {ref.plural}.")
+    return price * float(rate)
 
 
 def _ratio(currency_units, item_units, units) -> tuple[int, int, float]:

@@ -47,8 +47,10 @@ def icons_dir(root: Path) -> Path:
     return root / "icons"
 
 
-def ledger_file(root: Path) -> Path:
-    return root / "desk.sqlite"
+def ledger_file(root: Path, realm: str = "poe1") -> Path:
+    """A game's ledger. PoE 1's keeps the name it always had; every other game has a file of its own,
+    so one game's trades, orders and stash never mix with another's."""
+    return root / ("desk.sqlite" if realm == "poe1" else f"desk.{realm}.sqlite")
 
 
 def ninja_file(root: Path) -> Path:

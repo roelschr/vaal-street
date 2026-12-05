@@ -28,7 +28,6 @@ from pathlib import Path
 
 from vaalstreet.db import connect
 from vaalstreet.desk import Desk
-from vaalstreet.ingest import ANCHORS
 from vaalstreet.leagues import LeagueBook, gap_size
 
 HOUR = 3600
@@ -93,7 +92,7 @@ def _build(con, root, league: str, day: int, realm: str) -> dict:
     }
     by_id = {r["id"]: r for r in rows}
     # The Divine has a section of its own, priced from its raw hourly average rather than fair value.
-    traded = sorted((r for r in rows if r["value_24h"] and r["id"] != ANCHORS[realm][1]),
+    traded = sorted((r for r in rows if r["value_24h"] and r["id"] != book.bridge),
                     key=lambda r: (-r["value_24h"], r["id"]))
     pool = [r for r in traded[:MOVER_POOL] if r["change_24h"] is not None and abs(r["change_24h"]) >= MOVER_MIN]
     out["risers"] = sorted((r for r in pool if r["change_24h"] > 0), key=lambda r: (-r["change_24h"], r["id"]))[:ROWS]
@@ -121,7 +120,7 @@ def _family(cross: dict, other: str) -> str:
 
 
 def _divine(con, book: LeagueBook, league: str, day: int, desk: Desk) -> dict | None:
-    bridge = ANCHORS[book.realm][1]
+    bridge = book.bridge
     s = desk.summary()
     if s["bridge"] is None:
         return None
