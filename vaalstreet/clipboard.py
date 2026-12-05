@@ -60,6 +60,7 @@ import re
 import time
 from typing import Callable
 
+from vaalstreet.games import GAMES, game as game_of
 from vaalstreet.screen import DeskUnreachable, hideout_open, press_report, tell_desk
 
 # The game's copy key. Ctrl+Alt+C, the copy with advanced details, holds the same two keys and
@@ -68,6 +69,10 @@ COPY_KEY = "<ctrl>+c"
 # The game's window class. Its title is not used: an Explorer window on the game's folder or a
 # browser tab about the game also starts with "Path of Exile", and a Ctrl+C there must not be read.
 GAME_CLASS = "POEWindowClass"
+# Both games use that class. The title of a window of that class says which of the two it is, so
+# a stack copied in one game is never counted into the other game's stash. Only that one window's
+# title is read, and only to tell the games apart.
+GAME_TITLES = {"Path of Exile": "poe1", "Path of Exile 2": "poe2"}
 FIRST_LINE = "Item Class: "  # every copied item starts with this, in an English client
 RARITY = "Rarity: "
 STACK = "Stack Size: "
@@ -128,12 +133,23 @@ def parse_item(text: str) -> Stack:
 
 
 # ------------------------------------------------------------------ wording
-def _money(chaos: float, bridge: float | None) -> str:
-    """Chaos, or Divines with the Chaos after them once the amount is worth a Divine or more."""
-    in_chaos = f"{chaos:,.0f} Chaos" if chaos >= 100 else f"{chaos:.3g} Chaos"
-    if bridge and chaos >= bridge:
-        return f"{chaos / bridge:.3g} Divine ({in_chaos})"
-    return in_chaos
+def _money(chaos: float, bridge: float | None, told: dict | None = None) -> str:
+    """Chaos, or Divines with the Chaos after them once the amount is worth a Divine or more.
+
+    `told` is the desk's answer the amount came in. In PoE 2 it says so and gives the rates: there
+    the amount is in Divines, and under one Divine it is said in Exalted, the everyday currency."""
+    game = game_of((told or {}).get("game"))
+    if game.ref.key == game.base:
+        in_chaos = f"{chaos:,.0f} Chaos" if chaos >= 100 else f"{chaos:.3g} Chaos"
+        if bridge and chaos >= bridge:
+            return f"{chaos / bridge:.3g} Divine ({in_chaos})"
+        return in_chaos
+    value, everyday = chaos, game.market(game.base)
+    rate = ((told or {}).get("rates") or {}).get(everyday.key)
+    if value >= 1 or not rate:
+        return f"{value:.3g} {game.ref.word}"
+    amount = value / rate
+    return f"{amount:,.0f} {everyday.word}" if amount >= 100 else f"{amount:.3g} {everyday.word}"
 
 
 def _hours(hours: float) -> str:
@@ -147,17 +163,20 @@ def describe_worth(worth: dict) -> list[str]:
     if worth.get("value") is None:
         return [worth.get("note") or "The desk has no price for it."]
     bridge = worth.get("bridge")
-    lines = [f"Worth {_money(worth['value'], bridge)} at fair value "
-             f"({_money(worth['low'], bridge)} to {_money(worth['high'], bridge)})."]
+    lines = [f"Worth {_money(worth['value'], bridge, worth)} at fair value "
+             f"({_money(worth['low'], bridge, worth)} to {_money(worth['high'], bridge, worth)})."]
     best = worth.get("best")
     if best:
-        other = "divine" if best == "chaos" else "chaos"
-        if worth.get("best_by") is not None and worth.get(other):
+        # Against the next best of its other markets: with two markets, the other one.
+        others = [m.key for m in game_of(worth.get("game")).markets if m.key != best and worth.get(m.key)]
+        other = max(others, key=lambda k: worth[k]["value"], default=None)
+        if worth.get("best_by") is not None and other:
             lines.append(f"The {best.title()} market pays {worth['best_by']:.0%} more: "
-                         f"{_money(worth[best]['value'], bridge)} against {_money(worth[other]['value'], bridge)}.")
+                         f"{_money(worth[best]['value'], bridge, worth)} against "
+                         f"{_money(worth[other]['value'], bridge, worth)}.")
         else:
             lines.append(f"Only its {best.title()} market trades steadily: "
-                         f"{_money(worth[best]['value'], bridge)} there.")
+                         f"{_money(worth[best]['value'], bridge, worth)} there.")
         hours = worth.get("hours")
         if hours is None:
             lines.append("That market's volume is unknown, so selling it all may take long.")
@@ -167,7 +186,9 @@ def describe_worth(worth: dict) -> list[str]:
         else:
             lines.append(f"Selling it all there: {_hours(hours)} of that market's volume.")
     else:
-        lines.append("Neither of its markets trades steadily, so that value is a rough guide.")
+        lines.append("None of its markets trades steadily, so that value is a rough guide."
+                     if len(game_of(worth.get("game")).markets) > 2 else
+                     "Neither of its markets trades steadily, so that value is a rough guide.")
     return lines
 
 
@@ -240,7 +261,7 @@ def keep(stack: Stack, league: str, desk, tally: Tally, say: Callable[[str], Non
     rows, value = out.get("rows") or [], (out.get("total") or {}).get("value")
     if value is not None:
         say(f"    Your stash list: {len(rows)} line{'s' if len(rows) != 1 else ''}, "
-            f"worth {_money(value, out.get('bridge'))}.")
+            f"worth {_money(value, out.get('bridge'), out)}.")
     return True, short
 
 
@@ -293,6 +314,13 @@ def handle_copy(clip, since: int, desk, say: Callable[[str], None] = print,
     if not wanted(desk):
         say("\nCtrl+C heard in game, but no hideout window is open, so nothing was read. Open the hideout "
             "window (H on the desk's page) to count stacks.")
+        return None
+    # The desk shows one game at a time, and said which when it was asked just now. A copy in the
+    # other game is not read: its stack belongs to the other game's stash.
+    front, shown = getattr(clip, "front_game", lambda: None)(), getattr(desk, "game", None)
+    if front and shown and front != shown:
+        say(f"\nCtrl+C heard in {GAMES[front].name}, but the desk shows {GAMES[shown].short}, so nothing was "
+            "read. Switch the game on the desk to count this stack.")
         return None
     if not wait_changed(clip.sequence, since):
         # The game copied nothing, so nothing is read. Said in the console, or a first try that fails is a riddle.
@@ -367,6 +395,18 @@ class WindowsClipboard:
 
     def game_in_front(self) -> bool:
         return self.front_class() == GAME_CLASS
+
+    def front_game(self) -> str | None:
+        """Which game the window in front is ("poe1" or "poe2"), by its title; None when it is not
+        the game's window or its title is neither game's. A window that is not the game's is never
+        asked for its title."""
+        ask = getattr(self._user32, "GetWindowTextW", None)
+        window = self._user32.GetForegroundWindow()
+        if ask is None or not window or self.front_class() != GAME_CLASS:
+            return None
+        title = self._ctypes.create_unicode_buffer(256)
+        ask(window, title, 256)
+        return GAME_TITLES.get(title.value.strip())
 
     def read(self) -> str:
         """The clipboard's text, read once. Empty when it holds no text."""

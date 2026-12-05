@@ -618,7 +618,9 @@ class App:
         and your corrections (normalised text -> item name), which it uses before its similarity match."""
         desk = self.desk(q.get("league"))
         return {"league": desk.league, "names": [str(n) for n in desk.panel.names],
-                "corrections": {c["key"]: c["item"] for c in self.ledger.screen_corrections()}}
+                "corrections": {c["key"]: c["item"] for c in self.ledger.screen_corrections()},
+                # The currencies an order can be priced in, the one everything is counted in first.
+                "game": desk.game.realm, "currencies": [[m.name, m.key] for m in desk.game.markets]}
 
     def api_reading(self, body: dict) -> dict:
         """Keep what came of one press of the screen check (or one copied stack), in memory, for the page.
@@ -694,7 +696,7 @@ class App:
 
     def api_hideout(self, q: dict) -> dict:
         """Whether a hideout window is open, for the companion: it reads a Ctrl+C in game only then."""
-        return {"open": self.hideout_open()}
+        return {"open": self.hideout_open(), "game": self.realm}
 
     def api_hideout_post(self, body: dict) -> dict:
         """A hideout window says it is open (`open: true`, every few seconds) or that it closed.
@@ -710,7 +712,7 @@ class App:
                 self._hideouts[key] = time.time()
             else:
                 self._hideouts.pop(key, None)
-        return {"open": self.hideout_open()}
+        return {"open": self.hideout_open(), "game": self.realm}
 
     def api_readings(self, q: dict) -> dict:
         """What came of the screen check's last presses, oldest first, its state, and whether a hideout
@@ -1250,7 +1252,8 @@ class App:
         except (KeyError, ValueError, TypeError) as err:
             raise ApiError(f"Bad request: {err}") from err
         valued = check.stash_value(desk, {item: units})
-        return {"league": valued["league"], "bridge": valued["bridge"]} | valued["rows"][0]
+        return {"league": valued["league"], "bridge": valued["bridge"], "game": desk.game.realm,
+                "rates": valued["rates"]} | valued["rows"][0]
 
     def api_stash_post(self, body: dict) -> dict:
         """Set a line (units 0 removes it), clear the stash, or answer for lines not recounted; answers with
