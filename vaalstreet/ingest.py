@@ -120,12 +120,22 @@ def prices_sql(game: Game, legs: str) -> tuple[str, dict]:
     away from it is left out of the headline price, volume and value. Its own columns keep what it
     printed.
 
-    In PoE 2 the same rule does a second job. A Divine is hundreds of Exalted there, and a player who
-    buys a few cheap items with one pays many times the price in bulk: over the first 16 days of
-    Forbidden Rites, an item under 25 Exalted cost a median three to six times as much in its
-    Divine market as in its Exalted market. Those small purchases are not jokes, but they are not
-    what the item is worth either, and the market that moved the most units is the one that says
-    that. The dear market keeps its own price, which is what a flip between the two is measured on.
+    In PoE 2 the same rule does a second job, and does it less cleanly. A Divine is hundreds of
+    Exalted there, and a player who buys a few cheap items with one pays many times the price in
+    bulk: over the first week of two leagues an item under 10 Exalted cost a median 5 to 8 times as
+    much in its Divine market as in its Exalted market. Measured on Runes of Aldur and Forbidden
+    Rites, two of an item's markets were more than 3x apart in 41% and 47% of the item-hours that
+    had two markets (holding under 2% of the value traded). The market that moved the most units
+    was then the Exalted one in 78% and 62% of them, and that one was the cheapest 97% of the
+    time, so the headline is the price in bulk. In the rest a dearer market moved more units and
+    the headline is its price. For a thinly traded item the headline therefore jumps more than in
+    PoE 1: it moved more than 2x from one hour to the next in 17% and 22% of item-hours, against
+    5% to 8% in PoE 1, on under 0.1% of the value in either game; for the most traded quarter of
+    items the two games are alike. Two other leaders were tried on that history (the smallest
+    coin's market, and the cheapest market, each when it moved at least a third of the busiest
+    one's units): neither cut the jumps or helped fair value predict, because the jumps are each
+    market's own. So the rule stays the one PoE 1 has. Each market keeps its own price, which is
+    what a flip between two markets is measured on.
     """
     ref, others = game.ref, game.others
     keys = [m.leg for m in game.markets]

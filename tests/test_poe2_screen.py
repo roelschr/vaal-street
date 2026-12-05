@@ -168,3 +168,24 @@ def test_poe1_wording_is_as_it_was():
         "Worth 6.67 Divine (1,000 Chaos) at fair value (6.4 Divine (960 Chaos) to 6.93 Divine (1,040 Chaos)).",
         "The Divine market pays 10% more: 7.33 Divine (1,100 Chaos) against 6.67 Divine (1,000 Chaos).",
     ]
+
+
+def test_a_switch_between_the_reading_and_the_write_records_nothing(both_server, tmp_path):
+    """The companion names the game it read for. If the player switches the desk in between, the desk
+    refuses the write, so an order read in PoE 2 never lands in PoE 1's ledger."""
+    from vaalstreet import server
+
+    assert screen.GAME_HEADER == server.GAME_HEADER
+    call(f"{both_server}/api/game", {"game": "poe2"})
+    call(f"{both_server}/api/hideout", {"open": True, "id": "w"})
+    desk = DeskClient(both_server)
+    league, _names = desk.names()
+    assert desk.game == "poe2"
+    call(f"{both_server}/api/game", {"game": "poe1"})
+    reading = parse_screen(exchange("TestRune", "ExaltedOrb", "1:30", amounts=(10, 300)), NAMES, None, desk.currencies)
+    with pytest.raises(RuntimeError, match="The desk now shows PoE 1"):
+        desk.order(reading, league)
+    with pytest.raises(RuntimeError, match="The desk now shows PoE 1"):
+        desk.set_stash("Test Rune", 40, league)
+    assert Ledger(tmp_path).orders(league) == [] and Ledger(tmp_path, game=POE2).orders(DAWN) == []
+    assert Ledger(tmp_path).stash(league) == {} and Ledger(tmp_path, game=POE2).stash(DAWN) == {}

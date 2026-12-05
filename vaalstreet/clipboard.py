@@ -69,9 +69,12 @@ COPY_KEY = "<ctrl>+c"
 # The game's window class. Its title is not used: an Explorer window on the game's folder or a
 # browser tab about the game also starts with "Path of Exile", and a Ctrl+C there must not be read.
 GAME_CLASS = "POEWindowClass"
-# Both games use that class. The title of a window of that class says which of the two it is, so
-# a stack copied in one game is never counted into the other game's stash. Only that one window's
-# title is read, and only to tell the games apart.
+# That class is PoE 1's, seen in game. PoE 2 is assumed to use the same one, as community tools that
+# serve both games suggest, but nobody has looked at its window for this project: if its class is
+# another, a Ctrl+C in PoE 2 is taken for a copy in some other program and nothing is read. The
+# title of a window of that class says which of the two games it is, so a stack copied in one game
+# is never counted into the other game's stash. Only that one window's title is read, and only to
+# tell the games apart; a title that is neither game's leaves the question open and the copy is read.
 GAME_TITLES = {"Path of Exile": "poe1", "Path of Exile 2": "poe2"}
 FIRST_LINE = "Item Class: "  # every copied item starts with this, in an English client
 RARITY = "Rarity: "
@@ -370,6 +373,8 @@ class WindowsClipboard:
         user32.GetClipboardSequenceNumber.restype = wintypes.DWORD
         user32.GetForegroundWindow.restype = wintypes.HWND
         user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+        if hasattr(user32, "GetWindowTextW"):  # a stand-in in the tests may have none
+            user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
         user32.OpenClipboard.argtypes = [wintypes.HWND]
         user32.OpenClipboard.restype = wintypes.BOOL
         user32.GetClipboardData.argtypes = [wintypes.UINT]

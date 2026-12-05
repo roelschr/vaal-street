@@ -2,9 +2,9 @@
 
 A local trading desk for the Path of Exile Currency Exchange. It mirrors the exchange's public hourly history, turns it into prices you can trust, and answers the questions a trader actually has: what is this worth, what can I flip right now, what converts into something dearer, and what did this item do at this point of past leagues.
 
-Everything runs on your machine. The only network traffic is read-only requests for the public exchange digests, an item-name export, item icons, one page of poedb.tw that lists what each item costs in Gold on the exchange (once per league) and, unless you turn it off, poe.ninja's public price lists for the few card rewards the exchange does not trade (at most once an hour per list). Every request names this project and its address, and nothing about you is sent. No account, no tokens, no in-game automation. The optional screen check works only while the desk's hideout window is open: it reads your screen once per press of its key, reads the clipboard once each time you press the game's copy key in game, and sends nothing to the game.
+Everything runs on your machine. The only network traffic is read-only requests for the public exchange digests, an item-name export, item icons, one page of poedb.tw (of poe2db.tw for Path of Exile 2) that lists what each item costs in Gold on the exchange (once per league) and, unless you turn it off, poe.ninja's public price lists for the few card rewards the exchange does not trade (at most once an hour per list). Every request names this project and its address, and nothing about you is sent. No account, no tokens, no in-game automation. The optional screen check works only while the desk's hideout window is open: it reads your screen once per press of its key, reads the clipboard once each time you press the game's copy key in game, and sends nothing to the game.
 
-PoE 1 is the focus. The data layer also mirrors PoE 2, but the desk and models are built and tested against PoE 1.
+The desk serves **Path of Exile** and **Path of Exile 2**, one at a time: a switch in the top bar changes the game. This README is written in PoE 1's words, where an item is priced in Chaos and in Divines. [Path of Exile 2](#path-of-exile-2) says what is different there, what was measured on its history, and what nobody has checked in the game yet.
 
 ## Quick start
 
@@ -20,8 +20,11 @@ Open **http://localhost:3000**. On first launch the desk downloads the last two 
 To compare leagues you need more history. Either press **Download full history** on the League start page, or run:
 
 ```sh
-python -m vaalstreet sync --all      # every hour since July 2024, newest first, resumable (~1.5 GB)
+python -m vaalstreet sync --all                # every hour since July 2024, newest first, resumable (~1.5 GB)
+python -m vaalstreet sync --all --game poe2    # Path of Exile 2: every hour since December 2024 (~2 GB)
 ```
+
+The desk keeps both games' history current, whichever one it shows: the first launch downloads two weeks of each, and every hour brings one new hour of each. **Download full history** fetches the game on screen.
 
 ## Windows app
 
@@ -216,6 +219,51 @@ Precedents come from the same family of league, and only from leagues that have 
 
 **What changed between two snapshots.** Tick two snapshots in the table (the last two, unless you choose others) to see what changed, item by item: the units then and now, the change, how much of it your recorded trades explain, everything else, and what the change is worth at the later snapshot's price, in two lists, Gained and Lost, each with its total. The change in your worth is split in two parts that add up to it: "you hold more or less" is the change in units at the later snapshot's prices, and "prices moved" is the units you held at the earlier one times how far each price moved. If you held 10 orbs at 2 Chaos and now hold 15 at 2.5, you hold 5 more, worth 12.5, and the prices moved your 10 by 5, so your worth went up 17.5. "You hold more or less" splits again. **Your recorded trades** are the units you bought minus the units you sold in the Ledger's trades between the two snapshots (after the earlier was taken, up to the later). **Everything else** is the rest of the change: loot, trades you did not record, things bought outside the exchange, items used. Both are valued at the later snapshot's prices. A trade keeps its price in Chaos but not which currency paid for it, so the Chaos Orb and Divine Orb lines are not split; their change is shown on its own, and the three add up to "you hold more or less". An item you traded between the two but hold in neither (bought and used, say) is listed under the tables with its split. An item with no price at one of the two snapshots is listed apart as "no price then" and is not counted as zero. The panel also says how long passed between the two and the change per hour, and warns when either snapshot carried lines over not recounted. Each snapshot also keeps the price of the items you held at the snapshot before or traded since, but no longer hold, so a sale between the two is valued at the later price too.
 
+### Path of Exile 2
+
+The desk reads Path of Exile 2's exchange in the same format, and one code path serves both games. What differs is the money.
+
+**Three markets.** A PoE 2 item is priced in Exalted Orbs, in Chaos Orbs and in Divine Orbs. Each is a market of its own with its own price, and the desk keeps the three apart as it keeps PoE 1's two apart: Markets shows what each pays, a stash line says which of the three pays most and how far ahead of the next best it is, and an order is recorded in the market it was posted in.
+
+**Counted in Divines.** Every PoE 2 price, value and ledger entry is in Divines, because nothing else there holds still. In Forbidden Rites a Divine cost about 84 Exalted over the first two days, 148 over days 2 to 4, 279 over days 5 to 9 and 445 from day 10 on; a Chaos Orb went from 3.6 Exalted to 51 over the same days. A price in the Exalted or the Chaos market is turned into Divines at that same hour's direct rate between its currency and the Divine. The Exalted is the everyday currency all the same, so the top bar shows amounts in Exalted or in Divines, as it shows Chaos or Divines in PoE 1. An Exalted amount is today's: 100 Exalted last week were worth more than 100 Exalted now, which is why the ledger does not count in them.
+
+A league's first hours are the weak spot of counting in Divines. Almost everything trades for Exalted then, and the Divine's own price comes from one thin market. In both league starts measured, that market traded from the first or the second hour, and from then on the desk priced nearly every item that traded; an hour without a Divine price has no prices at all, and an hour whose Divine price is off moves every price with it.
+
+**Which market is dearer.** As in PoE 1, an item costs more in the market of a bigger coin, but in PoE 2 by far more, because a Divine is hundreds of Exalted. A player who wants a few cheap items and holds Divines pays one for them rather than break it. Measured item by item over the first week of Runes of Aldur (360 items) and of Forbidden Rites (385 items), on items whose two markets both traded in at least 24 hours:
+
+| | Runes of Aldur | Forbidden Rites |
+| --- | --- | --- |
+| Divine market against Exalted market, all items | median 1.85 times | 2.33 times |
+| … items of 100 Exalted or more | 1.15 | 1.21 |
+| … items of 10 to 100 Exalted | 1.41 | 2.10 |
+| … items under 10 Exalted | 5.4 (one in four above 10) | 8.4 (one in four above 17) |
+| Chaos market against Exalted market, all items | 1.94 | 2.81 |
+| … items of 100 Exalted or more | 0.99 | 1.06 |
+| … items under 10 Exalted | 2.5 | 4.5 |
+| Divine market against Chaos market, all items | 1.16 | 1.33 |
+
+So the Exalted market is the cheap one and the Divine market the dear one, with the Chaos market between them, and for an item worth a hundred Exalted or more the three are within a fifth of each other.
+
+**The hour's price.** An item's price for an hour is the average over its markets, weighted by what each traded, and a market more than three times away from the one that moved the most units is left out. In PoE 1 that rule removes joke trades. In PoE 2 it has more to do: two of an item's markets were more than three times apart in 41% (Runes of Aldur) and 47% (Forbidden Rites) of the hours in which two of them traded, though those hours held under 2% of the value traded. The market that moved the most units was then the Exalted market in 78% and 62% of them, and almost always the cheapest, so the price is what the item costs in bulk. In the rest a dearer market moved more units, and the price is that market's. The dear market always keeps its own price, and a flip between two markets is measured on that.
+
+For a thinly traded item this makes the hour's price jumpier than in PoE 1: it moved more than twofold from one hour to the next in 17% and 22% of item-hours, against 5% to 8% in two PoE 1 leagues, in both games on under 0.1% of the value traded. For the most traded quarter of items the two games are alike (a median move of 3% to 4% an hour). Fair value sets a lone jump aside until the next hour confirms it, as in PoE 1, and says how sure it is ("±x%"); trust it less for an item that trades little. Two other ways of choosing the leading market were tried on the same history and changed neither the jumps nor how well fair value predicts, so the rule is PoE 1's.
+
+**Flips.** A plan stays within one market (Exalted, Chaos or Divine), or buys in a cheaper market and sells in a dearer one: Exalted → Chaos, Exalted → Divine or Chaos → Divine. The levels, the share of the flow, the Gold and the replay are made as in PoE 1. A plan whose selling market pays more than three times its buying market is marked "rare fills"; in PoE 2 that is a large part of the plans on cheap items, and their margins are the least to be trusted. The last-week replay stakes 5 Divines and measures against simply holding them.
+
+**Round trips** may stop at the Exalted Orb or the Chaos Orb, as PoE 1's stop at the Divine: sell an item for Exalted, buy another with them, and sell that for Divines.
+
+**Amounts set in Chaos.** Where the desk has a fixed amount that was chosen in PoE 1 Chaos, PoE 2 counts one such Chaos as 1/200 Divine: a market must trade 1 Divine a day to carry a round trip, and a rehearsal assumes a bankroll of 5 Divines.
+
+**League start.** Leagues are sorted into families by the same rules. Forbidden Rites started while Runes of Aldur was running, so it is an event, which is also what GGG called it; the 1.0 league is lined up against the full leagues before it. That rule has one weak spot at the 1.0 launch: should the old leagues go on trading for three days or more after the new one starts, the desk would take the new league for an event for as long as they do, and compare it with Forbidden Rites alone. GGG has said Forbidden Rites ends when 1.0 launches, and ended the last full league before starting the next. Download the full history first: the launch-day table needs the first 72 hours of at least two earlier leagues. Path of Exile 2's very first economy, the early access of December 2024, was traded in Standard and is no precedent. Past leagues are compared in Divines, or in Exalted if you choose so, and the launch-day table is in Exalted with the Divine as one of its rows. The Divine-timing table says on which league days Exalted bought the most Divines.
+
+**A ledger of its own.** PoE 2's orders, trades, stash, snapshots, watchlist, recipes and settings are in `desk.poe2.sqlite`, next to PoE 1's `desk.sqlite`, which the switch never touches. A stash snapshot's worth is in Divines.
+
+**Gold.** The fee of each PoE 2 item comes from poe2db.tw's Currency Exchange page, read the same way as poedb.tw's; it named every one of the 668 items PoE 2's exchange traded when this was written (an Exalted Orb 120 Gold, a Chaos Orb 160, a Divine Orb 800). The rule that turns fees into an order's Gold is PoE 1's. Your own recorded orders teach the desk a fee as they do in PoE 1.
+
+**Not in PoE 2.** Card sets priced by poe.ninja (PoE 2 has no cards), and the `report` page.
+
+**Not checked in the game.** PoE 2 support was written from the exchange's published history a week before the game's 1.0 release, without a session in the game. Nobody has yet compared an order's Gold in PoE 2 with what the desk says, pressed the record key on PoE 2's exchange window, or counted a PoE 2 stack with Ctrl+C. Until someone has, read PoE 2's Gold figures as a guess and check the first orders and stacks the screen check records.
+
 ### What the model cannot see
 
 Read flip figures and their replays as a ceiling, not a forecast.
@@ -258,7 +306,7 @@ python -m vaalstreet scorecard --league Mirage   # is fair value better than the
 python -m vaalstreet sql "SELECT league, family, hours FROM leagues ORDER BY first_hour"
 ```
 
-`--league` defaults to the live challenge league. Run any command with `-h` for its options.
+`--league` defaults to the live challenge league. `--game poe2` runs a command for Path of Exile 2, with its own archive, ledger and Gold fees and with amounts in Divines (`flips --game poe2 --kind exalted-divine`, `stash --game poe2`, `fees refresh --game poe2`); without it a command is about PoE 1, whichever game the desk shows. `report` and `ninja` are PoE 1 only. Run any command with `-h` for its options.
 
 ### In a notebook
 
@@ -279,6 +327,8 @@ Views: `markets` (as published), `legs` (each market from both sides), `prices` 
 ## Screen check
 
 Instead of typing the order you post into the Ledger, you can press a key while the Currency Exchange window is open. A small companion program takes one screenshot, reads the two items, the ratio, the amounts you typed and the Gold off it, and records the order in your Ledger. What it read appears in the companion's console, and the order it recorded appears under Orders on the Ledger page and in the hideout window, with a short message. It passes no judgement on the order: the desk's prices are an hour behind the game, so check the order against the live order book in game before you post it.
+
+**In Path of Exile 2.** The screen check follows the game the desk shows. The record key reads an order priced in Exalted, Chaos or Divines; of two currencies against each other, the bigger coin is the market (an Exalted Orb for Divines is the Exalted Orb's Divine market). A Ctrl+C is counted only in the game the desk shows: copy a stack in the other game and nothing is read, because it belongs to the other game's stash. To tell the two games apart the companion reads the title of the game's own window, and of no other window. All of this was written from PoE 1's window, exchange layout and item text and has not been tried in PoE 2. The stack check knows the game by a technical name of its window (its window class), which was seen in PoE 1 and is only assumed to be the same in PoE 2: if it is not, Ctrl+C in PoE 2 counts nothing and says nothing, so that is the first thing to try. If PoE 2's exchange window is laid out differently, the record key says it could not read the order, and you record it by hand.
 
 **GGG's rule, in plain words.** A tool may read the screen only once each time you press a key, and you must know what it reads. So the companion takes exactly one screenshot per press, never on a timer, and ignores presses while it is still busy. It sends nothing to the game: no keys, clicks, chat or mouse moves. It never reads game memory or game files. The screenshot stays in memory and is thrown away after the reading; nothing is saved to disk. Every press starts with what was read ("Read: buy 64 Orb of Alteration for 1 Divine"), so check that line.
 
@@ -326,14 +376,15 @@ The default key is Ctrl+Alt+F10, chosen to stay clear of the game's own keys (Ct
 All data lives under `data/` in the checkout (`~/.vaalstreet` if installed as a package; override with `VAAL_DATA_DIR`).
 
 ```
-data/raw/poe1/<YYYY-MM>/<hour>.json.gz     the exchange's digests, bytes as served
+data/raw/poe1/<YYYY-MM>/<hour>.json.gz     the exchange's digests, bytes as served (data/raw/poe2/ for Path of Exile 2)
 data/parquet/markets|prices/...            derived, rebuilt from raw at any time
-data/items/poe1.json                       item names, categories, set recipes
+data/items/poe1.json, poe2.json            item names, categories, set recipes
 data/icons/                                item icons, cached on first view
 data/ninja.sqlite                          poe.ninja answers, cached; safe to delete
-data/fees/poe1.json, poe1.html.gz          Gold fee per item and the poedb page it was read from; safe to delete
+data/fees/poe1.json, poe1.html.gz          Gold fee per item and the poedb page it was read from; safe to delete (poe2.* from poe2db)
 data/screen.json                           the screen check's rectangle, if you use it
 data/desk.sqlite                           your ledger, orders, recipe checks, watchlist, stash, snapshots, baskets — the only file worth backing up
+data/desk.poe2.sqlite                      the same for Path of Exile 2, made when you first switch to it; back it up too
 data/rehearsal.sqlite                      practice trades from the last rehearsal; emptied when a new one starts
 ```
 
@@ -347,6 +398,7 @@ vaalstreet/ingest.py    raw -> Parquet   vaalstreet/leagues.py   league families
 vaalstreet/db.py        DuckDB views     vaalstreet/backtest.py  the Flips page's last-week replay
 vaalstreet/panel.py     dense arrays     vaalstreet/ledger.py    trades, orders, recipes and checks, stash
 vaalstreet/pricing.py   models           vaalstreet/server.py    local API; vaalstreet/web/ is the UI
+vaalstreet/games.py     the two games and how their money differs: markets, the currency each counts in
 vaalstreet/check.py     the ratio helper, stash valuation and the stash's sell plan
 vaalstreet/wealth.py    stash snapshots, the count round, rates, and what changed between two
 vaalstreet/basket.py    a named list of items, priced now and over time
@@ -359,12 +411,12 @@ vaalstreet/clipboard.py stack check: a stack you copy in game, counted into the 
 vaalstreet/calibrate.py the fills the desk proposes for an open order
 vaalstreet/report.py    league report pages, one per league day
 vaalstreet/ninja.py     poe.ninja client and card-reward prices
-vaalstreet/fees.py      Gold fee per item, fetched from poedb.tw once per league
+vaalstreet/fees.py      Gold fee per item, fetched from poedb.tw (poe2db.tw for PoE 2) once per league
 vaalstreet/rehearsal.py replaying a past league hour by hour, with its own practice ledger
 vaalstreet/once.py      a slow answer is worked out once, however many pages ask for it at the same moment
 ```
 
-Run the tests with `pip install -e .[dev] && pytest`. They build a small synthetic exchange archive with known structure and check every layer against it; none touch the network.
+Run the tests with `pip install -e .[dev] && pytest`. They build a small synthetic exchange archive with known structure for each game and check every layer against it; none touch the network.
 
 ## License and credits
 
@@ -376,6 +428,6 @@ The code is released under the [MIT License](LICENSE). That license does not cov
 - Exchange history comes from GGG's documented [Currency Exchange API](https://www.pathofexile.com/developer/docs/reference).
 - Item metadata comes from the community [RePoE](https://repoe-fork.github.io/) export of the game's data files.
 - Prices for card rewards the exchange does not trade come from [poe.ninja](https://poe.ninja)'s public economy API ([reference](https://poe.ninja/docs/api)), shown with the credit "prices from poe.ninja". The desk sends poe.ninja only the league and the price list it wants, with this project's User-Agent; poe.ninja is not affiliated with this project.
-- The Gold each item costs on the exchange comes from [poedb.tw](https://poedb.tw/us/Currency_Exchange)'s Currency Exchange page, shown with the credit "Gold fees from poedb.tw". The desk asks for that one page once per league, with this project's User-Agent; poedb is not affiliated with this project. poedb publishes its content under [CC BY-NC-SA 3.0](https://creativecommons.org/licenses/by-nc-sa/3.0/), which is not this project's licence, so the fee table is not part of this repository or of the package: like the icons, it is fetched at run time into your data directory and stays there. It is never written into a file you export. If you pass the table on yourself, poedb's licence applies to it.
+- The Gold each item costs on the exchange comes from [poedb.tw](https://poedb.tw/us/Currency_Exchange)'s Currency Exchange page, shown with the credit "Gold fees from poedb.tw". The desk asks for that one page once per league, with this project's User-Agent; poedb is not affiliated with this project. For Path of Exile 2 the page is [poe2db.tw](https://poe2db.tw/us/Currency_Exchange)'s, with the credit "Gold fees from poe2db.tw", asked for only while the desk shows PoE 2 and under the same terms. poedb publishes its content (poe2db's too) under [CC BY-NC-SA 3.0](https://creativecommons.org/licenses/by-nc-sa/3.0/), which is not this project's licence, so the fee table is not part of this repository or of the package: like the icons, it is fetched at run time into your data directory and stays there. It is never written into a file you export. If you pass the table on yourself, poedb's licence applies to it.
 - Geist, Geist Mono and Cinzel are distributed under the font licenses in `vaalstreet/web/fonts/`.
 - The desk's frames, buttons and logo are drawn in CSS and SVG for this project. They take after the game's look but copy none of its art.

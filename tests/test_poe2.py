@@ -143,6 +143,19 @@ def test_a_round_trip_stops_at_the_exalted_orb(desk2):
     assert desk2.loops(chaos_only=True) == []
 
 
+def test_a_round_trips_rates_are_its_own_one_per_swap(desk2, archive_root, con):
+    """Found by comparing the answers on real PoE 1 history with the released desk's: a round trip's
+    `rates` (what each swap gives per unit) had been overwritten with the currencies' prices."""
+    from conftest import NEW
+
+    for d in (desk2, Desk.build(con, NEW, root=archive_root)):
+        rows = d.loops()
+        assert rows
+        for row in rows:
+            assert isinstance(row["rates"], list) and len(row["rates"]) == row["swaps"]
+            assert all(isinstance(rate, float) and rate > 0 for rate in row["rates"])
+
+
 def test_the_replay_measures_against_divines_which_stand_still(desk2):
     """PoE 2's stake is in Divines, so holding Divines makes nothing; the stake is 1,000 PoE 1 Chaos' worth."""
     replay = desk2.replay()
@@ -286,3 +299,45 @@ def test_league_analytics_in_poe2_ignore_later_hours(poe2_root):
     early, late = answers(hour_of(60)), answers()
     assert early[:2] == late[:2] and early[2] == 2 and late[2] == 7
 
+
+
+def test_a_poe2_stash_changes_in_divines_since_its_last_snapshot(both_server):
+    """A PoE 2 snapshot's worth is in Divines, so its change is the same number counted either way:
+    nothing is divided by the Exalted's price. 100 runes are worth 20.69 Divines at Dawn's last hour;
+    100 more double that."""
+    from conftest import call
+
+    call(f"{both_server}/api/game", {"game": "poe2"})
+    call(f"{both_server}/api/stash", {"league": DAWN, "item": RUNE, "units": 100})
+    call(f"{both_server}/api/snapshot", {"league": DAWN})
+    call(f"{both_server}/api/stash", {"league": DAWN, "item": RUNE, "units": 200})
+    out = call(f"{both_server}/api/stash?league={DAWN}")[1]
+    worth = 100 * rune_price(DAWN_HOURS - 1)
+    assert out["last"]["bridge"] == 1.0 and out["last"]["value"] == pytest.approx(worth, rel=2e-2)
+    since = out["since_last"]
+    assert since["change"] == pytest.approx(out["total"]["value"] - out["last"]["value"])
+    assert since["change_divine"] == pytest.approx(since["change"])
+
+
+def test_the_ledger_page_proposes_a_fill_for_an_exalted_order(both_root, tmp_path):
+    """A buy at 40 Exalted each is above the rune's Exalted market in every one of Dawn's last 10 hours
+    (about 29 Exalted), which trade 40,000 an hour: 400,000 traded through, and at a tenth of the flow
+    40,000 likely filled. A buy at 16 Exalted was never reached."""
+    from vaalstreet.server import App
+
+    app = App(both_root, sync=False)
+    release = app.on("poe2")
+    try:
+        app.ledger = Ledger(tmp_path, game=POE2)
+        end = app.desk(DAWN).as_of + HOUR
+        dear = app.ledger.add_order(DAWN, RUNE, "buy", "exalted", 40, 1, 10 ** 6, t=end - 10 * HOUR)
+        cheap = app.ledger.add_order(DAWN, RUNE, "buy", "exalted", 16, 1, 10 ** 6, t=end - 10 * HOUR)
+        answer = app.api_ledger({"league": DAWN})
+        rows = {o["id"]: o for o in answer["orders"]}
+    finally:
+        release()
+    # The page writes the Ledger's amounts at the rates of the answer itself: 145.5 Exalted a Divine.
+    assert 1 / answer["rates"]["exalted"] == pytest.approx(145.5) and answer["bridge"] == pytest.approx(145.5)
+    assert rows[dear]["traded_through"] == pytest.approx(400_000)
+    assert rows[dear]["likely_filled"] == 40_000 and rows[dear]["proposed_fill"] == 40_000
+    assert rows[cheap]["traded_through"] == 0 and not rows[cheap]["proposed_fill"]
