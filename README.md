@@ -24,7 +24,7 @@ python -m vaalstreet sync --all                # every hour since July 2024, new
 python -m vaalstreet sync --all --game poe2    # Path of Exile 2: every hour since December 2024 (~2 GB)
 ```
 
-The desk keeps both games' history current, whichever one it shows: the first launch downloads two weeks of each, and every hour brings one new hour of each. **Download full history** fetches the game on screen.
+The desk keeps both games' history current, whichever one it shows: the first launch downloads two weeks of each, and every hour brings one new hour of each. **Download full history** fetches the game on screen; if the download fails, the desk tries it again on its next round, a few minutes later. The sync line in the top bar is about the game on screen: it says "Sync failed" when that game could not be brought up to date. When only the other game could not, the line stays as it is and says so when you hover it.
 
 ## Windows app
 

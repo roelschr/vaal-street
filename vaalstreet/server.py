@@ -106,7 +106,8 @@ class App:
         # `_lock` is held for seconds while a league's desk is built.
         self._writes = 0
         self._writes_lock = threading.Lock()
-        self.sync_state = {"running": False, "message": "idle", "last_run": None, "error": None, "backfill": False}
+        self.sync_state = {"running": False, "message": "idle", "last_run": None, "error": None, "other_error": None,
+                           "backfill": False}
         self._stop = threading.Event()
         self._wake = threading.Event()
         self._backfill = threading.Event()
@@ -266,8 +267,10 @@ class App:
             self._con, self._desks, self._book = con, dict(desks), book
             if self.realm == self._active:  # the other game's new hour changes nothing a page shows
                 self._generation += 1
-            if self.rehearsal:
-                self.rehearsal.reset_data()
+                # A practice runs in the game on screen (`set_game` refuses a switch during one), so
+                # the other game's new hour is no reason to build its connection and desks again.
+                if self.rehearsal:
+                    self.rehearsal.reset_data()
 
     def _prepare(self) -> tuple:
         """The live league's desk and the league book for the archive as it is on disk now, with their
@@ -383,12 +386,28 @@ class App:
         self._thread.live = True
         while not self._stop.is_set():
             self.sync_once()
-            self.refresh_ninja()  # at most hourly per category; the client enforces it
-            self.refresh_fees()  # once per league; `fees.due` decides
-            if self._reach_league_start():
+            if self._after_sync():
                 continue  # keep going back, a fortnight at a time, until the live league's first hour is on disk
             self._wake.wait(timeout=300)
             self._wake.clear()
+
+    def _after_sync(self) -> bool:
+        """What follows a round of the sync, for the game the desk shows: poe.ninja's lists, the Gold
+        fee table, and a further fortnight of history when its league started before the archive does
+        (True when one was downloaded, so the loop goes round again at once).
+
+        The thread is held to that one game throughout, as a request is (`on`). A fortnight takes
+        minutes to download, and a player who switched game meanwhile would otherwise have the rest
+        of the work done on the other game: one game's fee table stamped with the other's league, and
+        the downloaded game's desk left as it was before the download.
+        """
+        release = self.on(self._active)
+        try:
+            self.refresh_ninja()  # at most hourly per category; the client enforces it
+            self.refresh_fees()  # once per league; `fees.due` decides
+            return self._reach_league_start()
+        finally:
+            release()
 
     def _reach_league_start(self) -> bool:
         """Download a further fortnight of history if the live league started before the archive does."""
@@ -501,11 +520,17 @@ class App:
 
     def sync_once(self) -> None:
         """Bring both games' archives up to date: the game the desk shows first, so that its new hour
-        is on the page without waiting for the other's. One game's failure does not stop the other."""
+        is on the page without waiting for the other's. One game's failure does not stop the other.
+
+        `error` is the failure of the game on screen: it turns the page's line red and holds back the
+        reach to its league's start (`_reach_league_start`). The other game's failure is kept beside it
+        (`other_error`) and is only the line's hint, since nothing the page shows is the worse for it;
+        once the player switches, that game is the one on screen and its failure is `error`.
+        """
         state = self.sync_state
         if state["running"]:
             return
-        state.update(running=True, error=None)
+        state.update(running=True, error=None, other_error=None)
         try:
             shown = self._active
             for realm in sorted(GAMES, key=lambda r: r != shown):
@@ -513,15 +538,20 @@ class App:
                     break
                 # The line the page shows is about its own game; the other game's work says whose it is.
                 says = "" if realm == shown else f"{GAMES[realm].short}: "
+                # The full history is asked for the game on screen. The request is read at that game's
+                # turn and ends only when the turn went through: a download that failed is tried again
+                # next round, and a request made later in this round waits for the next one.
+                backfill = realm == shown and self._backfill.is_set()
                 release = self.on(realm)
                 try:
-                    self._sync_game(state, says, backfill=self._backfill.is_set() and realm == shown)
+                    self._sync_game(state, says, backfill=backfill)
+                    if backfill:
+                        self._backfill.clear()
                 except Exception as err:  # keep the desk alive; the next cycle retries
-                    state["error"] = says + str(err)
+                    state["error" if realm == shown else "other_error"] = says + str(err)
                     traceback.print_exc()
                 finally:
                     release()
-            self._backfill.clear()
             state["message"] = "Sync failed" if state["error"] else "Up to date"
         finally:
             state.update(running=False, last_run=int(time.time()), backfill=False)

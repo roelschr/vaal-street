@@ -430,7 +430,7 @@ function renderTop(idle = false) {
     <div class="stat"><b>${compactMoney(sm.value_24h, sm)}</b><span>traded, 24h</span></div>
     ${state.practice ? `<div class="stat"><b class="violet">${esc(practiceTime(state.practice))}</b><span>practice hour</span></div>` : `<div class="stat"><b>${ago(sm.as_of + 3600)}</b><span>latest hour</span></div>`}` : ''}
     <span class="grow"></span>
-    <div class="sync" title="${esc(sync.error || '')}"><span class="dot ${sync.error ? 'err' : sync.running ? 'busy' : ''}"></span>${esc(sync.error ? 'Sync failed' : sync.message)}</div>
+    <div class="sync" title="${esc(sync.error || sync.other_error || '')}"><span class="dot ${sync.error ? 'err' : sync.running ? 'busy' : ''}"></span>${esc(sync.error ? 'Sync failed' : sync.message)}</div>
     <div class="seg" id="unitSeg" title="Show prices in ${orList(game.order.map(m => m.word))}">${game.order.map(m => `<button class="${state.unit === m.key ? 'on' : ''}" data-u="${m.key}" title="Prices in ${m.word}"><i class="ci ${m.letter}"></i><span class="kt">${m.word}</span></button>`).join('')}</div>
     <button class="btn" id="hideoutBtn" title="Compact always-on-top view (H)">${BI.hideout}Hideout</button>`;
   const now = bar('');  // without the flash, which is a moment and not a state
