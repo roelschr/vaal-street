@@ -14,7 +14,7 @@ import time
 
 from vaalstreet import archive, items
 from vaalstreet.db import connect, has_data
-from vaalstreet.games import GAMES
+from vaalstreet.games import DEFAULT, GAMES, Game
 from vaalstreet.ingest import ingest
 from vaalstreet.paths import REALMS, data_dir
 
@@ -22,11 +22,14 @@ HOUR = 3600
 
 
 def _table(rows: list[dict], columns: list[tuple[str, str, str]], limit: int = 25) -> None:
-    """Print dict rows as an aligned table. columns: (key, header, format)."""
-    def cell(row: dict, key: str, fmt: str) -> str:
+    """Print dict rows as an aligned table. columns: (key, header, format); a format is a format
+    string or a function of the value (`_amount`)."""
+    def cell(row: dict, key: str, fmt) -> str:
         value = row.get(key)
         if value is None:
             return "-"
+        if callable(fmt):
+            return fmt(value)
         return format(value, fmt) if fmt else str(value)
 
     body = [[cell(r, k, f) for k, _, f in columns] for r in rows[:limit]]
@@ -34,6 +37,55 @@ def _table(rows: list[dict], columns: list[tuple[str, str, str]], limit: int = 2
     print("  ".join(h.ljust(w) for (_, h, _), w in zip(columns, widths)))
     for line in body:
         print("  ".join(c.ljust(w) if i == 0 else c.rjust(w) for i, (c, w) in enumerate(zip(line, widths))))
+
+
+def _game(args) -> Game:
+    """The game a command was asked for with --game; Path of Exile 1 when it was not."""
+    return GAMES[getattr(args, "realm", None) or DEFAULT]
+
+
+def _open(args):
+    """The archive of the command's game."""
+    try:
+        return connect(realm=_game(args).realm)
+    except FileNotFoundError as err:
+        sys.exit(str(err))
+
+
+def _desk(con, args, league: str | None = None, **keys):
+    from vaalstreet.desk import Desk
+
+    return Desk.build(con, league or _league(con, args), realm=_game(args).realm, **keys)
+
+
+def _ledger(args):
+    """The ledger of the command's game: each game has a file of its own."""
+    from vaalstreet.ledger import Ledger
+
+    return Ledger(data_dir(), game=_game(args))
+
+
+def _amount(game: Game, fmt: str = ",.0f"):
+    """How to write an amount in the currency the game counts in, as a function of the amount. PoE 1
+    counts in Chaos, where `fmt` (whole numbers, unless another is given) does; PoE 2 counts in
+    Divines, where most amounts are a fraction of one and need their digits."""
+    if game.unit == 1:
+        return lambda value: format(value, fmt)
+    return lambda value: format(value, ",.0f" if abs(value) >= 1000 else ",.4g")
+
+
+def _rates(desk) -> str:
+    """The currencies' prices, for a heading: "Divine 178.0c", and in PoE 2 "1 Divine = 145.5 Exalted = 20 Chaos"."""
+    game = desk.game
+    if game.ref.key != game.store:
+        return f"Divine {desk.store_rate:.1f}{game.ref.letter}"
+    told = [f"{1 / desk.rate(m.key):,.4g} {m.word}" for m in game.others if desk.rate(m.key) > 0]
+    return " = ".join([f"1 {game.ref.word}", *told])
+
+
+def _game_option(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--game", dest="realm", choices=REALMS, default=DEFAULT,
+                   help="poe1 (default) or poe2: each game has its own archive, ledger and Gold fees")
 
 
 def _league(con, args) -> str:
@@ -145,11 +197,17 @@ def _status(args: argparse.Namespace) -> None:
 
 
 def _price(args: argparse.Namespace) -> None:
-    con = connect(realm=args.realm)
+    from vaalstreet.ingest import rate_column
+
+    con, game = connect(realm=args.realm), _game(args)
+    # One column per market of the game, then what each of the other currencies is worth.
+    markets = ", ".join(f"round({m.leg}_price, 4) AS vs_{m.key}" for m in game.markets)
+    value = "round(value)" if game.unit == 1 else "round(value, 2)"
+    rates = ", ".join(f"round({rate_column(m.leg)}, {1 if game.unit == 1 else 5}) AS {m.key}" for m in game.others)
     con.sql(
-        """
-        SELECT hour, name, round(price, 4) AS price, round(r_price, 4) AS vs_chaos, round(b_price, 4) AS vs_divine,
-               volume, round(value) AS value, round(bridge, 1) AS divine
+        f"""
+        SELECT hour, name, round(price, 4) AS price, {markets},
+               volume, {value} AS value, {rates}
         FROM league_prices
         WHERE league = $league AND (name ILIKE $item OR item ILIKE '%' || $item)
         ORDER BY hour DESC LIMIT $rows
@@ -159,28 +217,31 @@ def _price(args: argparse.Namespace) -> None:
 
 
 def _flips(args: argparse.Namespace) -> None:
-    from vaalstreet.desk import Desk
-
-    con = connect()
-    desk = Desk.build(con, _league(con, args))
-    plans = [p for p in desk.flips(share=args.share, min_margin=args.min_margin) if args.kind in ("all", p["kind"])]
+    con, game = _open(args), _game(args)
+    kinds = [kind for kind, _, _ in game.plans]
+    if args.kind not in ("all", "cross", *kinds):
+        sys.exit(f"{game.short} has no {args.kind} plans; --kind is one of all, cross, {', '.join(kinds)}.")
+    desk = _desk(con, args)
+    # "cross" is every plan that buys in one market and sells in another, as on the Flips page.
+    plans = [p for p in desk.flips(share=args.share, min_margin=args.min_margin)
+             if args.kind in ("all", p["kind"]) or (args.kind == "cross" and p["buy_market"] != p["sell_market"])]
     for p in plans:
         b, s = p["buy_order"], p["sell_order"]
         p["buy_text"] = f"{b['currency_units']} {b['currency']} : {b['item_units']}"
         p["sell_text"] = f"{s['item_units']} : {s['currency_units']} {s['currency']}"
-    print(f"{desk.league} - Divine {desk.bridge:.1f}c - plans assume you capture {args.share:.0%} of each market's flow")
+    print(f"{desk.league} - {_rates(desk)} - plans assume you capture {args.share:.0%} of each market's flow")
+    unit, amount = game.ref.letter, _amount(game)
     _table(plans, [("name", "Item", ""), ("kind", "Plan", ""), ("buy", "Buy", ".4g"), ("sell", "Sell", ".4g"),
                    ("margin", "Margin", ".1%"), ("reach", "Reach", ".0%"), ("buy_text", "Buy order", ""),
                    ("sell_text", "Sell order", ""), ("hours_per_lot", "Hours/lot", ".2g"),
-                   ("profit_per_hour", "c/hour", ",.0f"), ("capital", "Capital", ",.0f")], args.rows)
+                   ("profit_per_hour", f"{unit}/hour", amount), ("capital", "Capital", amount)], args.rows)
 
 
 def _rehearse(args: argparse.Namespace) -> None:
     """Step through a past league hour by hour, seeing only what was published by then."""
-    from vaalstreet.desk import Desk
     from vaalstreet.rehearsal import league_hours
 
-    con = connect()
+    con, game = _open(args), _game(args)
     try:
         first, last = league_hours(con, args.league)
     except LookupError as err:
@@ -194,14 +255,15 @@ def _rehearse(args: argparse.Namespace) -> None:
 
     warnings.simplefilter("ignore", RuntimeWarning)  # empty early-league columns; the table shows "-" for them
     while True:
-        desk = Desk.build(con, args.league, as_of=hour)
+        desk = _desk(con, args, args.league, as_of=hour)
         h = (hour - first) // HOUR
         when = time.strftime("%Y-%m-%d %H:00 UTC", time.gmtime(hour))
-        print(f"\n== {args.league}  day {h // 24}, hour {h % 24}  ({when})  Divine {desk.bridge:.1f}c ==")
+        print(f"\n== {args.league}  day {h // 24}, hour {h % 24}  ({when})  {_rates(desk)} ==")
         plans = desk.flips(min_margin=args.min_margin)
         print("Top flips:")
         _table(plans, [("name", "Item", ""), ("kind", "Plan", ""), ("buy", "Buy", ".4g"), ("sell", "Sell", ".4g"),
-                       ("margin", "Margin", ".1%"), ("profit_per_hour", "c/hour", ",.0f")], args.rows)
+                       ("margin", "Margin", ".1%"),
+                       ("profit_per_hour", f"{game.ref.letter}/hour", _amount(game))], args.rows)
         movers = sorted((r for r in desk.market() if r.get("change_24h") is not None),
                         key=lambda r: -abs(r["change_24h"]))
         print("Movers over 24 hours:")
@@ -222,7 +284,8 @@ def _ratio(args: argparse.Namespace) -> None:
     from vaalstreet import check
 
     try:
-        r = check.ratio_helper(args.price, args.currency, args.max_items, args.max_currency)
+        r = check.ratio_helper(args.price, args.currency, args.max_items, args.max_currency,
+                               currencies=("chaos", "divine", "exalted"))
     except ValueError as err:
         sys.exit(str(err))
     word = args.currency.title()
@@ -320,26 +383,26 @@ def _stash_plan(args: argparse.Namespace, desk, ledger, holdings: dict[str, floa
                      "hours": best.get("hours"),
                      # A line with no order says why in the last column, where a long sentence does not push the table.
                      "note": ("thin market" if best.get("thin") else "") if o else row.get("why", "")})
+    game = desk.game
+    amount, word = _amount(game), game.ref.plural
     print(f"{desk.league} - selling your stash: orders that "
-          f"{args.reach:.0%} of the last two days' volume traded at or above (Divine {desk.bridge:.1f}c)")
+          f"{args.reach:.0%} of the last two days' volume traded at or above ({_rates(desk)})")
     _table(rows, [("name", "Item", ""), ("units", "Units", ",.6g"), ("market", "Sell in", ""), ("order", "Order", ""),
-                  ("post", "Post", ",.6g"), ("left", "Left over", ",.6g"), ("value", "Brings in", ",.0f"),
+                  ("post", "Post", ",.6g"), ("left", "Left over", ",.6g"), ("value", "Brings in", amount),
                   ("hours", "Hours", ",.1f"), ("note", "", "")], 200)
     t, skipped = out["total"], out["skipped"]
-    print(f"\nThe plan brings in {t['plan']:,.0f} Chaos for lines worth {t['planned_worth']:,.0f} at fair value "
-          f"(the whole list is worth {t['worth']:,.0f}).")
+    print(f"\nThe plan brings in {amount(t['plan'])} {word} for lines worth {amount(t['planned_worth'])} at fair "
+          f"value (the whole list is worth {amount(t['worth'])}).")
     if skipped["lines"]:
-        print(f"{skipped['lines']} line(s) worth {skipped['value']:,.0f} Chaos in all are under your minimum.")
+        print(f"{skipped['lines']} line(s) worth {amount(skipped['value'])} {word} in all are under your minimum.")
 
 
 def _stash(args: argparse.Namespace) -> None:
     from vaalstreet import check
-    from vaalstreet.desk import Desk
-    from vaalstreet.ledger import Ledger
 
-    con = connect()
-    desk = Desk.build(con, _league(con, args))
-    ledger = Ledger(data_dir())
+    con, game = _open(args), _game(args)
+    desk = _desk(con, args)
+    ledger = _ledger(args)
     if args.action == "set":
         if not args.item or args.units is None:
             sys.exit('Usage: stash set "<item>" <units>   (0 units removes the line)')
@@ -361,8 +424,8 @@ def _stash(args: argparse.Namespace) -> None:
         print(f"Nothing held in {desk.league}. Add a line with: stash set \"<item>\" <units>")
         return
     for row in out["rows"]:
-        for name in ("chaos", "divine"):
-            row[f"{name}_price"] = (row.get(name) or {}).get("price")
+        for m in game.markets:
+            row[f"{m.key}_price"] = (row.get(m.key) or {}).get("price")
         row["best_text"] = (f"{row['best'].title()} +{row['best_by']:.1%}" if row.get("best_by") is not None
                             else (row.get("best") or "-").title())
         row["thin_text"] = "hard to sell" if row.get("thin") else ""
@@ -371,18 +434,21 @@ def _stash(args: argparse.Namespace) -> None:
                                else f"{round(age / 3600)} h ago" if age < 172800 else f"{round(age / 86400)} d ago")
         if row["id"] in state["stale"]:
             row["counted_text"] += ", not recounted"
-    print(f"{desk.league} - your stash at fair value (Divine {desk.bridge:.1f}c)")
+    print(f"{desk.league} - your stash at fair value ({_rates(desk)})")
+    amount = _amount(game)
     if state["since"] is not None:
         print(f"Counted since your last snapshot: {state['counted']} of {state['lines']} lines. "
               f"{len(state['stale'])} not recounted.")
     _table(out["rows"], [("name", "Item", ""), ("units", "Units", ",.6g"), ("counted_text", "Counted", ""),
-                         ("value", "Value", ",.0f"),
-                         ("low", "Low", ",.0f"), ("high", "High", ",.0f"), ("chaos_price", "Chaos mkt", ",.4g"),
-                         ("divine_price", "Divine mkt", ",.4g"), ("best_text", "Pays more", ""),
+                         ("value", "Value", amount), ("low", "Low", amount), ("high", "High", amount),
+                         # PoE 1 lists its Chaos market first; PoE 2 its Exalted one, the everyday currency.
+                         *((f"{m.key}_price", f"{m.word} mkt", ",.4g")
+                           for m in sorted(game.markets, key=lambda m: (m.key != game.base, m.key == game.store))),
+                         ("best_text", "Pays more", ""),
                          ("hours", "Hours of volume", ",.1f"), ("thin_text", "", "")], 200)
     t = out["total"]
-    print(f"\nTotal {t['value']:,.0f} Chaos (between {t['low']:,.0f} and {t['high']:,.0f}); "
-          f"{t['best']:,.0f} if each line sells in the market that pays more.")
+    print(f"\nTotal {amount(t['value'])} {game.ref.plural} (between {amount(t['low'])} and {amount(t['high'])}); "
+          f"{amount(t['best'])} if each line sells in the market that pays more.")
     if out["unpriced"]:
         print(f"{out['unpriced']} line(s) have no price in this league and are not counted.")
 
@@ -393,8 +459,10 @@ def _export(args: argparse.Namespace) -> None:
     from vaalstreet.server import ApiError, App
 
     try:
-        name, text = App(data_dir(), sync=False).export(args.what, args.league)
-    except (ApiError, LookupError) as err:
+        app = App(data_dir(), sync=False)
+        app.on(_game(args).realm)  # this command's game, whichever one the desk last showed
+        name, text = app.export(args.what, args.league)
+    except (ApiError, LookupError, FileNotFoundError) as err:
         sys.exit(str(err))
     if not args.output:
         sys.stdout.write(text)
@@ -406,12 +474,10 @@ def _export(args: argparse.Namespace) -> None:
 
 
 def _arb(args: argparse.Namespace) -> None:
-    from vaalstreet.desk import Desk
-    from vaalstreet.ledger import Ledger
-
-    con = connect()
-    desk = Desk.build(con, _league(con, args))
-    ledger = Ledger(data_dir())
+    con, game = _open(args), _game(args)
+    desk = _desk(con, args)
+    ledger = _ledger(args)
+    unit, amount = game.ref.letter, _amount(game)
     fixed, checks = ledger.fixed_conversions(), ledger.recipe_checks()
 
     def check(row: dict) -> str:
@@ -430,7 +496,7 @@ def _arb(args: argparse.Namespace) -> None:
     print(f"{desk.league} - full sets against what they turn into")
     _table(rows, [("name", "Item", ""), ("recipe", "Set", ""), ("cost", "Cost", ",.4g"), ("proceeds", "Worth", ",.4g"),
                   ("margin", "Margin", ".1%"), ("margin_now", "In a hurry", ".1%"),
-                  ("profit_per_hour", "c/hour", ",.0f"), ("checked", "In game", "")], args.rows)
+                  ("profit_per_hour", f"{unit}/hour", amount), ("checked", "In game", "")], args.rows)
     if outside:
         print(f"\nCard sets whose reward does not trade on the exchange: "
               f"reward priced by poe.ninja (stash listings, not the exchange) - prices from poe.ninja")
@@ -443,7 +509,7 @@ def _arb(args: argparse.Namespace) -> None:
             r["evidence"] += " (stale)" if r["reward_stale"] else ""
         _table(outside, [("name", "Card", ""), ("recipe", "Set", ""), ("cost", "Cost", ",.4g"),
                          ("proceeds", "Worth", ",.4g"), ("margin", "Margin", ".1%"),
-                         ("profit_per_hour", "c/hour", ",.0f"), ("evidence", "poe.ninja", ""),
+                         ("profit_per_hour", f"{unit}/hour", amount), ("evidence", "poe.ninja", ""),
                          ("checked", "In game", "")], args.rows)
         notes = [f"{r['reward']}: {r['reward_variant']}" for r in outside[: args.rows] if r.get("reward_variant")]
         for note in notes:
@@ -451,27 +517,30 @@ def _arb(args: argparse.Namespace) -> None:
 
     from vaalstreet import fees
 
-    costs = ledger.costs(desk.league, fees.by_item(data_dir(), "poe1"))
+    costs = ledger.costs(desk.league, fees.by_item(data_dir(), game.realm))
     loops = desk.loops(share=args.share, swaps=args.swaps, fixed=fixed, costs=costs)
     for r in loops:
         r["route"] = " -> ".join(step["name"] for step in r["path"])
-        r["start"] = (f"{r['start_units']} Divine{'s' if r['start_units'] != 1 else ''}"
-                      if r["start_currency"] == "Divine" else f"{r['start_chaos']:,.0f} c")
+        # A trip that starts on the currency the game counts in says its cost; another one, how many of it.
+        first = next(m for m in game.markets if m.word == r["start_currency"])
+        r["start"] = (f"{amount(r['start_chaos'])} {unit}" if first is game.ref
+                      else f"{r['start_units']:g} {first.word if r['start_units'] == 1 else first.plural}")
         r["checked"] = check(r)
         # Orders rounded in your favour ask more than the usual rate; the estimate counts only that rate.
         r["edge_text"] = f"{r['whole_edge']:.1%}" + (" asks more" if r["asks_more"] else "")
     print(f"\nRound trips of up to {args.swaps} swaps, each as its smallest whole trip "
           f"(leftovers count as lost)")
+    small = _amount(game, ",.1f")
     _table(loops, [("route", "Route", ""), ("start", "To start", ""), ("gold", "Gold", ",.0f"),
-                   ("profit_per_trip", "Profit/trip", ",.1f"), ("edge_text", "Edge", ""),
-                   ("profit_per_hour", "c/hour", ",.1f"), ("chaos_per_1000_gold", "c/1000 Gold", ",.1f"),
-                   ("value_24h", "Thinnest/day", ",.0f"), ("resting_value", "Resting now", ",.0f"),
+                   ("profit_per_trip", "Profit/trip", small), ("edge_text", "Edge", ""),
+                   ("profit_per_hour", f"{unit}/hour", small), ("chaos_per_1000_gold", f"{unit}/1000 Gold", small),
+                   ("value_24h", "Thinnest/day", amount), ("resting_value", "Resting now", amount),
                    ("checked", "In game", "")], args.rows)
     for r in loops[: min(args.rows, 5)]:
         print(f"  {r['route']}: {trip_text(r['trip'])}")
     if any(r["asks_more"] for r in loops[: args.rows]):
         print("  \"asks more\": the whole-number orders ask a little more than the markets' usual rates, so they "
-              "fill slower; c/hour counts only the usual rate.")
+              f"fill slower; {unit}/hour counts only the usual rate.")
     skipped = desk.loops_not_whole(share=args.share, swaps=args.swaps, fixed=fixed)
     if skipped:
         print(f"  {skipped} more path{'s' if skipped != 1 else ''} pay only on paper: no whole trip of "
@@ -502,7 +571,8 @@ def _outside_rows(desk, ledger, share: float) -> list[dict]:
     """Card sets priced from the poe.ninja cache (no network), unless you turned that off."""
     from vaalstreet import ninja
 
-    if not ledger.settings().get("ninja_prices"):
+    # poe.ninja is asked for PoE 1 only (`ninja.REALMS`).
+    if desk.game.realm not in ninja.REALMS or not ledger.settings().get("ninja_prices"):
         return []
     client = ninja.Ninja(data_dir(), os.environ.get("NINJA_BASE_URL", ninja.DEFAULT_BASE_URL))
     return desk.outside_conversions(ninja.reward_prices(client, desk.league, desk.meta), share=share)
@@ -512,24 +582,27 @@ def _fees(args: argparse.Namespace) -> None:
     """The Gold fee table: what is cached, a fresh fetch, or the fee of the items whose name matches."""
     from vaalstreet import fees
 
-    root = data_dir()
+    root, realm = data_dir(), _game(args).realm
     league = getattr(args, "league", None)
-    if league is None and has_data(root):
+    if league is None and has_data(root, realm):
         try:
-            league = _league(connect(), args)
+            league = _league(connect(realm=realm), args)
         except SystemExit:
             league = None
     if args.action == "refresh":
-        table = fees.refresh(root, "poe1", league, url=os.environ.get("GOLD_FEES_URL", fees.DEFAULT_URL), force=True)
+        # GOLD_FEES_URL names another page for PoE 1's table, as it does for the desk; PoE 2 reads its own.
+        url = os.environ.get("GOLD_FEES_URL") if realm == DEFAULT else None
+        table = fees.refresh(root, realm, league, url=url, force=True)
         if table.error:
             sys.exit(f"Could not fetch the Gold fees: {table.error}"
                      + (f" The table from {_when(table.fetched)} is kept." if len(table) else ""))
     else:
-        table = fees.load(root, "poe1", league)
+        table = fees.load(root, realm, league)
     if not len(table):
-        sys.exit("No Gold fee table yet. Run `python -m vaalstreet fees refresh`.")
+        sys.exit("No Gold fee table yet. Run `python -m vaalstreet fees refresh"
+                 + (f" --game {realm}" if realm != DEFAULT else "") + "`.")
     print(f"{len(table):,} items - fetched {_when(table.fetched)}" + (f" during {table.league}" if table.league else "")
-          + (" - from an earlier league: run `fees refresh`" if table.stale else "") + f" - {fees.CREDIT}")
+          + (" - from an earlier league: run `fees refresh`" if table.stale else "") + f" - {table.credit}")
     if args.action == "show":
         words = " ".join(args.item).casefold()
         rows = [{"name": name, "gold": gold} for name, gold in sorted(table.fees.items()) if words in name.casefold()]
@@ -600,11 +673,9 @@ def _counted(names: dict[str, str], text: str) -> tuple[str, float]:
 
 
 def _recipe(args: argparse.Namespace) -> None:
-    from vaalstreet.ledger import Ledger
-
     root = data_dir()
-    ledger = Ledger(root)
-    meta = items.load(root, "poe1")
+    ledger = _ledger(args)
+    meta = items.load(root, _game(args).realm)
     name = lambda item_id: (meta.get(item_id) or {}).get("name") or items.fallback_name(item_id)
     if args.action == "add":
         if not args.give or not args.get:
@@ -635,9 +706,13 @@ def _recipe(args: argparse.Namespace) -> None:
 def _playbook(args: argparse.Namespace) -> None:
     from vaalstreet.leagues import LeagueBook
 
-    con = connect()
-    book = LeagueBook(con)
+    con = _open(args)
+    book = LeagueBook(con, _game(args).realm)
     league = _league(con, args)
+    try:
+        args.unit = book.game.market(args.unit or book.store.key).key
+    except KeyError as err:
+        sys.exit(str(err.args[0]))
     if args.launch:
         _launch(book, league, args)
         return
@@ -647,7 +722,8 @@ def _playbook(args: argparse.Namespace) -> None:
     rows = [r for r in pb["items"] if r["traded_now"]]
     half = max(1, args.rows // 2)
     columns = [("name", "Item", ""), ("n", "Leagues", ""), ("median", "Median", "+.0%"), ("worst", "Worst", "+.0%"),
-               ("best", "Best", "+.0%"), ("up_share", "Up", ".0%"), ("chaos_now", "Now (c)", ",.4g")]
+               ("best", "Best", "+.0%"), ("up_share", "Up", ".0%"),
+               ("chaos_now", f"Now ({book.game.ref.letter})", ",.4g")]
     print("\nHistorically rose from here:")
     _table(rows, columns, half)
     print("\nHistorically fell from here:")
@@ -672,12 +748,14 @@ def _launch(book, league: str, args: argparse.Namespace) -> None:
 def _divine_timing(args: argparse.Namespace) -> None:
     from vaalstreet.leagues import LeagueBook
 
-    con = connect()
-    out = LeagueBook(con).divine_timing(_league(con, args), max_day=args.max_day)
+    con = _open(args)
+    book = LeagueBook(con, _game(args).realm)
+    out = book.divine_timing(_league(con, args), max_day=args.max_day)
     print(out["advice"])
     if out["by_league"]:
         print("\nThe cheapest day in each past league:")
-        _table(out["by_league"], [("league", "League", ""), ("day", "Day", ""), ("price", "Divine (c)", ",.4g")],
+        _table(out["by_league"], [("league", "League", ""), ("day", "Day", ""),
+                                  ("price", f"Divine ({book.base.letter})", ",.4g")],
                len(out["by_league"]))
         print("\nHow much dearer the Divine was than on its cheapest day (median of past leagues):")
         _table(out["curve"], [("day", "Day", ""), ("dearer", "Dearer by", "+.0%"), ("n", "Leagues", "")],
@@ -687,8 +765,8 @@ def _divine_timing(args: argparse.Namespace) -> None:
 def _meta(args: argparse.Namespace) -> None:
     from vaalstreet.leagues import LeagueBook
 
-    con = connect()
-    out = LeagueBook(con).meta(_league(con, args))
+    con = _open(args)
+    out = LeagueBook(con, _game(args).realm).meta(_league(con, args))
     print(f"{out['league']} day {out['day']}: items whose demand (units traded in the last 24 hours against day 1) "
           f"grew faster than in any past league by the same hour ({', '.join(out['precedents']) or 'none on disk'})")
     if out["note"]:
@@ -705,16 +783,17 @@ def _meta(args: argparse.Namespace) -> None:
 def _cross_league(args: argparse.Namespace) -> None:
     from vaalstreet.leagues import LeagueBook
 
-    con = connect()
+    con = _open(args)
     league = _league(con, args)
-    out = LeagueBook(con).cross_league(league, days=args.days)
+    book = LeagueBook(con, _game(args).realm)
+    out = book.cross_league(league, days=args.days)
     if not out["others"]:
         print(f"No Hardcore, Ruthless or Standard markets to compare {league} with.")
         return
     print(f"{league}: the same item in {', '.join(out['others'])} over the last {args.days} days, in each league's own"
           " Divines. A structural gap kept its sign and size day after day; noise flips or closes."
           " Items cannot move between leagues, so this is a guide to reading their prices, not a trade.")
-    print("\nThe Divine in Chaos, against this league:")
+    print(f"\nThe Divine in {book.base.word}, against this league:")
     _table(out["divine"], [("other", "League", ""), ("gap", "Gap", "+.0%"), ("days", "Days", ""),
                            ("verdict", "Verdict", "")], len(out["divine"]))
     seen = {r["other"] for r in out["items"] + out["divine"]}
@@ -732,9 +811,13 @@ def _scorecard(args: argparse.Namespace) -> None:
     from vaalstreet import pricing
     from vaalstreet.panel import Panel
 
-    con = connect()
+    con, game = _open(args), _game(args)
+    if args.two_market and len(game.markets) != 2:
+        sys.exit(f"The --two-market experiment is built for a game with two markets; {game.short} has three.")
+    # The floor was set in PoE 1 Chaos; another game counts it in its own currency.
+    floor = 200000 * game.unit if args.min_value is None else args.min_value
     for league in args.league or [_league(con, args)]:
-        panel = Panel.load(con, league, ("price", "value"), min_value=args.min_value)
+        panel = Panel.load(con, league, ("price", "value"), min_value=floor)
         rows = pricing.scorecard(panel["price"], panel["value"], horizon=args.horizon)
         print(f"{league}: error predicting the value-weighted price of the next {args.horizon} hours "
               f"(absolute log difference; 0.05 is about 5%)")
@@ -751,7 +834,7 @@ def _two_market_scorecard(con, league: str, args: argparse.Namespace) -> None:
     from vaalstreet import pricing
     from vaalstreet.panel import CORE, LEGS, Panel
 
-    p = Panel.load(con, league, CORE + LEGS, min_value=args.min_value)
+    p = Panel.load(con, league, CORE + LEGS, min_value=200000 if args.min_value is None else args.min_value)
     rows = pricing.market_scorecard(p["price"], p["value"], p["r_price"], p["r_price"] * p["r_volume"],
                                     p["b_price"], p["b_price"] * p["b_volume"], horizon=args.horizon)
     print(f"{league}: experiment - one value plus a Divine-market premium, predicting each market's next "
@@ -768,6 +851,8 @@ def _report(args: argparse.Namespace) -> None:
 
     from vaalstreet import report
 
+    if _game(args).realm != DEFAULT:
+        sys.exit("The report page is written for Path of Exile 1 only for now.")
     con = connect()
     league = _league(con, args)
     con.close()
@@ -813,7 +898,7 @@ def main(argv: list[str] | None = None) -> None:
     p = commands.add_parser("sync", help="download exchange hours not yet on disk (newest first) and index them")
     p.add_argument("--days", type=int, default=14, help="how far back to reach (default 14)")
     p.add_argument("--all", action="store_true", help="the whole history since July 2024")
-    p.add_argument("--realm", action="append", choices=REALMS, help="default: poe1")
+    p.add_argument("--realm", "--game", action="append", choices=REALMS, help="default: poe1; repeat for both games")
     p.add_argument("--delay", type=float, default=0.5, help="pause after each request, per worker (default 0.5s)")
     p.add_argument("--workers", type=int, default=2)
     p.set_defaults(run=_sync)
@@ -831,7 +916,7 @@ def main(argv: list[str] | None = None) -> None:
     commands.add_parser("ingest", help="index raw hours already on disk").set_defaults(run=_ingest)
 
     p = commands.add_parser("status", help="leagues and coverage in the archive")
-    p.add_argument("--realm", choices=REALMS, default="poe1")
+    p.add_argument("--realm", "--game", choices=REALMS, default="poe1")
     p.set_defaults(run=_status)
 
     p = commands.add_parser("ninja", help="prices from poe.ninja for card rewards the exchange does not trade")
@@ -841,24 +926,30 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--league")
     p.set_defaults(run=_ninja)
 
-    p = commands.add_parser("fees", help="the Gold each item costs on the exchange, from poedb.tw")
+    p = commands.add_parser("fees", help="the Gold each item costs on the exchange, from poedb.tw "
+                                         "(poe2db.tw for PoE 2)")
     p.add_argument("action", choices=("status", "refresh", "show"), nargs="?", default="status",
                    help="status: what is cached and how old it is; refresh: fetch the table again now "
                         "(the desk does that itself once per league); show: the fee of the items you name")
     p.add_argument("item", nargs="*", help='with show: part of an item name, e.g. "stacked deck"')
     p.add_argument("--league")
+    _game_option(p)
     p.set_defaults(run=_fees)
 
     p = commands.add_parser("price", help="latest hourly prices for an item")
     p.add_argument("item", help='item name or ID ending, e.g. "Divine Orb"')
     p.add_argument("--league")
-    p.add_argument("--realm", choices=REALMS, default="poe1")
+    p.add_argument("--realm", "--game", choices=REALMS, default="poe1")
     p.add_argument("--rows", type=int, default=24)
     p.set_defaults(run=_price)
 
     p = commands.add_parser("flips", help="ranked maker plans for the live league")
     p.add_argument("--league")
-    p.add_argument("--kind", choices=["all", "chaos", "divine", "cross"], default="all")
+    p.add_argument("--kind", default="all", choices=["all", "cross", *dict.fromkeys(
+        kind for g in GAMES.values() for kind, _, _ in g.plans if kind != "cross")],
+                   help="plans within one market (chaos, divine; in PoE 2 also exalted), or cross: buy in one market "
+                        "and sell in a dearer one (in PoE 2 also one pair alone, such as exalted-divine)")
+    _game_option(p)
     p.add_argument("--share", type=float, default=0.1, help="share of each market's flow you expect to capture")
     p.add_argument("--min-margin", type=float, default=0.02)
     p.add_argument("--rows", type=int, default=25)
@@ -867,6 +958,7 @@ def main(argv: list[str] | None = None) -> None:
     p = commands.add_parser("rehearse", help="practise on a past league: step through it hour by hour, "
                                              "seeing only what the desk knew at each hour")
     p.add_argument("league")
+    _game_option(p)
     p.add_argument("--start-day", type=float, default=0, help="league day to start on (default: its first hour)")
     p.add_argument("--min-margin", type=float, default=0.02)
     p.add_argument("--rows", type=int, default=5)
@@ -878,7 +970,8 @@ def main(argv: list[str] | None = None) -> None:
                     "smallest ratio within 2%% of it (the one flip plans post), how far it is off, and a "
                     "rounder and a closer choice.")
     p.add_argument("price", type=float, help="the price per item, in the currency below")
-    p.add_argument("--currency", choices=["chaos", "divine"], default="chaos", help="the price is in Chaos (default) or Divines")
+    p.add_argument("--currency", choices=["chaos", "divine", "exalted"], default="chaos",
+                   help="the price is in Chaos (default), Divines or, in PoE 2, Exalted")
     p.add_argument("--max-items", type=float, help="the items you hold: no ratio may ask for more")
     p.add_argument("--max-currency", type=float, help="what you can pay: no ratio may ask for more")
     p.set_defaults(run=_ratio)
@@ -919,8 +1012,10 @@ def main(argv: list[str] | None = None) -> None:
                    help="--plan: how patient the orders are, as the share of the last two days' volume that traded "
                         "at or above the price: 0.5 sells fastest, 0.15 holds out for most (default %(default)s)")
     p.add_argument("--min-value", type=float, default=0.0,
-                   help="--plan: leave out lines worth less than this many Chaos (they are counted, not hidden)")
+                   help="--plan: leave out lines worth less than this many Chaos (Divines in PoE 2); they are "
+                        "counted, not hidden")
     p.add_argument("--league")
+    _game_option(p)
     p.set_defaults(run=_stash)
 
     p = commands.add_parser(
@@ -930,6 +1025,7 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("what", choices=["trades", "orders", "stash"])
     p.add_argument("-o", "--output", metavar="FILE", help="write to this file; without it the CSV is printed")
     p.add_argument("--league")
+    _game_option(p)
     p.set_defaults(run=_export)
 
     p = commands.add_parser("arb", help="card sets, shards and your own recipes against what they turn into, "
@@ -939,6 +1035,7 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--swaps", type=int, default=3, choices=range(1, 5),
                    help="longest round trip, in swaps (default 3; 4 can take several seconds)")
     p.add_argument("--rows", type=int, default=25)
+    _game_option(p)
     p.set_defaults(run=_arb)
 
     p = commands.add_parser(
@@ -957,13 +1054,16 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--vendor", action="store_true", help="a vendor sells --get for --give (one currency)")
     p.add_argument("--note", default="", help="where it came from, or anything to remember")
     p.add_argument("--id", type=int, help="the ID to delete, as the list shows it")
+    _game_option(p)
     p.set_defaults(run=_recipe)
 
     p = commands.add_parser("playbook", help="what past leagues did next, from the current league day")
     p.add_argument("--league")
     p.add_argument("--horizon", type=int, default=7, help="days ahead (default 7)")
     p.add_argument("--day", type=int, help="league day to stand on (default: today)")
-    p.add_argument("--unit", choices=["divine", "chaos"], default="divine")
+    p.add_argument("--unit", choices=["divine", "chaos", "exalted"],
+                   help="the currency prices are measured in (default divine; exalted is PoE 2's)")
+    _game_option(p)
     p.add_argument("--min-leagues", type=int, default=2)
     p.add_argument("--rows", type=int, default=30)
     p.add_argument("--launch", action="store_true",
@@ -973,11 +1073,13 @@ def main(argv: list[str] | None = None) -> None:
     p = commands.add_parser("divine-timing", help="on which league days Chaos bought the most Divines in past leagues")
     p.add_argument("--league")
     p.add_argument("--max-day", type=int, default=30, help="look at league days up to this one (default 30)")
+    _game_option(p)
     p.set_defaults(run=_divine_timing)
 
     p = commands.add_parser("meta", help="items whose demand is growing faster than in any past league: meta shifts")
     p.add_argument("--league")
     p.add_argument("--rows", type=int, default=30)
+    _game_option(p)
     p.set_defaults(run=_meta)
 
     p = commands.add_parser("cross-league", help="the same items in this league's Hardcore, Ruthless and Standard: "
@@ -986,6 +1088,7 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--days", type=int, default=7, help="how many recent days to compare (default 7)")
     p.add_argument("--all", action="store_true", help="show the noisy gaps too, not only the structural ones")
     p.add_argument("--rows", type=int, default=30)
+    _game_option(p)
     p.set_defaults(run=_cross_league)
 
     p = commands.add_parser("report", help="write a 'state of the economy' web page for a league day to a local folder")
@@ -993,19 +1096,22 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--day", type=int, help="league day (default: today, or the last day of an ended league)")
     p.add_argument("--all-days", action="store_true", help="write a page for every day of the league")
     p.add_argument("--out", default="reports", help="folder to write to (default: ./reports)")
+    _game_option(p)
     p.set_defaults(run=_report)
 
     p = commands.add_parser("scorecard", help="how well fair value predicts upcoming prices, per league")
     p.add_argument("--league", action="append")
     p.add_argument("--horizon", type=int, default=6, help="hours ahead (default 6)")
-    p.add_argument("--min-value", type=float, default=200000, help="skip items that traded less than this in total")
+    p.add_argument("--min-value", type=float,
+                   help="skip items that traded less than this in total (default 200,000 Chaos; 1,000 Divines in PoE 2)")
+    _game_option(p)
     p.add_argument("--two-market", action="store_true",
                    help="also try the experimental model: one value per item plus a Divine-market premium")
     p.set_defaults(run=_scorecard)
 
     p = commands.add_parser("sql", help="run a query against the views")
     p.add_argument("query")
-    p.add_argument("--realm", choices=REALMS, default="poe1")
+    p.add_argument("--realm", "--game", choices=REALMS, default="poe1")
     p.set_defaults(run=_sql)
 
     args = parser.parse_args(argv)
