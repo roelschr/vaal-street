@@ -281,6 +281,27 @@ def test_order_advice(tmp_path):
     assert "Gold unknown" in advice[stale]["reason"], "no fee on record: re-price, and say the Gold is unknown"
 
 
+@pytest.mark.parametrize("missing", [None, float("nan")])
+def test_an_order_in_a_currency_with_no_price_yet_is_kept_and_says_so(tmp_path, missing):
+    """In a league's first hour or so nobody has traded a Divine, so the desk has no price for it
+    (None from `Desk.rates`, not a number from a panel). An order in the Divine market then has no
+    price in Chaos: it is kept, its reason names the currency, and the Chaos-market order beside it
+    is judged as ever. A filled order still says collect."""
+    ledger = Ledger(tmp_path)
+    prices = {"orb": {"fair": 10.0, "chaos": 9.8, "divine": None}}
+    plans = {"orb": {"buy": {"chaos": {"currency_units": 19, "item_units": 2, "price": 9.5}}}}
+    waiting = ledger.add_order("L", "orb", "sell", "divine", 1, 9, 9)
+    priced = ledger.add_order("L", "orb", "buy", "chaos", 19, 2, 10)
+    done = ledger.add_order("L", "orb", "buy", "divine", 1, 9, 9)
+    ledger.fill_order(done, 9, bridge=100.0)  # it filled while the Divine still had a price
+    for bridge in (missing, {"chaos": 1.0, "divine": missing}, {"chaos": 1.0}):
+        advice = {o["id"]: o for o in ledger.advise_orders("L", prices, plans, bridge)}
+        assert advice[waiting]["price"] is None and advice[waiting]["advice"] == "keep"
+        assert advice[waiting]["reason"] == "The desk has no price for the Divine Orb yet, so it cannot judge this order."
+        assert advice[priced]["price"] == 9.5 and advice[priced]["reason"] == "Your price is where the plan would post it."
+        assert advice[done]["price"] is None and advice[done]["advice"] == "collect"
+
+
 def test_order_advice_weighs_the_gold_a_repost_costs(tmp_path):
     """Gold is not refunded on cancel (confirmed in game). Known answer at 3 Gold a unit: a 10-unit buy
     at 9 c against the plan's 9.5 c is 5% off; re-posting costs 30 Gold again, so keep it. At 8 c it is

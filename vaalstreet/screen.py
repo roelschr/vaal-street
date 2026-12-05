@@ -65,6 +65,7 @@ from pathlib import Path
 from typing import Callable, Iterable
 
 from vaalstreet.check import parse_ratio
+from vaalstreet.games import GAMES
 
 # The currencies an order can be priced in, as (name, market), the one the desk counts in first.
 # These are PoE 1's; the desk says which the game on screen has (`DeskClient.names`).
@@ -549,7 +550,7 @@ def record_order(reading: Reading, desk, league: str, say: Callable[[str], None]
 
 def handle_press(capture: Callable[[], object], recognise: Callable[[object], list[str]],
                  desk: DeskClient, say: Callable[[str], None] = print,
-                 recent: dict | None = None) -> Reading | None:
+                 recent: dict | None = None, front_game: Callable[[], str | None] | None = None) -> Reading | None:
     """Everything one key press does: one capture, one recognition of it, one order recorded, one report.
 
     The screenshot is a local variable and is dropped when this returns; nothing is written to disk.
@@ -561,11 +562,25 @@ def handle_press(capture: Callable[[], object], recognise: Callable[[object], li
     The key works while a hideout window of the desk is open, as the copy key does (`clipboard.py`):
     the desk is asked first, and with none open no screenshot is taken. Unlike a copy, this key is
     pressed only on purpose, so the page says what to do.
+
+    The desk shows one game at a time, and its answer just now said which. `front_game` says which
+    game's window is in front (`WindowsClipboard.front_game`, by the window's title). When that is the
+    other game, no screenshot is taken either: many items and both games' Chaos and Divine Orbs have
+    the same names, so the order would be read without complaint and written into the wrong game's
+    ledger. A window that names neither game, or no way to ask, changes nothing.
     """
     if not hideout_open(desk):
         say("  No hideout window is open, so the screen was not read. Open the hideout window (H on the "
             "desk's page), then press the key again.")
         tell_desk(desk, press_report("screen", False, NO_HIDEOUT))
+        return None
+    front, shown = (front_game() if front_game else None), getattr(desk, "game", None)
+    if front in GAMES and shown in GAMES and front != shown:
+        say(f"  The desk shows {GAMES[shown].short}, but the game in front is {GAMES[front].short}, so the "
+            "screen was not read.")
+        tell_desk(desk, press_report("screen", False, f"Not recorded: the desk shows {GAMES[shown].short}, but the "
+                                                      f"game in front is {GAMES[front].short}. Switch the game on "
+                                                      "the desk, then press the key again."))
         return None
     try:
         image = capture()
@@ -925,14 +940,17 @@ def run(root: Path, desk_url: str = DEFAULT_DESK, league: str | None = None,
     gate = gate or PressGate()
     recent: dict = {}  # the orders recorded lately, so one press repeated is not a second order
 
-    def work():
-        print("\nReading the screen to record the order…")
-        handle_press(capture, recognise, desk, recent=recent)
-
-    hotkeys = {record_hotkey: gate.press}
     from vaalstreet import clipboard
 
+    # The window in front, where it can be asked (Windows): the copy key needs the clipboard, and both
+    # keys ask which game's window it is, by its title.
     clip = clipboard.open_clipboard()
+
+    def work():
+        print("\nReading the screen to record the order…")
+        handle_press(capture, recognise, desk, recent=recent, front_game=getattr(clip, "front_game", None))
+
+    hotkeys = {record_hotkey: gate.press}
     if clip is None:
         print("Ctrl+C over a stack is not read here: that needs Windows Python, next to the game. The record "
               "key works as above.")

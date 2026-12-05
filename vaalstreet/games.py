@@ -167,7 +167,8 @@ POE2 = Game(
     ),
     base="exalted", store="divine",
     crosses=(("exalted", "chaos"), ("exalted", "divine"), ("chaos", "divine")),
-    # A Divine was about 175 Chaos when PoE 1's thresholds were set, so one PoE 1 Chaos is 1/200 Divine.
+    # A Divine was about 175 Chaos when PoE 1's thresholds were set. That is rounded to 200, so that an
+    # amount set in Chaos stays a round one in Divines: a 1,000 Chaos stake is 5 Divines.
     unit=0.005, two_prices=2.0,
 )
 

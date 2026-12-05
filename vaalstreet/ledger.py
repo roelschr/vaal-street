@@ -440,7 +440,8 @@ class Ledger:
         each flip plan would post today, the best plan first (one level alone may be given without
         the list). Both come from the desk, so this file stays free of model code. `bridge` is the
         Divine price, or market -> what one of its currency is worth in the currency the ledger
-        counts in, for a game with more markets than two.
+        counts in, for a game with more markets than two. A currency that has no price yet (None, or
+        not a number) leaves its market's orders with no price: they are kept, and the reason says so.
 
         An item can have more than one plan on one side of one market: the Chaos → Divine plan and
         the Divine-market plan both sell for Divines, at different levels. An order belongs to the
@@ -469,12 +470,20 @@ class Ledger:
         rates = bridge if isinstance(bridge, dict) else {m.key: bridge for m in self.game.others}
         out = []
         for order in self.orders(league):
-            price = order["currency_units"] / order["item_units"] * (
-                1.0 if order["market"] == self.game.ref.key else rates[order["market"]])
+            # A currency has no price until it has traded against the one the game counts in: the Divine
+            # in the first hour or so of a PoE 1 league, the Exalted in a PoE 2 league's. The desk gives
+            # None for it, and an order in that market then has no price to be judged by.
+            rate = 1.0 if order["market"] == self.game.ref.key else rates.get(order["market"])
+            priced = rate is not None and math.isfinite(rate)
+            price = order["currency_units"] / order["item_units"] * rate if priced else None
             row = dict(order, price=price, advice="keep", reason="", suggest=None)
             out.append(row)
             if order["status"] == "filled":
                 row["advice"], row["reason"] = "collect", "It has filled: take what you bought or earned from the exchange, then close it."
+                continue
+            if not priced:
+                row["reason"] = (f"The desk has no price for the {self.game.market(order['market']).name} yet, "
+                                 "so it cannot judge this order.")
                 continue
             market_name = self.game.market(order["market"]).word
             known = prices.get(order["item"]) or {}

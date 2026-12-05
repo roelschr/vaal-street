@@ -217,3 +217,118 @@ def test_an_icon_is_the_game_its_address_names_not_the_game_shown(both_server, t
         assert icon("") == b"poe1" and icon("&game=poe2") == b"poe2" and icon("&game=poe1") == b"poe1"
     with pytest.raises(urllib.error.HTTPError):
         icon("&game=poe3")
+
+
+# ------------------------------------------------------------------ the sync round
+def offline(app, monkeypatch, missing):
+    """A sync round that downloads nothing: `missing(realm, start)` says which hours a game lacks, or raises."""
+    from vaalstreet import server
+
+    monkeypatch.setattr(server.items, "is_current", lambda *a, **k: True)
+    monkeypatch.setattr(server.archive, "latest_published", lambda: 0)
+    monkeypatch.setattr(server.archive, "have", lambda *a, **k: set())
+    monkeypatch.setattr(server.archive, "missing", lambda root, realm, start, newest: missing(realm, start))
+    monkeypatch.setattr(app, "_warm", lambda: None)
+    return server
+
+
+def both_app(both_root, tmp_path) -> App:
+    app = App(both_root, sync=False)
+    app.ledger = Ledger(tmp_path)
+    app._ledgers["poe2"] = Ledger(tmp_path, game=POE2)
+    return app
+
+
+def test_a_full_history_download_that_failed_is_tried_again(both_root, tmp_path, monkeypatch):
+    """"Download full history" is a request the player made. A round in which it failed does not
+    end it: the next round starts from the game's first hour again."""
+    app, starts, down = both_app(both_root, tmp_path), [], [True]
+
+    def missing(realm, start):
+        if realm == "poe1":
+            starts.append(start)
+            if down[0]:
+                raise OSError("no network")
+        return []
+
+    server = offline(app, monkeypatch, missing)
+    first = server.archive.FIRST_HOUR["poe1"]
+    app.request_sync(backfill=True)
+    app.sync_once()
+    assert starts == [first] and app.sync_state["error"] == "no network" and app._backfill.is_set()
+    down[0] = False
+    app.sync_once()
+    assert starts == [first, first] and app.sync_state["error"] is None and not app._backfill.is_set()
+    app.sync_once()
+    assert starts[2] != first, "done once, it is an hourly sync again"
+
+
+def test_a_full_history_download_asked_for_during_the_other_games_turn_is_not_lost(both_root, tmp_path, monkeypatch):
+    app, starts = both_app(both_root, tmp_path), []
+
+    def missing(realm, start):
+        if realm == "poe1":
+            starts.append(start)
+        elif not starts[1:]:
+            app.request_sync(backfill=True)  # the click arrives while the round is on PoE 2
+        return []
+
+    server = offline(app, monkeypatch, missing)
+    first = server.archive.FIRST_HOUR["poe1"]
+    app.sync_once()
+    assert starts[0] != first and app._backfill.is_set(), "this round's PoE 1 turn was over: the request waits"
+    app.sync_once()
+    assert starts[1] == first and not app._backfill.is_set()
+
+
+def test_the_other_games_failed_sync_is_a_hint_and_holds_nothing_back(both_root, tmp_path, monkeypatch):
+    """The desk shows PoE 1 and PoE 2's servers are down. PoE 1's line stays as it is, and `error`,
+    which holds back the reach to the league's start, is about the game on screen only. After the
+    switch PoE 2 is the game on screen, and its failure is the error."""
+    app = both_app(both_root, tmp_path)
+
+    def missing(realm, start):
+        if realm == "poe2":
+            raise OSError("no answer")
+        return []
+
+    offline(app, monkeypatch, missing)
+    app.sync_once()
+    state = app.api_status({})["sync"]
+    assert (state["error"], state["other_error"], state["message"]) == (None, "PoE 2: no answer", "Up to date")
+    app.set_game("poe2")
+    app.sync_once()
+    state = app.api_status({})["sync"]
+    assert (state["error"], state["other_error"], state["message"]) == ("no answer", None, "Sync failed")
+
+
+def test_what_follows_a_sync_round_stays_on_the_game_it_began_on(both_root, tmp_path, monkeypatch):
+    """The fee table and the reach to the league's start take a while, and the player may switch game
+    meanwhile. They finish on the game they began on, as a request does."""
+    from vaalstreet import server
+
+    app, asked = both_app(both_root, tmp_path), []
+    monkeypatch.setattr(app, "refresh_ninja", lambda: setattr(app, "_active", "poe2"))  # the switch, mid-way
+    monkeypatch.setattr(server.fees, "due", lambda root, realm, league, now: asked.append((realm, league)) or False)
+    monkeypatch.setattr(app, "_reach_league_start", lambda: asked.append(app.realm) or False)
+    assert app._after_sync() is False
+    assert asked == [("poe1", NEW), "poe1"], "PoE 1's table is asked about PoE 1's league"
+    assert app.realm == "poe2", "and the thread is let go afterwards"
+
+
+def test_the_other_games_new_hour_leaves_a_practice_alone(both_root, tmp_path, monkeypatch):
+    """A practice runs in the game on screen. Its connection and desks are built again when that
+    game's archive changes, not when the other game's does."""
+    app, resets = both_app(both_root, tmp_path), []
+    app.start_rehearsal({"league": NEW, "start_day": 1})
+    try:
+        monkeypatch.setattr(app.rehearsal, "reset_data", lambda: resets.append(app.realm))
+        generation = app._generation
+        release = app.on("poe2")
+        app._invalidate()
+        release()
+        assert resets == [] and app._generation == generation
+        app._invalidate()
+        assert resets == ["poe1"] and app._generation == generation + 1
+    finally:
+        app.stop_rehearsal()
