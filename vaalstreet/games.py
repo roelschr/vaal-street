@@ -32,6 +32,10 @@ of them:
 thresholds and stakes ("a 1,000 Chaos stake", "a market that traded 200 Chaos in a day") were set
 in PoE 1 Chaos; a game multiplies them by its unit, so in PoE 2 they are 5 Divines and 1 Divine.
 
+`two_prices` is for a game whose thinner markets trade far apart on their two sides: where what
+buyers paid is at least that many times what sellers got, a flip plan says both prices
+(`Desk.two_prices`). PoE 2 has it; PoE 1 has none, and its plans stay as they were.
+
 **Crosses** are the pairs of markets a flip may buy in one and sell in the other: always from the
 cheaper currency's market into the dearer one's, where players pay a premium for not having to
 break a big coin. PoE 1 has one (Chaos into Divine) and its plans are of kind "cross"; PoE 2 has
@@ -71,6 +75,10 @@ class Game:
     store: str  # key of the currency wealth is kept in
     crosses: tuple[tuple[str, str], ...]  # (market to buy in, market to sell in)
     unit: float  # reference units that compare with one PoE 1 Chaos Orb
+    # A market whose typical highest traded price is at least this many times its typical lowest is
+    # said to trade at two prices, and a plan in it shows both (`Desk.two_prices`). None: the desk
+    # does not say, which is PoE 1, whose page stays as it was.
+    two_prices: float | None = None
 
     @property
     def ref(self) -> Market:
@@ -154,7 +162,7 @@ POE2 = Game(
     base="exalted", store="divine",
     crosses=(("exalted", "chaos"), ("exalted", "divine"), ("chaos", "divine")),
     # A Divine was about 175 Chaos when PoE 1's thresholds were set, so one PoE 1 Chaos is 1/200 Divine.
-    unit=0.005,
+    unit=0.005, two_prices=2.0,
 )
 
 GAMES: dict[str, Game] = {g.realm: g for g in (POE1, POE2)}

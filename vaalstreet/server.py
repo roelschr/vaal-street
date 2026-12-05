@@ -1320,6 +1320,13 @@ class App:
             sides.setdefault("buy", {}).setdefault(buy_market, []).append(plan["buy_order"])
             sides.setdefault("sell", {}).setdefault(sell_market, []).append(plan["sell_order"])
             sell_after.setdefault((plan["id"], buy_market), plan["sell_order"] | {"market": sell_market, "kind": plan["kind"]})
+        if desk.game.two_prices:
+            # A plan's level is read off hourly averages, and in a market that trades at two prices that
+            # is no price to move an order to (`Desk.two_prices`). The advice says the two prices instead.
+            for order in self.ledger.orders(desk.league):
+                known, i = prices.get(order["item"]), desk.panel._by_id.get(order["item"])
+                if known is not None and i is not None and (said := desk.says_two_prices(order["market"], i)):
+                    known.setdefault("two_prices", {})[order["market"]] = said
         orders = self.ledger.advise_orders(desk.league, prices, plans, desk.rates, self.costs(desk.league))
         now = self.ledger.clock()  # in a rehearsal, practice time
         for order in orders:
@@ -1335,8 +1342,16 @@ class App:
 
         At `share` of the flow. Only hours published up to the desk's last one count, so the estimate is
         one to two hours behind the game, like every price here.
+
+        Nothing is proposed in a market that trades at two prices (`Desk.says_two_prices`). An hour
+        counts when its average was at or beyond the order's price, and there the average is a mix of
+        what sellers got and what buyers paid: on real history a sell order just under what buyers
+        paid, in hours that traded dozens at that price, was credited with nothing.
         """
         if order["status"] not in ("open", "part-filled"):
+            return {"proposed_fill": None}
+        i = desk.panel._by_id.get(order["item"])
+        if desk.game.two_prices and i is not None and desk.says_two_prices(order["market"], i):
             return {"proposed_fill": None}
         guess = calibrate.likely_filled(order, desk.panel, share, desk.as_of + HOUR, game=desk.game)
         return {"proposed_fill": _num(guess["more"]), "likely_filled": _num(guess["likely"]),

@@ -359,7 +359,16 @@ def stash_plan(desk: Desk, holdings: dict[str, float], reach: float = DEFAULT_RE
                                    "why": f"The {game.market(market).word} market does not trade steadily."}
                 continue
             markets[market] = _sell_in(desk, i, market, units, reach, float(levels[market][i]), float(share))
+            if game.two_prices:  # what sellers got and buyers paid there, for the page to say (`Desk.traded`)
+                markets[market]["traded"] = desk.traded(market, i)
         row.update({m.key: markets.get(m.key) for m in game.markets})
+        if game.two_prices:
+            # The market recommended is the one whose order brings in most, and an order in a market
+            # with two prices can ask far less than buyers pay there. So the line names every such
+            # market of the item, also one that was not recommended for that very reason.
+            said = [s for market in markets if (s := desk.says_two_prices(market, i))]
+            row["two_prices"] = (" ".join(said) + " A sell order here is read off hourly averages, which mix the "
+                                 "two, so it can ask far less than buyers pay.") if said else None
         able = [m for m in markets.values() if "order" in m]
         if not able:
             reasons = [m["why"] for m in markets.values()]
