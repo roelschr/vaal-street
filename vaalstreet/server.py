@@ -14,6 +14,7 @@ import mimetypes
 import threading
 import time
 import traceback
+import urllib.error
 import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -34,6 +35,7 @@ WEB = Path(__file__).parent / "web"
 HOUR = 3600
 PASTE_LIMIT = 200_000  # characters in a pasted stash list: thousands of lines, and far under the request limit
 READINGS_KEPT = 10  # what came of the screen check's last presses, kept in memory only
+ICON_RETRY_SECONDS = 7 * 86400  # a picture the icon address does not have is asked for again after a week
 SCREEN_STATES = ("waiting", "listening", "reading", "off")  # what the screen check says of itself
 SCREEN_QUIET_SECONDS = 90  # it says so every 20 seconds; silent for this long, it is taken to be gone
 SCREEN_WAIT_WARN_SECONDS = 600  # a first download takes minutes; waiting for market data longer is not normal
@@ -195,7 +197,7 @@ class App:
         if realm == self._active:
             return self.api_game()
         if self.rehearsal:
-            raise ApiError("End the rehearsal before you switch games.", 409)
+            raise ApiError("Stop the practice to change game.", 409)
         release = self.on(realm)
         was, self._thread.live = getattr(self._thread, "live", False), True
         ready = None
@@ -1535,18 +1537,39 @@ class App:
         return {"running": False, "result": result}
 
     # ---------------------------------------------------------------- icons
-    def icon(self, item_id: str) -> bytes | None:
-        art = (items.load(self.root, self.realm).get(item_id) or {}).get("art")
+    def icon(self, item_id: str, realm: str | None = None) -> bytes | None:
+        """An item's picture in the game the address names, PoE 1 when it names none. Not the game the
+        desk shows: a browser keeps a picture for a week under its address, and the two games draw the
+        Chaos Orb and the Divine Orb differently under one item id, so a window that still shows the
+        other game must not be handed this game's orb under its own address."""
+        realm = realm or DEFAULT
+        if realm not in GAMES:
+            return None
+        art = (items.load(self.root, realm).get(item_id) or {}).get("art")
         if not art:
             return None
         path = icons_dir(self.root) / (art.replace("/", "_") + ".png")
         if path.exists():
             return path.read_bytes()
+        # A picture the address does not have is not asked for again for a week. The address serves
+        # the art PoE 1 has: of 16 much-traded PoE 2 items tried in December 2026 it had 4, and a page
+        # draws hundreds of rows, each of which would ask again at every draw.
+        absent = path.with_suffix(".none")
+        try:
+            if time.time() - absent.stat().st_mtime < ICON_RETRY_SECONDS:
+                return None
+        except OSError:
+            pass
         try:
             request = urllib.request.Request(items.ICON_URL.format(art=urllib.parse.quote(art)),
                                              headers={"User-Agent": archive.user_agent()})
             with urllib.request.urlopen(request, timeout=10) as response:
                 data = response.read()
+        except urllib.error.HTTPError as err:
+            if err.code == 404:  # said by the address itself; a failure to reach it is tried again
+                path.parent.mkdir(parents=True, exist_ok=True)
+                absent.write_bytes(b"")
+            return None
         except Exception:
             return None
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -1687,7 +1710,7 @@ def make_handler(app: App):
                 self._send(200, (export.BOM + text).encode("utf-8"), "text/csv; charset=utf-8",
                            headers={"Content-Disposition": f'attachment; filename="{name}"'})
             elif url.path == "/icon":
-                data = app.icon(q.get("id", ""))
+                data = app.icon(q.get("id", ""), q.get("game"))
                 if data:
                     self._send(200, data, "image/png", "max-age=604800")
                 else:

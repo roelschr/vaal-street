@@ -189,3 +189,31 @@ def test_a_switch_between_the_reading_and_the_write_records_nothing(both_server,
         desk.set_stash("Test Rune", 40, league)
     assert Ledger(tmp_path).orders(league) == [] and Ledger(tmp_path, game=POE2).orders(DAWN) == []
     assert Ledger(tmp_path).stash(league) == {} and Ledger(tmp_path, game=POE2).stash(DAWN) == {}
+
+
+RUNES = "Item Class: Stackable Currency\nRarity: Currency\nTest Rune\n--------\nStack Size: 15/20\n--------\n"
+
+
+def test_a_companion_started_on_poe1_reads_poe2_after_the_switch(both_server, tmp_path):
+    """The app opens on the game it showed last, and the companion learns that game's names when it
+    starts. After the player switches the desk, the next copy and the next press of the record key ask
+    the desk again, so they are read with PoE 2's names and currencies and land in PoE 2's ledger."""
+    desk = DeskClient(both_server)
+    desk.names()
+    assert desk.game == "poe1" and desk.currencies == [("Chaos Orb", "chaos"), ("Divine Orb", "divine")]
+    call(f"{both_server}/api/game", {"game": "poe2"})
+    call(f"{both_server}/api/hideout", {"open": True, "id": "w"})
+
+    clip = GameClip("poe2", text=RUNES)
+    worth = handle_copy(clip, 7, desk, lambda s: None, clipboard.Tally())
+    assert clip.reads == 1 and desk.game == "poe2" and worth["league"] == DAWN
+    assert Ledger(tmp_path, game=POE2).stash(DAWN) == {RUNE: 15}
+
+    lines = exchange("TestRune", "ExaltedOrb", "1:30", amounts=(10, 300))
+    reading = screen.handle_press(lambda: "image", lambda image: lines, desk, lambda s: None)
+    assert reading.market == "exalted" and desk.currencies == POE2_CURRENCIES
+    (order,) = Ledger(tmp_path, game=POE2).orders(DAWN)
+    assert (order["item"], order["market"], order["units"]) == (RUNE, "exalted", 10)
+
+    one = Ledger(tmp_path)
+    assert one.orders(DAWN) == [] and not one.stash(DAWN) and not one.stash("New"), "nothing in PoE 1's ledger"
