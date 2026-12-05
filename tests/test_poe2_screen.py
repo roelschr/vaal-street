@@ -83,6 +83,44 @@ def test_the_record_key_writes_an_exalted_order_to_poe2s_ledger(both_server, tmp
     assert report["ok"] and "Exalted" in report["message"]
 
 
+def test_the_record_key_over_the_other_games_window_reads_nothing_and_writes_nothing(both_server, tmp_path):
+    """The desk shows PoE 2 and the key is pressed over PoE 1's exchange window. Both games have a
+    Chaos Orb and a Divine Orb and many items of one name, so such an order would be read without
+    complaint and written into PoE 2's ledger. No screenshot is taken, and the page is told what to do."""
+    call(f"{both_server}/api/game", {"game": "poe2"})
+    call(f"{both_server}/api/hideout", {"open": True, "id": "w"})
+    desk, shots = DeskClient(both_server), []
+    lines = exchange("TestRune", "ChaosOrb", "1:4", amounts=(10, 40))
+    press = lambda front: screen.handle_press(lambda: shots.append(1) or "image", lambda image: lines, desk,
+                                              lambda s: None, front_game=lambda: front)
+    assert press("poe1") is None and shots == [], "the desk is asked, the screen is not read"
+    assert Ledger(tmp_path, game=POE2).orders(DAWN) == [] and Ledger(tmp_path).orders(DAWN) == []
+    (report,) = call(f"{both_server}/api/readings")[1]["readings"]
+    assert not report["ok"] and report["message"] == (
+        "Not recorded: the desk shows PoE 2, but the game in front is PoE 1. Switch the game on the desk, then "
+        "press the key again.")
+    # The same press in the game the desk shows is read and recorded.
+    assert press("poe2").market == "chaos" and len(shots) == 1
+    (order,) = Ledger(tmp_path, game=POE2).orders(DAWN)
+    assert (order["item"], order["market"], order["side"], order["units"]) == (RUNE, "chaos", "buy", 10)
+
+
+@pytest.mark.parametrize("front, shown, read", [("poe2", "poe1", False), ("poe1", "poe2", False), ("poe1", "poe1", True),
+                                                (None, "poe2", True), ("poe1", None, True)])
+def test_the_record_key_asks_which_games_window_is_in_front_before_the_screenshot(front, shown, read):
+    """A title that names neither game, or a desk too old to say its game, does not stop the key."""
+    class Desk(GameDesk):
+        def names(self):
+            return DAWN, NAMES
+
+    desk, shots = Desk(shown), []
+    screen.handle_press(lambda: shots.append(1) or "image", lambda image: [], desk, lambda s: None,
+                        front_game=lambda: front)
+    assert bool(shots) is read and desk.hideout_asks == 1
+    (report,) = desk.readings  # an empty screen is a failed reading too, with words of its own
+    assert not report["ok"] and ("Switch the game on the desk" in report["message"]) is not read
+
+
 # ------------------------------------------------------------------ the copy
 class GameClip(FakeClip):
     """A clipboard that also knows which game's window is in front."""
